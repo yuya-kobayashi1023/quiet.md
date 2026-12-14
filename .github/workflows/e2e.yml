@@ -1,0 +1,96 @@
+name: E2E
+
+# UI の流れを実ブラウザで確かめる（IMPLEMENTATION-DECISIONS.md AUTO-056）。
+# vite dev server（IO はメモリ上のフォールバック）に Playwright の Chromium を当てる。
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  web:
+    name: Playwright (vite dev)
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Playwright のブラウザを入れる
+        run: npx playwright install chromium
+
+      - name: E2E
+        run: npm run e2e
+
+      # 失敗したテストの trace / スクリーンショット / 動画は test-results/ に、HTML レポートは playwright-report/ に出る。
+      - name: 失敗時の trace とスクリーンショットを上げる
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 14
+
+  native:
+    name: Playwright (実アプリ + 実ファイル IO)
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Cargo のキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-e2e-debug-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-e2e-debug-
+
+      - run: npm ci
+
+      # identifier を com.quiet-md.e2e に差し替えたデバッグ版（src-tauri/tauri.e2e.conf.json）。
+      - name: デバッグ版をビルド
+        run: npm run e2e:native:build
+
+      # WebView2 の DevTools Protocol へつなぐだけなので、Playwright のブラウザは入れない。
+      - name: E2E（実アプリ）
+        run: npm run e2e:native
+
+      - name: 失敗時の trace とスクリーンショットを上げる
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results-native
+          path: |
+            test-results-native/
+            playwright-report-native/
+          retention-days: 14

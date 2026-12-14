@@ -5,7 +5,14 @@
  * 装飾目的の塗り潰しアイコンを増やさない。
  */
 
-type IconProps = { className?: string };
+type IconProps = {
+  className?: string;
+  /**
+   * 意味を持つアイコンに付ける読み上げ名。無ければ装飾として読み上げから外す。
+   * `aria-label` を直接渡しても `box` の `aria-hidden` に消されるので、これを使う。
+   */
+  label?: string;
+};
 
 const box = {
   viewBox: "0 0 16 16",
@@ -56,8 +63,12 @@ export const PlusIcon = ({ className }: IconProps) => (
   </svg>
 );
 
-export const ArchiveIcon = ({ className }: IconProps) => (
-  <svg {...box} className={className}>
+export const ArchiveIcon = ({ className, label }: IconProps) => (
+  <svg
+    {...box}
+    className={className}
+    {...(label ? { "aria-hidden": false, role: "img", "aria-label": label } : {})}
+  >
     <path d="M3 4.5h10v8H3z" />
     <path d="M2.5 2.5h11v2h-11zM6 7h4" />
   </svg>

@@ -4,3 +4,9 @@ src-tauri/target/
 src-tauri/gen/
 .DS_Store
 *.local
+# E2E（Playwright）の成果物
+test-results/
+playwright-report/
+blob-report/
+test-results-native/
+playwright-report-native/

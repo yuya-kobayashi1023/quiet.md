@@ -29,9 +29,17 @@ export interface DocumentState {
   session: DocumentSession | null;
   /** 外部変更を検知したが、まだユーザーが選択していない状態の相手側の内容。 */
   incoming: { revision: DiskRevision } | null;
+  /**
+   * 本文をディスクから読み込んだ回数。開いたとき・外部変更で読み直したとき・
+   * conflict を「ディスクから再読込」で解いたときに増える。自分の編集や保存では増えない。
+   *
+   * Editor は外から text を流し込まない（U-008）ので、読み直した本文はこれを key にして
+   * Editor を作り直すことで反映する。
+   */
+  loadId: number;
 }
 
-const EMPTY: DocumentState = { session: null, incoming: null };
+const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
 
 export class DocumentService {
   readonly store = new Store<DocumentState>(EMPTY);
@@ -39,6 +47,7 @@ export class DocumentService {
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<unknown> = Promise.resolve();
+  private loads = 0;
 
   get session(): DocumentSession | null {
     return this.store.get().session;
@@ -53,6 +62,9 @@ export class DocumentService {
     await this.flush();
 
     const doc = await native.readDocument(path);
+    // 開いている文書をもう一度開いただけなら Editor を作り直さない（カーソルを保つ）。
+    const current = this.store.get();
+    const unchanged = current.session?.path === doc.path && current.session.text === doc.content;
     this.store.set({
       session: {
         path: doc.path,
@@ -66,12 +78,13 @@ export class DocumentService {
         problem: null,
       },
       incoming: null,
+      loadId: unchanged ? current.loadId : ++this.loads,
     });
   }
 
   /** 新規作成直後など、内容が空と分かっている文書を開く。 */
   adopt(session: DocumentSession): void {
-    this.store.set({ session, incoming: null });
+    this.store.set({ session, incoming: null, loadId: ++this.loads });
   }
 
   async close(): Promise<void> {
@@ -269,6 +282,7 @@ export class DocumentService {
       const doc = await native.readDocument(path);
       this.store.set((prev) => ({
         ...prev,
+        loadId: ++this.loads,
         session: prev.session
           ? {
               ...prev.session,
@@ -285,6 +299,7 @@ export class DocumentService {
     }
 
     this.store.set((prev) => ({
+      ...prev,
       incoming: { revision },
       session: prev.session
         ? {
@@ -317,6 +332,7 @@ export class DocumentService {
     if (!session) return;
     const revision = await native.documentRevision(session.path).catch(() => null);
     this.store.set((prev) => ({
+      ...prev,
       incoming: null,
       session: prev.session
         ? { ...prev.session, revision, saveState: "dirty", problem: null }
@@ -332,6 +348,7 @@ export class DocumentService {
     const doc = await native.readDocument(session.path);
     this.store.set({
       incoming: null,
+      loadId: ++this.loads,
       session: {
         ...session,
         text: doc.content,

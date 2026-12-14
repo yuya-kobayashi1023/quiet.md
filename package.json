@@ -10,6 +10,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "check": "npm run typecheck && npm run test",
+    "e2e": "playwright test",
+    "e2e:ui": "playwright test --ui",
+    "e2e:native:build": "tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json",
+    "e2e:native": "playwright test --config playwright.native.config.ts",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
@@ -40,6 +44,7 @@
     "yaml": "^2.9.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.11.4",
     "@types/hast": "^3.0.5",
     "@types/mdast": "^4.0.4",

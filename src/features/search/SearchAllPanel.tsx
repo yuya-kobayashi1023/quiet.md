@@ -71,7 +71,7 @@ function FileGroup({
         <span className="search-group-name">{file.document.filename}</span>
         <span className="search-group-path">{file.document.relativePath}</span>
         {file.archived ? (
-          <ArchiveIcon className="search-group-archived" aria-label="アーカイブ済み" />
+          <ArchiveIcon className="search-group-archived" label="アーカイブ済み" />
         ) : null}
         <span className="search-group-count">{file.matchCount}</span>
       </header>
