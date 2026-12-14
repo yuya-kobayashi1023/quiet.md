@@ -1,0 +1,1 @@
+コードは変更せずに答えてください: Sidebar のノートの右クリックメニューで Archive を選んだとき、処理はどの関数を順に経由し、どの Rust command が呼ばれ、ファイルはディスク上のどこへ移動するか。Frontend（UI）→ service → native-bridge → Rust の順に、ファイルパスと関数名で示してください。
