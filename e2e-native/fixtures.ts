@@ -136,6 +136,7 @@ export const test = base.extend<NativeFixtures>({
         });
       }
     } finally {
+      if (process.env.CI) console.log(`--- quiet.log (${testInfo.title})\n${log.join("").slice(-4000)}`);
       await testInfo.attach("quiet.log", { body: `exit: ${exit ?? "running"}\n${log.join("")}` });
       await browser?.close().catch(() => {});
       // WebView2 の子プロセスごと止める。
