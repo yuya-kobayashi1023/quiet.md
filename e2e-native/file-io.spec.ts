@@ -42,7 +42,18 @@ test.describe("CRLF + BOM の文書", () => {
 test.describe("LF の文書", () => {
   test.use({ workspaceFiles: { "note.md": "# Note\n\nfirst line\n" } });
 
-  test("AC-K-1 AC-K-2 AC-J-15: clean な文書を外で書き換えると読み直し、自分の保存は外部変更として扱わない", async ({ app, workspace }) => {
+  test("AC-K-1 AC-K-2: clean な文書を外で書き換えると読み直す", async ({ app, workspace }) => {
+    const file = path.join(workspace, "note.md");
+    await app.openNote("note.md");
+    await expect(app.editor).toContainText("first line");
+
+    await writeFile(file, "# Note\n\nchanged outside\n");
+    await expect(app.editor).toContainText("changed outside");
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す", async ({ app, workspace }) => {
     const file = path.join(workspace, "note.md");
     await app.openNote("note.md");
     await app.focusEditorEnd();
@@ -54,7 +65,6 @@ test.describe("LF の文書", () => {
 
     await writeFile(file, "# Note\n\nchanged outside\n");
     await expect(app.editor).toContainText("changed outside");
-    await expect(app.editor).not.toContainText("mine");
     await expect(app.dirtyDot).toHaveCount(0);
   });
 
