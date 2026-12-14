@@ -20,18 +20,11 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeHighlight from "rehype-highlight";
 import rehypeStringify from "rehype-stringify";
 import { SKIP, visit } from "unist-util-visit";
-import { toString as mdastToString } from "mdast-util-to-string";
 import type { Root as MdastRoot } from "mdast";
 import type { Root as HastRoot, Element } from "hast";
+import { extractHeadings, slugger, type Heading } from "./headings";
 
-export interface Heading {
-  /** 1–6。本文の見出しレベルそのまま。 */
-  level: number;
-  text: string;
-  id: string;
-  /** 本文（Front Matter を除いた文字列）内での開始オフセット。 */
-  offset: number;
-}
+export { extractHeadings, HEADING_ID_PREFIX, type Heading } from "./headings";
 
 export interface RenderOptions {
   /** 相対パスの解決に使うディレクトリ。指定がなければ画像を変換しない。 */
@@ -147,42 +140,6 @@ function compactCjkLineBreaks() {
       }
     });
   };
-}
-
-/** 見出しテキストから id を作る。重複時は連番を足す。 */
-function slugger() {
-  const seen = new Map<string, number>();
-  return (text: string): string => {
-    const base =
-      text
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}\s-]/gu, "")
-        .trim()
-        .replace(/\s+/g, "-") || "section";
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}-${count}`;
-  };
-}
-
-/** 見出しを AST から拾う。TOC はこれを使う。 */
-export function extractHeadings(body: string): Heading[] {
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(body) as MdastRoot;
-  const slug = slugger();
-  const headings: Heading[] = [];
-
-  visit(tree, "heading", (node) => {
-    const text = mdastToString(node).trim();
-    if (!text) return;
-    headings.push({
-      level: node.depth,
-      text,
-      id: slug(text),
-      offset: node.position?.start.offset ?? 0,
-    });
-  });
-
-  return headings;
 }
 
 /**
@@ -449,14 +406,6 @@ const schema = {
     src: [...(defaultSchema.protocols?.src ?? []), "asset"],
   },
 };
-
-/**
- * sanitize が付ける id の prefix。
- *
- * DOM clobbering 対策として既定のまま残す。TOC から見出しへ飛ぶときは
- * この prefix を付けて参照する。
- */
-export const HEADING_ID_PREFIX = "user-content-";
 
 export function renderMarkdown(body: string, options: RenderOptions = {}): RenderResult {
   const processor = unified()

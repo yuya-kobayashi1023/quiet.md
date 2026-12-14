@@ -20,6 +20,8 @@ interface TopBarProps {
   onToggleToc: () => void;
   onOpenPalette: () => void;
   onMore: (position: { x: number; y: number }) => void;
+  onPrefetchPreview?: () => void;
+  onPrefetchToc?: () => void;
   children?: React.ReactNode;
 }
 
@@ -37,6 +39,8 @@ export function TopBar({
   onToggleToc,
   onOpenPalette,
   onMore,
+  onPrefetchPreview,
+  onPrefetchToc,
   children,
 }: TopBarProps) {
   return (
@@ -66,6 +70,8 @@ export function TopBar({
             aria-selected={viewMode === mode.value}
             className={viewMode === mode.value ? "is-active" : ""}
             title={`${mode.label} (${mode.shortcut})`}
+            onPointerEnter={mode.value !== "write" ? onPrefetchPreview : undefined}
+            onFocus={mode.value !== "write" ? onPrefetchPreview : undefined}
             onClick={() => onViewMode(mode.value)}
           >
             {mode.label}
@@ -84,6 +90,8 @@ export function TopBar({
               aria-label="目次"
               aria-expanded={tocOpen}
               title="目次"
+              onPointerEnter={onPrefetchToc}
+              onFocus={onPrefetchToc}
               onClick={onToggleToc}
             >
               <ContentsIcon />

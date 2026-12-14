@@ -153,3 +153,20 @@ export function filenameWithExtension(title: string, previousFilename: string): 
   const ext = dot > 0 ? previousFilename.slice(dot) : ".md";
   return `${title}${ext}`;
 }
+
+export interface Heading {
+  /** 1–6。本文の見出しレベルそのまま。 */
+  level: number;
+  text: string;
+  id: string;
+  /** 本文（Front Matter を除いた文字列）内での開始オフセット。 */
+  offset: number;
+}
+
+/**
+ * sanitize が付ける id の prefix。
+ *
+ * DOM clobbering 対策として既定のまま残す。TOC から見出しへ飛ぶときは
+ * この prefix を付けて参照する。
+ */
+export const HEADING_ID_PREFIX = "user-content-";

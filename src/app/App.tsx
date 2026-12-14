@@ -4,7 +4,7 @@
  * 状態の持ち主は service 側。ここは組み立てとキーボード操作だけを担う。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import {
@@ -17,18 +17,9 @@ import {
 import { StatusBar, TopBar } from "@/features/shell/TopBar";
 import { useSyncScroll } from "@/features/shell/use-sync-scroll";
 import { Editor } from "@/features/editor/Editor";
-import {
-  EditorContextMenu,
-  type EditorContextTarget,
-} from "@/features/editor/EditorContextMenu";
-import { Preview } from "@/features/preview/Preview";
-import { PrintSheet } from "@/features/preview/PrintSheet";
-import { Metadata } from "@/features/frontmatter/Metadata";
-import { TocPopover } from "@/features/toc/TocPopover";
-import { SettingsModal } from "@/features/settings/SettingsModal";
-import { CommandPalette, type Command } from "@/features/command-palette/CommandPalette";
-import { FindBar } from "@/features/search/FindBar";
-import { SearchAllPanel, type SearchHit } from "@/features/search/SearchAllPanel";
+import type { EditorContextTarget } from "@/features/editor/EditorContextMenu";
+import type { Command } from "@/features/command-palette/CommandPalette";
+import type { SearchHit } from "@/features/search/SearchAllPanel";
 import {
   ProblemBanner,
   Toast,
@@ -36,16 +27,12 @@ import {
   type ToastState,
 } from "@/ui/components/Banner";
 import { whenNotComposing } from "@/ui/ime";
-import {
-  addFrontmatter,
-  detectFrontmatter,
-  parseFrontmatter,
-} from "@/domain/document/frontmatter";
-import { extractHeadings, HEADING_ID_PREFIX } from "@/domain/document/markdown";
+import { addFrontmatter, detectFrontmatter } from "@/domain/document/frontmatter-slice";
 import { pastedImageFilename } from "@/domain/document/pasted-image";
 import { toggleTaskLine } from "@/domain/document/task-list";
 import {
   filenameWithExtension,
+  HEADING_ID_PREFIX,
   type DocumentSession,
   type DocumentSummary,
 } from "@/domain/document/types";
@@ -65,6 +52,33 @@ import * as native from "@/services/native-bridge";
 import { NativeError } from "@/domain/document/errors";
 import { resolveShortcut } from "@/features/shell/shortcuts";
 import "@/ui/global.css";
+
+const loadPreview = () => import("@/features/preview/Preview");
+const loadTocPopover = () => import("@/features/toc/TocPopover");
+
+const Preview = lazy(() => loadPreview().then((m) => ({ default: m.Preview })));
+const PrintSheet = lazy(() =>
+  import("@/features/preview/PrintSheet").then((m) => ({ default: m.PrintSheet })),
+);
+const Metadata = lazy(() =>
+  import("@/features/frontmatter/Metadata").then((m) => ({ default: m.Metadata })),
+);
+const TocPopover = lazy(() => loadTocPopover().then((m) => ({ default: m.TocPopover })));
+const SettingsModal = lazy(() =>
+  import("@/features/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const CommandPalette = lazy(() =>
+  import("@/features/command-palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const FindBar = lazy(() =>
+  import("@/features/search/FindBar").then((m) => ({ default: m.FindBar })),
+);
+const SearchAllPanel = lazy(() =>
+  import("@/features/search/SearchAllPanel").then((m) => ({ default: m.SearchAllPanel })),
+);
+const EditorContextMenu = lazy(() =>
+  import("@/features/editor/EditorContextMenu").then((m) => ({ default: m.EditorContextMenu })),
+);
 
 function useStore<T>(store: { get: () => T; subscribe: (fn: () => void) => () => void }): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -183,6 +197,8 @@ export function App() {
   const titleInput = useRef<HTMLTextAreaElement | null>(null);
   const editorPane = useRef<HTMLDivElement>(null);
   const previewPane = useRef<HTMLDivElement>(null);
+  // Read モードで遅延読み込み中の Preview へスクロール復元を引き継ぐための行番号。
+  const pendingReadScrollLine = useRef<number | null>(null);
 
   const showToast = useCallback((message: string, ...actions: BannerAction[]) => {
     setToast({ id: Date.now(), message, actions });
@@ -430,10 +446,21 @@ export function App() {
   // 文書が切り替わる（または閉じる）ときに、離れる側の位置を記録する。
   // cleanup が古い path を握っているので、切替後の値を読む心配がない。
   useEffect(() => {
+    pendingReadScrollLine.current = null;
     const path = session?.path;
     if (!path) return;
     return () => settingsService.rememberPosition(path, cursorRef.current);
   }, [session?.path]);
+
+  const handlePreviewRendered = useCallback(() => {
+    const lineNumber = pendingReadScrollLine.current;
+    const pane = previewPane.current;
+    if (lineNumber == null || !pane) return;
+    const target = previewElementAtLine(pane, lineNumber);
+    if (!target) return;
+    pendingReadScrollLine.current = null;
+    pane.scrollTo({ top: scrollTopFor(pane, target, 40) });
+  }, []);
 
   /**
    * 開いた文書の Editor が立ち上がった直後に、前回の位置へ戻す。
@@ -460,7 +487,12 @@ export function App() {
     const pane = previewPane.current;
     if (!remembered || settings.viewMode !== "read" || !pane) return;
     const target = previewElementAtLine(pane, lineNumber);
-    if (target) pane.scrollTo({ top: scrollTopFor(pane, target, 40) });
+    if (target) {
+      pendingReadScrollLine.current = null;
+      pane.scrollTo({ top: scrollTopFor(pane, target, 40) });
+    } else {
+      pendingReadScrollLine.current = lineNumber;
+    }
   };
 
   /* ---------------------------------------------------------------- *
@@ -476,8 +508,6 @@ export function App() {
   // 保存時に元へ戻すため、前置き部分を保持しておく。
   const frontmatterPrefix = useRef("");
   frontmatterPrefix.current = (session?.text ?? "").slice(0, slice.bodyOffset);
-  const fields = useMemo(() => parseFrontmatter(slice.raw).fields, [slice.raw]);
-  const headings = useMemo(() => extractHeadings(slice.body), [slice.body]);
 
   const breadcrumb = useMemo(() => {
     if (!session) return [workspace.snapshot?.name ?? "Quiet"];
@@ -1202,14 +1232,22 @@ export function App() {
             onToggleToc={() => setTocOpen((v) => !v)}
             onOpenPalette={() => setPaletteOpen(true)}
             onMore={(position) => setMoreMenu(position)}
+            onPrefetchPreview={() => {
+              void loadPreview();
+            }}
+            onPrefetchToc={() => {
+              void loadTocPopover();
+            }}
           >
             {tocOpen ? (
-              <TocPopover
-                headings={headings}
-                activeIndex={-1}
-                onSelect={goToHeading}
-                onClose={() => setTocOpen(false)}
-              />
+              <Suspense fallback={null}>
+                <TocPopover
+                  body={slice.body}
+                  activeIndex={-1}
+                  onSelect={goToHeading}
+                  onClose={() => setTocOpen(false)}
+                />
+              </Suspense>
             ) : null}
           </TopBar>
 
@@ -1219,22 +1257,32 @@ export function App() {
                 <section className="pane editor-pane" ref={editorPane}>
                   {find ? (
                     // 選択文字列で開き直したときに入力欄へ入れ直すため、検索語を key にする。
-                    <FindBar
-                      key={find.query}
-                      view={editorView.current}
-                      initialQuery={find.query}
-                      onClose={() => setFind(null)}
-                    />
+                    <Suspense fallback={null}>
+                      <FindBar
+                        key={find.query}
+                        view={editorView.current}
+                        initialQuery={find.query}
+                        onClose={() => setFind(null)}
+                      />
+                    </Suspense>
                   ) : null}
                   <div className="editor-wrap">
                     {session.problem ? (
                       <ProblemBanner problem={session.problem} actions={problemActions} />
                     ) : null}
 
-                    <Metadata
-                      text={session.text}
-                      onChange={(next) => documentService.edit(next)}
-                    />
+                    {slice.raw != null ? (
+                      <Suspense
+                        fallback={
+                          <div style={{ minHeight: 26, marginBottom: 14 }} aria-hidden="true" />
+                        }
+                      >
+                        <Metadata
+                          text={session.text}
+                          onChange={(next) => documentService.edit(next)}
+                        />
+                      </Suspense>
+                    ) : null}
 
                     <textarea
                       className="title-input"
@@ -1299,21 +1347,26 @@ export function App() {
                 </section>
 
                 <section className="pane preview-pane" ref={previewPane}>
-                  <Preview
-                    title={session.title}
-                    body={slice.body}
-                    fields={fields}
-                    baseDir={baseDir}
-                    typeface={settings.previewTypeface}
-                    copyButtons
-                    onOpenDocument={(href) => {
-                      const target = workspace.snapshot?.documents.find((d) =>
-                        d.relativePath.endsWith(href.replace(/^\.\//, "")),
-                      );
-                      if (target) void openDocument(target);
-                    }}
-                    onToggleTask={toggleTask}
-                  />
+                  {settings.viewMode !== "write" ? (
+                    <Suspense fallback={null}>
+                      <Preview
+                        title={session.title}
+                        body={slice.body}
+                        frontmatterRaw={slice.raw}
+                        baseDir={baseDir}
+                        typeface={settings.previewTypeface}
+                        copyButtons
+                        onOpenDocument={(href) => {
+                          const target = workspace.snapshot?.documents.find((d) =>
+                            d.relativePath.endsWith(href.replace(/^\.\//, "")),
+                          );
+                          if (target) void openDocument(target);
+                        }}
+                        onToggleTask={toggleTask}
+                        onRendered={handlePreviewRendered}
+                      />
+                    </Suspense>
+                  ) : null}
                 </section>
               </>
             ) : (
@@ -1388,13 +1441,15 @@ export function App() {
       ) : null}
 
       {editorMenu ? (
-        <EditorContextMenu
-          target={editorMenu}
-          view={editorView.current}
-          onSearch={openFind}
-          onError={showToast}
-          onClose={() => setEditorMenu(null)}
-        />
+        <Suspense fallback={null}>
+          <EditorContextMenu
+            target={editorMenu}
+            view={editorView.current}
+            onSearch={openFind}
+            onError={showToast}
+            onClose={() => setEditorMenu(null)}
+          />
+        </Suspense>
       ) : null}
 
       {multiMenu ? (
@@ -1472,37 +1527,47 @@ export function App() {
       ) : null}
 
       {searchAllOpen ? (
-        <SearchAllPanel
-          hasWorkspace={workspace.snapshot != null}
-          includeArchived={settings.searchIncludeArchived}
-          onIncludeArchivedChange={(value) =>
-            settingsService.update({ searchIncludeArchived: value })
-          }
-          onOpenHit={(hit) => void openHit(hit)}
-          onClose={() => setSearchAllOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SearchAllPanel
+            hasWorkspace={workspace.snapshot != null}
+            includeArchived={settings.searchIncludeArchived}
+            onIncludeArchivedChange={(value) =>
+              settingsService.update({ searchIncludeArchived: value })
+            }
+            onOpenHit={(hit) => void openHit(hit)}
+            onClose={() => setSearchAllOpen(false)}
+          />
+        </Suspense>
       ) : null}
 
-      {settingsOpen ? <SettingsModal onClose={() => setSettingsOpen(false)} /> : null}
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsModal onClose={() => setSettingsOpen(false)} />
+        </Suspense>
+      ) : null}
 
       {pdfExport && session ? (
-        <PrintSheet
-          path={pdfExport.path}
-          title={session.title}
-          body={slice.body}
-          fields={fields}
-          baseDir={baseDir}
-          onDone={onPdfDone}
-        />
+        <Suspense fallback={null}>
+          <PrintSheet
+            path={pdfExport.path}
+            title={session.title}
+            body={slice.body}
+            frontmatterRaw={slice.raw}
+            baseDir={baseDir}
+            onDone={onPdfDone}
+          />
+        </Suspense>
       ) : null}
 
       {paletteOpen ? (
-        <CommandPalette
-          commands={commands}
-          documents={workspace.snapshot?.documents ?? []}
-          onOpenDocument={(doc) => void openDocument(doc)}
-          onClose={() => setPaletteOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <CommandPalette
+            commands={commands}
+            documents={workspace.snapshot?.documents ?? []}
+            onOpenDocument={(doc) => void openDocument(doc)}
+            onClose={() => setPaletteOpen(false)}
+          />
+        </Suspense>
       ) : null}
     </>
   );

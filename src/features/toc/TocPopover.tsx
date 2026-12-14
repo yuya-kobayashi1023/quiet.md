@@ -7,19 +7,20 @@
  * - Desktop では選択後に閉じる（interactions.md §7）
  */
 
-import { useEffect, useRef } from "react";
-import type { Heading } from "@/domain/document/markdown";
+import { useEffect, useMemo, useRef } from "react";
+import { extractHeadings, type Heading } from "@/domain/document/headings";
 import "./toc.css";
 
 interface TocPopoverProps {
-  headings: Heading[];
+  body: string;
   activeIndex: number;
   onSelect: (heading: Heading, index: number) => void;
   onClose: () => void;
 }
 
-export function TocPopover({ headings, activeIndex, onSelect, onClose }: TocPopoverProps) {
+export function TocPopover({ body, activeIndex, onSelect, onClose }: TocPopoverProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const headings = useMemo(() => extractHeadings(body), [body]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
