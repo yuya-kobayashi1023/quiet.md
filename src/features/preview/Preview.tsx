@@ -10,16 +10,16 @@
  * 文書の見出しではない（書き出し時も見出し構造に含めない）。
  */
 
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { COPY_BUTTON_CLASS, renderMarkdown, TASK_LINE_ATTR } from "@/domain/document/markdown";
-import type { FrontmatterFields } from "@/domain/document/frontmatter";
+import { parseFrontmatter } from "@/domain/document/frontmatter";
 import * as native from "@/services/native-bridge";
 import "./preview.css";
 
 interface PreviewProps {
   title: string;
   body: string;
-  fields: FrontmatterFields;
+  frontmatterRaw: string | null;
   baseDir: string;
   typeface: "serif" | "sans";
   /** コードブロックにコピーボタンを出す。画面の Preview だけ true。紙面（PrintSheet）は渡さない。 */
@@ -27,6 +27,8 @@ interface PreviewProps {
   onOpenDocument: (relativeHref: string) => void;
   /** タスクのチェックボックスがクリックされた。line は本文の行番号（1 始まり）。 */
   onToggleTask: (line: number) => void;
+  /** 遅延読み込み後の初回描画完了を知らせる（Read モードでのスクロール復元用）。 */
+  onRendered?: () => void;
 }
 
 /** Check を見せておく長さ。principles.md §4「Copy → Copy アイコンを一時的に Check へ」。 */
@@ -43,13 +45,16 @@ const resolveAsset = native.assetUrl;
 export function Preview({
   title,
   body,
-  fields,
+  frontmatterRaw,
   baseDir,
   typeface,
   copyButtons = false,
   onOpenDocument,
   onToggleTask,
+  onRendered,
 }: PreviewProps) {
+  const fields = useMemo(() => parseFrontmatter(frontmatterRaw).fields, [frontmatterRaw]);
+
   // React 19 は dangerouslySetInnerHTML のオブジェクトが別物なら文字列が同じでも innerHTML を
   // 入れ直す。本文が変わったときだけ DOM を作り直すよう、オブジェクトごと memo する。
   // 入れ直しが起きるとコピーボタンの Check（data-copied）が消える。
@@ -61,6 +66,10 @@ export function Preview({
     }),
     [body, baseDir, copyButtons],
   );
+
+  useEffect(() => {
+    onRendered?.();
+  }, [markup, onRendered]);
 
   // 本文が変わると DOM ごと作り直されるので、Check の状態は React ではなく DOM 属性に持つ。
   // 新しい DOM に data-copied は無く、それで正しい。

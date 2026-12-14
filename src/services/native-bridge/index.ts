@@ -22,7 +22,6 @@ import type {
   WorkspaceSnapshot,
 } from "@/domain/document/types";
 import { NativeError, toNativeError } from "@/domain/document/errors";
-import { browserFallback } from "./browser-fallback";
 
 type InvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 type ListenFn = (
@@ -32,6 +31,7 @@ type ListenFn = (
 
 let invokeImpl: InvokeFn | null = null;
 let listenImpl: ListenFn | null = null;
+let fallbackImpl: InvokeFn | null = null;
 
 export function isNative(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -56,7 +56,11 @@ export function assetUrl(absolutePath: string): string {
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isNative()) {
-    return browserFallback<T>(cmd, args);
+    if (!fallbackImpl) {
+      const mod = await import("./browser-fallback");
+      fallbackImpl = mod.browserFallback as InvokeFn;
+    }
+    return fallbackImpl<T>(cmd, args);
   }
   if (!invokeImpl) {
     const core = await import("@tauri-apps/api/core");

@@ -11,7 +11,6 @@
 
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import type { FrontmatterFields } from "@/domain/document/frontmatter";
 import * as native from "@/services/native-bridge";
 import { Preview } from "./Preview";
 import "./print.css";
@@ -21,13 +20,13 @@ export interface PrintSheetProps {
   path: string;
   title: string;
   body: string;
-  fields: FrontmatterFields;
+  frontmatterRaw: string | null;
   baseDir: string;
   /** 完了で呼ぶ。失敗なら error に例外が入り、成功なら null。 */
   onDone: (path: string, error: unknown) => void;
 }
 
-export function PrintSheet({ path, title, body, fields, baseDir, onDone }: PrintSheetProps) {
+export function PrintSheet({ path, title, body, frontmatterRaw, baseDir, onDone }: PrintSheetProps) {
   const sheet = useRef<HTMLDivElement>(null);
   // StrictMode は effect を 2 度走らせるが、印刷は 1 度でよい。
   const started = useRef(false);
@@ -66,7 +65,7 @@ export function PrintSheet({ path, title, body, fields, baseDir, onDone }: Print
       <Preview
         title={title}
         body={body}
-        fields={fields}
+        frontmatterRaw={frontmatterRaw}
         baseDir={baseDir}
         typeface="sans"
         onOpenDocument={() => {}}
