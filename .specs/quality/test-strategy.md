@@ -232,3 +232,16 @@ AC-SPLIT-002
 ```
 
 実装時に`acceptance-criteria.md`へIDを正式付与してもよい。
+
+→ 採用した形は `AC-<節>-<番号>`（例 `AC-J-3`。定義は `acceptance-criteria.md` 冒頭）。
+AC に項目の無い ADR 由来の挙動は `ADR-011:` のように ADR 番号で始める。
+
+## 12. E2E の実行（AUTO-056）
+
+| 種類 | 置き場所 | 対象 | 実行 |
+|---|---|---|---|
+| ブラウザ | `e2e/` | `npm run dev` と同じ vite dev server（IO はメモリ上のフォールバック）。UI の流れ | `npm run e2e` |
+| 実アプリ | `e2e-native/` | デバッグ版の Quiet（Windows / WebView2）。ディスク上の結果・外部変更 | `npm run e2e:native:build` → `npm run e2e:native` |
+
+どちらも CI（`.github/workflows/e2e.yml`、windows-latest）で pull request と master への push に回る。
+固定時間の待ちは使わない。時間そのものを確かめる場合（Autosave delay）は Playwright の clock で時計を止めて進める。

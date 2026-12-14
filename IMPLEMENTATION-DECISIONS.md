@@ -90,6 +90,8 @@ CodeMirror へ渡すのは Front Matter を除いた本文。Front Matter は Me
 | AUTO-053 | IME 確定時の半角化は、その composition で確定した範囲 `[compositionFrom, head)` に限定する。開始位置は ViewPlugin が `compositionstart` で記録し、変換中の変更に沿って移動させる。行頭の Markdown 記号（AUTO-040）の判定を先に行い、そちらで修正された場合は半角化を実行しない。直接入力（inputHandler）も同じ表で変換する。 | Medium |
 | AUTO-054 | 本文の右クリックメニュー（ADR-025）のうち、ADR に記載のない箇所の扱い。ブロック書式は、対象行に接頭辞を持つ行と持たない行が混在する場合、持たない行にのみ付与する。行頭で終わる選択範囲は、その行を対象に含めない。「"◯◯" を検索」の表示は、空白を 1 つに畳んだうえで 20 文字で省略する。切り取りとコピーがクリップボードへ書き込めなかった場合も、貼り付けと同様に Toast で通知する。 | Low |
 | AUTO-055 | 一括操作の対象は、その操作で実際に状態が変わる行のみとする。アーカイブ済みと未アーカイブが混在した選択で「アーカイブ」を実行した場合、対象は未アーカイブの行のみとし、Toast の件数と「元に戻す」の対象もその一覧とする。ピン止めおよびその解除も同様とする。 | Low |
+| AUTO-056 | E2E は Playwright で 2 層にする。(1) `e2e/`: vite dev server（メモリ IO）に Chromium を当て、UI の流れを見る。(2) `e2e-native/`: デバッグ版の Quiet を起動し、WebView2 の DevTools Protocol（`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port`）へ Playwright をつないで実ファイル IO を見る。WebdriverIO + tauri-driver は、msedgedriver を WebView2 の版に合わせる手間と依存（Rust 製 driver の追加ビルド）が増える割に得るものが同じなので使わない。実アプリ版は identifier を `com.quiet-md.e2e` に差し替えてビルドし（`src-tauri/tauri.e2e.conf.json`）、普段使いの Quiet の設定・single instance とぶつけない。テスト名は `AC-<節>-<番号>` で始める（`acceptance-criteria.md` 冒頭） | Low |
+| AUTO-057 | 目次の項目を押して Editor の見出しへ移ったら、本文へ focus を戻す。Popover が閉じると focus の行き先が無くなり、キーボードだけでは続けて書けなかったため（AC-F-6 / AC-M-1） | Low |
 
 ## 未実装リスト
 

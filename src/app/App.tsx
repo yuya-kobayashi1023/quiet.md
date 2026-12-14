@@ -909,6 +909,8 @@ export function App() {
           const pos = Math.min(slice.body.length, heading.offset);
           const line = view.state.doc.lineAt(Math.min(pos, view.state.doc.length));
           view.dispatch({ selection: { anchor: line.from } });
+          // Popover が閉じると focus の行き先が無くなる。続けて書けるよう本文へ戻す。
+          view.focus();
           const coords = view.coordsAtPos(line.from);
           const pane = editorPane.current;
           if (coords && pane) {
