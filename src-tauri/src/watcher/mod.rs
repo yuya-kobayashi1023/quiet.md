@@ -7,6 +7,7 @@
 //! 同期フォルダ経由のイベントは遅れて届くため、時間窓では取りこぼす。
 
 use crate::filesystem;
+use crate::filesystem::paths;
 use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer, DebouncedEvent, Debouncer, RecommendedCache};
 use serde::Serialize;
@@ -93,9 +94,21 @@ fn is_ignored(path: &Path) -> bool {
     })
 }
 
+/// notify が返すパスを、scan / save と同じ形（`paths::canonicalize`）へ揃える。
+///
+/// notify は監視ルートを自前で正規化するため、Windows では `\\?\` 付きなど
+/// scan と違う形のパスを返すことがある。Frontend は文書のパスを文字列で照合し、
+/// self-save の記録もパスで引くので、形が違うと外部変更をすべて取りこぼす。
+/// 消えたファイルは canonicalize できないので、親までを正規化した形にする。
+fn normalize_event_path(path: &Path) -> PathBuf {
+    paths::canonicalize(path).unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
+}
+
 fn handle_events(app: &AppHandle, self_writes: &SelfWrites, events: Vec<DebouncedEvent>) {
     for event in events {
-        for path in &event.paths {
+        for raw in &event.paths {
+            let normalized = normalize_event_path(raw);
+            let path = &normalized;
             // 一時ファイルと ignore 対象は無視する。atomic save の .tmp を拾わない。
             if !is_markdown(path) || is_ignored(path) {
                 continue;
@@ -163,5 +176,44 @@ pub fn watch(app: &AppHandle, state: &WatcherState, root: &Path) -> Result<(), S
 pub fn unwatch(state: &WatcherState) {
     if let Ok(mut slot) = state.debouncer.lock() {
         *slot = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("quiet-md-test-watcher-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        paths::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn event_path_matches_scan_form() {
+        let dir = temp_dir("normalize");
+        let file = dir.join("note.md");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(normalize_event_path(&file), file);
+
+        // Windows の notify が返しうる `\\?\` 付きの形。
+        #[cfg(windows)]
+        {
+            let verbatim = PathBuf::from(format!(r"\\?\{}", file.display()));
+            assert_eq!(normalize_event_path(&verbatim), file);
+        }
+    }
+
+    #[test]
+    fn removed_file_path_is_normalized_through_parent() {
+        let dir = temp_dir("removed");
+        let gone = dir.join("gone.md");
+        assert_eq!(normalize_event_path(&gone), gone);
+        #[cfg(windows)]
+        {
+            let verbatim = PathBuf::from(format!(r"\\?\{}", gone.display()));
+            assert_eq!(normalize_event_path(&verbatim), gone);
+        }
     }
 }
