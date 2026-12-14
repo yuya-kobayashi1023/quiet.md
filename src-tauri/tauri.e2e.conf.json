@@ -1,4 +1,22 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "identifier": "com.quiet-md.e2e"
+  "identifier": "com.quiet-md.e2e",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Quiet",
+        "width": 1200,
+        "height": 820,
+        "minWidth": 760,
+        "minHeight": 520,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": false,
+        "shadow": true,
+        "dragDropEnabled": true,
+        "additionalBrowserArgs": "--remote-debugging-port=9223 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+      }
+    ]
+  }
 }

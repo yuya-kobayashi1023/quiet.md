@@ -13,7 +13,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
@@ -21,26 +20,20 @@ import { expect, QuietApp, test as base } from "../e2e/fixtures";
 
 const IDENTIFIER = "com.quiet-md.e2e";
 const EXE = path.resolve("src-tauri/target/debug/quiet-md.exe");
-
-/** 空いている TCP ポート。CDP の待ち受けに使う。 */
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-    });
-  });
-}
+/**
+ * WebView2 の DevTools Protocol の口。`tauri.e2e.conf.json` の `additionalBrowserArgs` と揃える。
+ * テストは直列（workers: 1）なので固定でよい。
+ */
+const CDP_PORT = 9223;
 
 /** CDP の口が開くまで待つ。固定時間ではなく、応答が返るまで問い合わせる。 */
-async function connect(port: number): Promise<Browser> {
+async function connect(port: number, exited: () => string | null): Promise<Browser> {
   const endpoint = `http://127.0.0.1:${port}`;
   await expect
     .poll(
       async () => {
+        const exit = exited();
+        if (exit) throw new Error(`Quiet が終了した（${exit}）`);
         try {
           return (await fetch(`${endpoint}/json/version`)).ok;
         } catch {
@@ -100,14 +93,10 @@ export const test = base.extend<NativeFixtures>({
     const appData = process.env.APPDATA;
     if (appData) await rm(path.join(appData, IDENTIFIER), { recursive: true, force: true });
 
-    const port = await freePort();
-    const child: ChildProcess = spawn(EXE, [workspace], {
-      env: {
-        ...process.env,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
+    let exit: string | null = null;
+    child.on("exit", (code, signal) => (exit = `code=${code} signal=${signal}`));
+    child.on("error", (error) => (exit = String(error)));
     const log: string[] = [];
     child.stdout?.on("data", (chunk) => log.push(String(chunk)));
     child.stderr?.on("data", (chunk) => log.push(String(chunk)));
@@ -115,7 +104,7 @@ export const test = base.extend<NativeFixtures>({
     let browser: Browser | undefined;
     let page: Page;
     try {
-      browser = await connect(port);
+      browser = await connect(CDP_PORT, () => exit);
       page = await appPage(browser);
       const app = new QuietApp(page);
       // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
@@ -128,7 +117,7 @@ export const test = base.extend<NativeFixtures>({
         });
       }
     } finally {
-      if (log.length > 0) await testInfo.attach("quiet.log", { body: log.join("") });
+      await testInfo.attach("quiet.log", { body: `exit: ${exit ?? "running"}\n${log.join("")}` });
       await browser?.close().catch(() => {});
       child.kill();
     }
