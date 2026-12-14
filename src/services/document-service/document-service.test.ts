@@ -111,6 +111,39 @@ describe("DocumentService", () => {
     expect(service.session?.saveState).toBe("clean");
   });
 
+  it("ディスクから読み直したときだけ loadId が増え、自分の編集・保存では増えない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const opened = service.store.get().loadId;
+
+    service.edit("# A edited\n");
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY);
+    await settle();
+    expect(service.session?.saveState).toBe("clean");
+    expect(service.store.get().loadId).toBe(opened);
+
+    // clean のまま外部変更 → 読み直し（Editor はこれを key に作り直す）。
+    externalWrite("/notes/a.md", "# from outside\n");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    const reloaded = service.store.get().loadId;
+    expect(reloaded).toBeGreaterThan(opened);
+
+    // dirty で外部変更 → conflict。本文は変えないので増えない。
+    service.edit("mine");
+    externalWrite("/notes/a.md", "theirs");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(reloaded);
+
+    // conflict を「ディスクから再読込」で解く → 増える。
+    await service.reloadFromDisk();
+    const resolved = service.store.get().loadId;
+    expect(resolved).toBeGreaterThan(reloaded);
+
+    // 開いている文書をもう一度開いても増えない（Editor のカーソルを保つ）。
+    await service.open("/notes/a.md");
+    expect(service.store.get().loadId).toBe(resolved);
+  });
+
   it("dirty で外部変更が来たら conflict になり、上書きしない", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

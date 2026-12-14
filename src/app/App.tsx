@@ -1275,7 +1275,8 @@ export function App() {
                     {titleError ? <p className="title-error">{titleError}</p> : null}
 
                     <Editor
-                      documentKey={session.path}
+                      // 外部変更などでディスクから読み直したときも作り直す（loadId）。
+                      documentKey={`${docState.loadId}:${session.path}`}
                       initialText={slice.body}
                       fontSize={settings.fontSize}
                       tabWidth={settings.tabWidth}
