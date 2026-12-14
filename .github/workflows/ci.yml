@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# 同じ PR / ブランチに新しい push が来たら、古い実行は止める。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: 型チェックとテスト
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run check
+
+  rust:
+    name: Rust のテスト
+    # Windows first のアプリなので、Rust 側は Windows で確かめる。
+    # windows-latest には MSVC と WebView2 が入っているので、Tauri のための追加の準備は要らない。
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # custom-protocol を有効にしないので dev 扱いになり、frontendDist（dist/）がなくてもビルドできる。
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test --locked
