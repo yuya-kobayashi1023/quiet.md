@@ -10,7 +10,7 @@
  * identifier を本番と分けているので、手元で動かしても普段使いの Quiet の設定や
  * single instance とはぶつからない。
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,6 +44,24 @@ async function connect(port: number, exited: () => string | null): Promise<Brows
     )
     .toBe(true);
   return chromium.connectOverCDP(endpoint);
+}
+
+async function cdpAlive(port: number): Promise<boolean> {
+  try {
+    return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 前のテストのアプリが CDP の口を閉じるまで待つ。
+ * WebView2 は子プロセス（msedgewebview2.exe）が口を持つので、親を止めてもすぐには閉じない。
+ */
+async function waitForPortClosed(port: number): Promise<void> {
+  await expect
+    .poll(() => cdpAlive(port), { timeout: 30_000, message: "前のテストの WebView2 が残っている" })
+    .toBe(false);
 }
 
 /** アプリの本体ページ（index.html）。DevTools などの補助ページは除く。 */
@@ -93,6 +111,7 @@ export const test = base.extend<NativeFixtures>({
     const appData = process.env.APPDATA;
     if (appData) await rm(path.join(appData, IDENTIFIER), { recursive: true, force: true });
 
+    await waitForPortClosed(CDP_PORT);
     const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
     let exit: string | null = null;
     child.on("exit", (code, signal) => (exit = `code=${code} signal=${signal}`));
@@ -119,7 +138,9 @@ export const test = base.extend<NativeFixtures>({
     } finally {
       await testInfo.attach("quiet.log", { body: `exit: ${exit ?? "running"}\n${log.join("")}` });
       await browser?.close().catch(() => {});
-      child.kill();
+      // WebView2 の子プロセスごと止める。
+      if (child.pid && exit === null) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+      await waitForPortClosed(CDP_PORT);
     }
   },
 });
