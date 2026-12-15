@@ -12,20 +12,23 @@
  * 拡張の構成は `extensions.ts`。テストと同じものを使う。
  */
 
-import { useEffect, useRef } from "react";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { Compartment, EditorSelection, EditorState, Transaction, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { redoDepth, undoDepth } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import { baseTheme, coreExtensions } from "./extensions";
+import { liveMarkdown, type LiveOptions } from "./live-markdown";
 import type { EditorContextTarget } from "./EditorContextMenu";
 import { fullWidthInput } from "./fullwidth-input";
 import { imagePaste, type ImageSaver } from "./image-paste";
 import "./editor.css";
 
 interface EditorProps {
-  /** 初期値。以降このコンポーネントは外から text を受け取らない。 */
+  live?: LiveOptions;
+  /** 初期表示とディスクからの再読込に限り使う。 */
   initialText: string;
+  reload?: number;
   /** 文書が切り替わったことを示す。これが変わったときだけ内容を差し替える。 */
   documentKey: string;
   fontSize: number;
@@ -46,7 +49,9 @@ interface EditorProps {
 }
 
 export function Editor({
+  live,
   initialText,
+  reload = 0,
   documentKey,
   fontSize,
   tabWidth,
@@ -65,6 +70,7 @@ export function Editor({
 
   // 設定ごとに Compartment を持ち、再構成で差し替える。
   const wrapCompartment = useRef(new Compartment());
+  const liveCompartment = useRef(new Compartment());
   const tabCompartment = useRef(new Compartment());
   const fontCompartment = useRef(new Compartment());
   const halfWidthCompartment = useRef(new Compartment());
@@ -99,6 +105,7 @@ export function Editor({
 
     const extensions: Extension[] = [
       ...coreExtensions(),
+      liveCompartment.current.of([]),
       // 全角記号の置き換え。設定で差し替わるので coreExtensions には入れない。
       halfWidthCompartment.current.of(
         fullWidthInput({
@@ -115,7 +122,10 @@ export function Editor({
           event.preventDefault();
 
           // 選択の外を押したらそこへカーソルを移す。項目の対象を見た目と合わせる（ADR-025 §3）。
-          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          const cell = event.target instanceof Element ? event.target.closest("th, td") : null;
+          const widget = cell?.closest(".live-widget");
+          const tablePos = widget ? view.posAtDOM(widget) : undefined;
+          const pos = tablePos ?? view.posAtCoords({ x: event.clientX, y: event.clientY });
           const before = view.state.selection.main;
           if (pos != null && (pos < before.from || pos > before.to)) {
             view.dispatch({ selection: { anchor: pos } });
@@ -123,6 +133,9 @@ export function Editor({
 
           const selection = view.state.selection.main;
           handler({
+            tablePos,
+            tableCell: cell instanceof HTMLTableCellElement
+              ? { row: cell.closest("tr")!.rowIndex, column: cell.cellIndex } : undefined,
             position: { x: event.clientX, y: event.clientY },
             selected: view.state.sliceDoc(selection.from, selection.to),
             canUndo: undoDepth(view.state) > 0,
@@ -145,7 +158,7 @@ export function Editor({
         "aria-label": "Markdown エディタ",
       }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        if (update.docChanged && !update.transactions.some((tr) => tr.annotation(Transaction.remote))) {
           callbacks.current.onChange(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
@@ -173,7 +186,32 @@ export function Editor({
     // documentKey が変わったときだけ作り直す。text や設定の変化では作り直さない。
   }, [documentKey]);
 
+  // 保存完了では走らない。再読込は編集履歴に加えず、選択の向きと範囲を引き継ぐ。
+  useLayoutEffect(() => {
+    if (!reload) return;
+    const instance = view.current;
+    if (!instance) return;
+    const next = initial.current.initialText;
+    const { doc, selection } = instance.state;
+    if (doc.toString() === next) return;
+    const clamp = (pos: number) => Math.min(pos, next.length);
+    instance.dispatch({
+      changes: { from: 0, to: doc.length, insert: next },
+      selection: EditorSelection.create(
+        selection.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head))),
+        selection.mainIndex,
+      ),
+      annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(false)],
+    });
+  }, [reload]);
+
   // 設定の反映。dispatch による再構成なので、カーソルと履歴は保たれる。
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: liveCompartment.current.reconfigure(live ? liveMarkdown(live) : []),
+    });
+  }, [documentKey, live]);
+
   useEffect(() => {
     view.current?.dispatch({
       effects: wrapCompartment.current.reconfigure(lineWrap ? EditorView.lineWrapping : []),

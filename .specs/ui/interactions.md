@@ -97,7 +97,7 @@ New Noteの初期ファイル名候補:
 Expanded → Collapsed:
 
 1. Sidebar content text fade
-2. Width 226 → 56
+2. Width 226 → 64
 3. Rail icon visible
 
 180ms程度。
@@ -114,7 +114,8 @@ Ctrl/Cmd + B
 
 ## 6. View switch
 
-Write / Split / Read。
+Live または Source / Split / Read。左端のメニューとコマンドパレットから編集方式を切り替える（ADR-029）。
+編集面の履歴と選択を引き継ぐ。Live では本文のリンクを Ctrl/Cmd+クリックで開く。
 
 Active selectorは150ms以内。
 
@@ -338,11 +339,13 @@ Editor body right click（ADR-025）:
 引用
 箇条書き
 チェックリスト
+テーブルを挿入…（表の中ではテーブルを編集…）
 ──────────
 "◯◯" を検索
 ```
 
 - 選択範囲外を右クリックしたときは、クリック位置へカーソルを移動してからメニューを表示する。選択範囲内では選択状態を維持する。
+- テーブルはグリッドで編集する。Tab で横移動、Enter で下へ移動し、最終行では行を追加する。Ctrl/Cmd+Enter で確定、Escape でキャンセルする（ADR-030）。
 - 切り取り、コピー：非選択時は無効とする。
 - 太字、斜体、インラインコード：非選択時も押下可能とし、記号のみを挿入してカーソルを記号の内側に置く。
 - 元に戻す、やり直す：履歴が存在しないときは無効とする。

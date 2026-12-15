@@ -159,25 +159,35 @@ function slugger() {
         .replace(/[^\p{L}\p{N}\s-]/gu, "")
         .trim()
         .replace(/\s+/g, "-") || "section";
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}-${count}`;
+    let count = seen.get(base) ?? 0;
+    let id = base;
+    while (seen.has(id)) id = `${base}-${++count}`;
+    seen.set(base, count);
+    seen.set(id, 0);
+    return id;
   };
 }
 
 /** 見出しを AST から拾う。TOC はこれを使う。 */
 export function extractHeadings(body: string): Heading[] {
   const tree = unified().use(remarkParse).use(remarkGfm).parse(body) as MdastRoot;
+  return collectHeadings(tree);
+}
+
+/** 同じ AST から目次と Preview の移動先を作る。画像の代替テキストも一致させる。 */
+function collectHeadings(tree: MdastRoot): Heading[] {
   const slug = slugger();
   const headings: Heading[] = [];
 
   visit(tree, "heading", (node) => {
     const text = mdastToString(node).trim();
     if (!text) return;
+    const id = slug(text);
+    node.data = { ...node.data, hProperties: { ...node.data?.hProperties, id } };
     headings.push({
       level: node.depth,
       text,
-      id: slug(text),
+      id,
       offset: node.position?.start.offset ?? 0,
     });
   });
@@ -202,6 +212,19 @@ function joinPath(baseDir: string, relative: string): string {
     }
   }
   return segments.join(sep);
+}
+
+/** Live と Preview 共通。呼び出し側は Workspace の一覧にあるパスだけを開く。 */
+export function relativeNoteTarget(baseDir: string, href: string): string | null {
+  try {
+    const path = decodeURIComponent(href.split("#", 1)[0]!).replaceAll("\\", "/");
+    if (!baseDir || path.startsWith("/") || PROTOCOL.test(path) || !/\.(md|markdown)$/i.test(path)) {
+      return null;
+    }
+    return joinPath(baseDir, path);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -399,27 +422,6 @@ function addCopyButtons() {
   };
 }
 
-/** 見出しへ id を振る。TOC からの移動に使う。 */
-function addHeadingIds() {
-  return (tree: HastRoot) => {
-    const slug = slugger();
-    visit(tree, "element", (node: Element) => {
-      if (!/^h[1-6]$/.test(node.tagName)) return;
-      const text = hastText(node).trim();
-      if (!text) return;
-      node.properties = { ...node.properties, id: slug(text) };
-    });
-  };
-}
-
-function hastText(node: Element): string {
-  let out = "";
-  visit(node, "text", (t: { value: string }) => {
-    out += t.value;
-  });
-  return out;
-}
-
 // sanitize schema。GitHub 相当に、見出し id とコードの言語クラス、
 // リンク種別の data 属性を足す。script と on* は既定で落ちる。
 const schema = {
@@ -459,13 +461,16 @@ const schema = {
 export const HEADING_ID_PREFIX = "user-content-";
 
 export function renderMarkdown(body: string, options: RenderOptions = {}): RenderResult {
+  let headings: Heading[] = [];
   const processor = unified()
     .use(remarkParse)
     .use(remarkGfm)
+    .use(() => (tree: MdastRoot) => {
+      headings = collectHeadings(tree);
+    })
     // HTML へ変換する前に、mdast の段階で改行を詰める（ADR-017）。
     .use(compactCjkLineBreaks)
     .use(remarkRehype, { allowDangerousHtml: true })
-    .use(addHeadingIds)
     .use(decorateLinksAndImages, options)
     .use(markTaskLines);
 
@@ -487,5 +492,5 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
 
   const file = processor.use(rehypeStringify).processSync(body);
 
-  return { html: String(file), headings: extractHeadings(body) };
+  return { html: String(file), headings };
 }

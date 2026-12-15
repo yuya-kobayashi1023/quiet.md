@@ -11,14 +11,15 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as native from "@/services/native-bridge";
 import { settingsService, type AppSettings } from "@/services/settings-service";
+import { ThemePicker } from "./ThemePicker";
 import "./settings.css";
 
 type Page = "general" | "editor" | "appearance";
 
 const PAGES: { id: Page; label: string }[] = [
-  { id: "general", label: "General" },
-  { id: "editor", label: "Editor" },
-  { id: "appearance", label: "Appearance" },
+  { id: "general", label: "一般" },
+  { id: "editor", label: "エディタ" },
+  { id: "appearance", label: "外観" },
 ];
 
 function Row({
@@ -166,13 +167,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         ref={panel}
       >
         <header className="settings-titlebar">
-          <h2 className="settings-title">Settings</h2>
+          <h2 className="settings-title">設定</h2>
           <div className="settings-title-actions">
             <span className={`settings-saved${saved ? " is-visible" : ""}`} aria-live="polite">
-              Saved
+              {saved ? "設定を保存しました" : ""}
             </span>
             <button type="button" className="settings-done" onClick={onClose}>
-              Done
+              完了
             </button>
           </div>
         </header>
@@ -190,14 +191,14 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           ))}
         </nav>
 
-        <div className="settings-content">
+        <div key={page} className="settings-content">
           {page === "general" ? (
             <>
-              <h3 className="settings-heading">General</h3>
-              <Row label="Autosave" hint="入力が止まってから自動で保存します。">
+              <h3 className="settings-heading">一般</h3>
+              <Row label="自動保存" hint="入力後とウィンドウを離れたときに保存します。オフでもノート切替時と終了時は保存します。">
                 <Switch
                   checked={settings.autosave}
-                  label="Autosave"
+                  label="自動保存"
                   onChange={(v) => update({ autosave: v })}
                 />
               </Row>
@@ -235,7 +236,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {page === "editor" ? (
             <>
-              <h3 className="settings-heading">Editor</h3>
+              <h3 className="settings-heading">エディタ</h3>
               <Row label="文字サイズ" hint="Markdown ソースの文字サイズ。">
                 <select
                   className="setting-select"
@@ -313,33 +314,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {page === "appearance" ? (
             <>
-              <h3 className="settings-heading">Appearance</h3>
-              <Row label="配色" hint="システムに合わせるか、固定するかを選びます。">
-                <div className="segmented" role="group" aria-label="配色">
-                  {(["system", "light", "dark"] as const).map((value) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={settings.theme === value}
-                      className={settings.theme === value ? "is-active" : ""}
-                      onClick={() => update({ theme: value })}
-                    >
-                      {value === "system" ? "System" : value === "light" ? "Light" : "Dark"}
-                    </button>
-                  ))}
-                </div>
-              </Row>
-              <Row label="Preview の書体" hint="レンダリングされた本文の書体。">
+              <h3 className="settings-heading">外観</h3>
+              <ThemePicker theme={settings.theme} palette={settings.palette} onChange={update} />
+              <Row label="プレビューの書体" hint="プレビューで本文に使う書体を選びます。">
                 <select
                   className="setting-select"
-                  aria-label="Preview の書体"
+                  aria-label="プレビューの書体"
                   value={settings.previewTypeface}
                   onChange={(e) =>
                     update({ previewTypeface: e.target.value as "serif" | "sans" })
                   }
                 >
-                  <option value="serif">Serif</option>
-                  <option value="sans">Sans serif</option>
+                  <option value="serif">明朝体</option>
+                  <option value="sans">ゴシック体</option>
                 </select>
               </Row>
               <Row label="サイドバーを詰める" hint="ファイル行の高さを詰めます。">
@@ -356,9 +343,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   onChange={(v) => update({ showCreatedAt: v })}
                 />
               </Row>
-              <p className="settings-note">
-                Dark は Light の反転ではなく、独立した配色です。Accent は小さな状態変化とリンクにだけ使います。
-              </p>
             </>
           ) : null}
         </div>

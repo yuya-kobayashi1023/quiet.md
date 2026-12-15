@@ -114,6 +114,26 @@ describe("EditorContextMenu", () => {
     canRedo: true,
   };
 
+  it("テーブル挿入のメニューを開く操作だけでは選択文字列を変更しない", () => {
+    const view = viewWith("hello world", 6, 11);
+    const onTable = vi.fn();
+    const onClose = vi.fn();
+    const host = mount(
+      <EditorContextMenu
+        target={target}
+        view={view}
+        onTable={onTable}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={onClose}
+      />,
+    );
+    act(() => buttonWith(host, "テーブルを挿入").click());
+    expect(onTable).toHaveBeenCalledWith(expect.objectContaining({ view, pos: 11, range: undefined }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(view.state.doc.toString()).toBe("hello world");
+  });
+
   it("太字を押すと選択を囲む", () => {
     const view = viewWith("hello world", 6, 11);
     const host = mount(

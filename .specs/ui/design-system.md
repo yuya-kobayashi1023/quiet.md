@@ -5,89 +5,56 @@
 
 ## 1. Color roles
 
-### Light
+### カラーテーマ（ADR-031）
 
-[DECIDED: U-019] 小さい文字に使うroleはWCAG AA (4.5:1) を満たす値へ調整済み。
+Mist（青緑）、Ocean（青）、Iris（紫）、Sakura（桜色）、Amber（琥珀色）、Clay（赤土色）、Olive（黄緑）、Graphite（グレー）に各2組の色を定義する。
+背景・文字・レール・モード・アクセント・選択範囲の具体値は `src/ui/tokens/palettes.css` に集約する。
+設定の見本にも同じトークンを使う。コードの5色、成功・エラー、選択文字は明暗ごとに全配色で共有する。
 
-判定は `--canvas` (#f7f7f4) と `--sidebar` (#f2f1ed) の**両方**に対して行う。
-Sidebarの方が背景が暗いため、canvasだけで検証すると不足する。
+### Mist（ADR-029）
 
-| Role | Sidebar上 | Canvas上 |
-|---|---:|---:|
-| `--text-subtle` | 4.52 | 4.76 |
-| `--text-muted` | 5.24 | 5.52 |
-| `--text-secondary` | 6.03 | 6.35 |
-| `--accent-text` | 4.52 | 4.76 |
-| `--syntax-marker` | 4.52 | 4.76 |
+Light / Dark とも、小さな文字の色は背景に対して 4.5:1 以上を保つ（U-019）。
+作業面が `--desk`、本文が `--canvas`。レールと選択中の表示モードにはそれぞれ専用の文字色を使う。
 
-```css
---canvas: #f7f7f4;
---sidebar: #f2f1ed;
---selected: #e6e5e0;
---border: #cdcdc9;
+| Role | Light sidebar | Light canvas | Dark sidebar | Dark canvas |
+|---|---:|---:|---:|---:|
+| `--text-subtle` | 5.10 | 5.50 | 7.14 | 6.83 |
+| `--text-muted` | 5.44 | 5.87 | 8.31 | 7.94 |
+| `--text-secondary` | 6.47 | 6.98 | 10.39 | 9.93 |
+| `--accent-text` | 6.10 | 6.58 | 10.44 | 9.98 |
+| `--syntax-marker` | 5.29 | 5.72 | 9.94 | 9.50 |
 
---text-primary: #26251e;
---text-editor: #34332d;
---text-prose: #3b3a34;
---text-secondary: #5b5b57;
---text-muted: #656460;
---text-subtle: #6e6e6d;
-
---accent: #f54e00;
---accent-text: #c63f00;
---syntax-marker: #c63f00; /* Markdown記号はaccentのオレンジ */
---success: #34785c;
---selection: #8bc4f8;
---selection-text: #16150f;
-```
-
-### Dark
-
-```css
---canvas: #171713;
---sidebar: #1e1d19;
---selected: #292823;
---border: #3b3932;
-
---text-primary: #ebe8df;
---text-editor: #d9d5ca;
---text-prose: #d2cfc5;
---text-secondary: #aaa79c;
---text-muted: #918e84;
---text-subtle: #77756c;
-
---accent: #ff6a2a;
---syntax-marker: #ff6a2a;
---success: #67a987;
---selection: #25578a;
---selection-text: #ebe8df;
-```
-
----
-
-### Prototypeトークン名との対応
-
-`ui/ui-mockup.html` は情緒的な名前を使っている。Productionではsemantic名を正とし、対応は次の通り。
-
-| Semantic (Production) | Prototype | Light | Dark |
-|---|---|---|---|
-| `--canvas` | `--parchment` | #f7f7f4 | #171713 |
-| `--sidebar` | `--bone` | #f2f1ed | #1e1d19 |
-| `--selected` | `--linen` | #e6e5e0 | #292823 |
-| `--border` | `--stone` | #cdcdc9 | #3b3932 |
-| `--text-primary` | `--ink` | #26251e | #ebe8df |
-| `--text-editor` | `--editor-text` | #34332d | #d9d5ca |
-| `--text-prose` | `--prose` | #3b3a34 | #d2cfc5 |
-| `--text-secondary` | `--driftwood` | #5b5b57 | #aaa79c |
-| `--text-muted` | `--ash` | #656460 | #918e84 |
-| `--text-subtle` | `--mist` | #6e6e6d | #77756c |
-| `--accent` | `--ember` | #f54e00 | #ff6a2a |
-| `--accent-text` | （なし） | #c63f00 | #ff6a2a |
-
-`--text-secondary`（Prototypeの `--driftwood`）はSidebarのファイル名とCommand Palette行に使われているが、
-Color rolesに定義がなかったため追加した。
-
-Productionでは情緒的な名前を実装へ持ち込まない。
+| Role | Light | Dark |
+|---|---|---|
+| `--canvas` | #fdfefb | #1b2425 |
+| `--desk` | #e9efec | #131b1d |
+| `--rail` | #1e3935 | #122c29 |
+| `--rail-ink` | #d2e6df | #cae6dc |
+| `--rail-mark` | #7dd4b8 | #7dd4b8 |
+| `--mode` | #234e45 | #b4e2d4 |
+| `--mode-ink` | #f5fcf9 | #163932 |
+| `--editing` | #eaf4ee | #233834 |
+| `--sidebar` | #f1f6f3 | #182021 |
+| `--selected` | #dcece6 | #29433e |
+| `--border` | #d2dfd9 | #344645 |
+| `--text-primary` | #183e38 | #e5f3ee |
+| `--text-editor` | #304642 | #d3e3df |
+| `--text-prose` | #304642 | #d3e3df |
+| `--text-secondary` | #425e57 | #bed1ca |
+| `--text-muted` | #506961 | #abbbb8 |
+| `--text-subtle` | #566d65 | #9caeaa |
+| `--accent` | #247e70 | #83d8c6 |
+| `--accent-text` | #136859 | #94dbc9 |
+| `--syntax-marker` | #1b7262 | #90d6c3 |
+| `--success` | #34785c | #73b794 |
+| `--error` | #b44332 | #f18b79 |
+| `--code-keyword` | #8a3a6b | #da94c1 |
+| `--code-string` | #3d6b45 | #8fbf8a |
+| `--code-number` | #8c5014 | #e0a468 |
+| `--code-comment` | #66645d | #aaa7a2 |
+| `--code-entity` | #2f5d8c | #82b0dc |
+| `--selection` | #abded2 | #385f67 |
+| `--selection-text` | #16150f | #ebe8df |
 
 ---
 
@@ -106,7 +73,7 @@ Accentは以下に限定する。
 
 文字に使う場合は `--accent-text` を使う。
 `--accent` はdirty dotのような非文字要素に限る。
-Lightで `--accent` (#f54e00) はcanvasに対して3.28:1しかなく、本文サイズの文字では読みにくい。
+小さい文字には背景と十分なコントラストを確保できる専用色を使う。
 
 禁止:
 
@@ -148,7 +115,7 @@ Error colorはProductionで別Semantic tokenを追加する。
 ### UI
 
 ```text
-Inter
+Segoe UI Variable Text / Noto Sans JP / Inter
 system-ui fallback
 ```
 
@@ -210,11 +177,12 @@ Draft scale:
 
 | Role | Size |
 |---|---:|
-| Micro status | 10.5px（これ未満にしない） |
-| Sidebar file | 12px |
+| Micro status | 11.5px |
+| Sidebar file | 13px |
 | UI | 11.5–13px |
 | Editor source | 14px |
-| Preview prose | 17px |
+| Live | Editor source + 4px |
+| Preview prose | 18px |
 | H2 Preview | 23px |
 | Document title | 36px |
 
@@ -222,10 +190,10 @@ Draft scale:
 
 ## 5. Radius
 
-基本は4px。
+基本は7px。紙面は16px。
 
-- Button: 4px
-- Row hover: 4px
+- Button: 7px
+- Row hover: 7px
 - Input: 4px
 - Tooltip: 4px
 - Modal: 8pxまで許容

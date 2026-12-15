@@ -16,7 +16,10 @@ import {
 } from "@/features/sidebar/Sidebar";
 import { StatusBar, TopBar } from "@/features/shell/TopBar";
 import { useSyncScroll } from "@/features/shell/use-sync-scroll";
+import { saveCopy, useDocumentClose } from "@/features/shell/use-document-close";
 import { Editor } from "@/features/editor/Editor";
+import { TableDialog } from "@/features/editor/TableDialog";
+import type { TableTarget } from "@/features/editor/table-edit";
 import {
   EditorContextMenu,
   type EditorContextTarget,
@@ -25,6 +28,7 @@ import { Preview } from "@/features/preview/Preview";
 import { PrintSheet } from "@/features/preview/PrintSheet";
 import { Metadata } from "@/features/frontmatter/Metadata";
 import { TocPopover } from "@/features/toc/TocPopover";
+import { HEADING_MARGIN, useActiveHeading } from "@/features/toc/use-active-heading";
 import { SettingsModal } from "@/features/settings/SettingsModal";
 import { CommandPalette, type Command } from "@/features/command-palette/CommandPalette";
 import { FindBar } from "@/features/search/FindBar";
@@ -41,12 +45,11 @@ import {
   detectFrontmatter,
   parseFrontmatter,
 } from "@/domain/document/frontmatter";
-import { extractHeadings, HEADING_ID_PREFIX } from "@/domain/document/markdown";
+import { extractHeadings, HEADING_ID_PREFIX, relativeNoteTarget } from "@/domain/document/markdown";
 import { pastedImageFilename } from "@/domain/document/pasted-image";
 import { toggleTaskLine } from "@/domain/document/task-list";
 import {
   filenameWithExtension,
-  type DocumentSession,
   type DocumentSummary,
 } from "@/domain/document/types";
 import {
@@ -134,6 +137,7 @@ export function App() {
 
   const [tocOpen, setTocOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
@@ -178,6 +182,7 @@ export function App() {
     position: { x: number; y: number };
   } | null>(null);
   const [editorMenu, setEditorMenu] = useState<EditorContextTarget | null>(null);
+  const [table, setTable] = useState<TableTarget | null>(null);
 
   const editorView = useRef<EditorView | null>(null);
   const titleInput = useRef<HTMLTextAreaElement | null>(null);
@@ -188,7 +193,18 @@ export function App() {
     setToast({ id: Date.now(), message, actions });
   }, []);
 
-  const openFind = useCallback((query = "") => setFind({ query }), []);
+  const openFind = useCallback((query?: string) => {
+    const view = editorView.current;
+    if (!documentService.session || !view) return;
+    if (settingsService.get().viewMode === "read") settingsService.update({ viewMode: "split" });
+    const { from, to } = view.state.selection.main;
+    const selected = view.hasFocus ? view.state.sliceDoc(from, to) : "";
+    const initial = query ?? (selected.includes("\n") ? "" : selected);
+    setFind({ query: initial });
+  }, []);
+
+  useEffect(() => setFind(null), [session?.path]);
+  const { closeDocument, closeDialog } = useDocumentClose(cursorRef, showToast);
 
   /**
    * 絶対パスで文書を開く（ADR-013）。
@@ -197,17 +213,18 @@ export function App() {
    * Recent へ積む。許可は「ユーザーが明示的に開いたもの」だけに与える
    * （architecture.md §12）。
    */
-  const openPath = useCallback(async (path: string): Promise<void> => {
+  const openPath = useCallback(async (path: string): Promise<boolean> => {
     const root = workspaceService.store.get().snapshot?.rootPath ?? null;
     const inside = isInsideWorkspace(root, path);
     const target = inside ? path : await native.allowSingleFile(path);
 
-    await documentService.open(target);
+    if (!(await documentService.open(target))) return false;
     if (!inside) settingsService.rememberRecent(target);
 
     workspaceService.setActive(target);
     setTitleDraft(null);
     setTitleError(null);
+    return true;
   }, []);
 
   /**
@@ -218,6 +235,10 @@ export function App() {
    * 呼び出し側が渡した表記のままだと、同じフォルダが別の行として並びうる。
    */
   const openWorkspacePath = useCallback(async (path: string): Promise<void> => {
+    if (!(await documentService.flush())) return;
+    // Workspace が変わっても、開いたままのノートには引き続き保存できるようにする。
+    const current = documentService.session;
+    if (current) await native.allowSingleFile(current.path);
     const snapshot = await workspaceService.open(path);
     settingsService.update({ lastWorkspace: snapshot.rootPath });
     settingsService.rememberWorkspace(snapshot.rootPath);
@@ -323,8 +344,7 @@ export function App() {
           (d) => d.relativePath === metadata.lastOpened,
         );
         if (doc) {
-          await documentService.open(doc.path).catch(() => {});
-          workspaceService.setActive(doc.path);
+          await openPath(doc.path).catch(() => {});
         }
       }
     })();
@@ -393,7 +413,9 @@ export function App() {
           void workspaceService.refresh();
           return;
         }
-        void documentService.handleExternalChange(event.path, event.revision);
+        void documentService.handleExternalChange(event.path, event.revision).catch(() => {
+          showToast("外部の変更を読み込めませんでした");
+        });
       })
       .then((fn) => {
         dispose = fn;
@@ -405,15 +427,17 @@ export function App() {
    * 即時 save（U-008）
    * ---------------------------------------------------------------- */
 
+  useEffect(() => documentService.setAutosave(settings.autosave), [settings.autosave]);
+
   useEffect(() => {
     const flush = () => {
-      void documentService.flush();
+      if (settingsService.get().autosave) void documentService.flush();
       const path = documentService.session?.path;
       if (path) settingsService.rememberPosition(path, cursorRef.current);
     };
     const onBeforeUnload = () => {
       flush();
-      settingsService.flush();
+      void settingsService.flush();
     };
     window.addEventListener("blur", flush);
     window.addEventListener("beforeunload", onBeforeUnload);
@@ -477,7 +501,13 @@ export function App() {
   const frontmatterPrefix = useRef("");
   frontmatterPrefix.current = (session?.text ?? "").slice(0, slice.bodyOffset);
   const fields = useMemo(() => parseFrontmatter(slice.raw).fields, [slice.raw]);
-  const headings = useMemo(() => extractHeadings(slice.body), [slice.body]);
+  const headings = useMemo(
+    () => (tocOpen ? extractHeadings(slice.body) : []),
+    [tocOpen, slice.body],
+  );
+  const activeHeading = useActiveHeading({
+    headings, mode: settings.viewMode, editorPane, previewPane, editorView,
+  });
 
   const breadcrumb = useMemo(() => {
     if (!session) return [workspace.snapshot?.name ?? "Quiet"];
@@ -520,14 +550,22 @@ export function App() {
 
   const openDocument = useCallback(async (doc: DocumentSummary) => {
     try {
-      await documentService.open(doc.path);
-      workspaceService.setActive(doc.path);
-      setTitleDraft(null);
-      setTitleError(null);
+      return await openPath(doc.path);
     } catch (error) {
       showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+      return false;
     }
-  }, [showToast]);
+  }, [openPath, showToast]);
+
+  const openRelative = useCallback((href: string) => {
+    const path = relativeNoteTarget(baseDir, href);
+    const target = workspace.snapshot?.documents.find((d) => d.path === path);
+    if (target) void openDocument(target);
+    else showToast("リンク先のノートがワークスペースに見つかりません");
+  }, [baseDir, workspace.snapshot, openDocument, showToast]);
+  const live = settings.viewMode === "write" && settings.editMode === "live";
+  const liveOptions = useMemo(() => live ? { baseDir, openDocument: openRelative, openTable: setTable } : undefined,
+    [live, baseDir, openRelative]);
 
   /** Recent の行を開く。無くなっていたらその場で履歴から外す（ADR-013）。 */
   const openRecent = useCallback(
@@ -568,9 +606,10 @@ export function App() {
       return;
     }
     try {
+      if (!(await documentService.flush())) return;
       const doc = await native.createDocument({});
       await workspaceService.refresh();
-      await openDocument(doc);
+      if (!(await openDocument(doc))) return;
       // 作成直後は Rename 状態に入る（interactions.md §4）。
       beginRename(doc.title);
     } catch (error) {
@@ -663,7 +702,7 @@ export function App() {
       return;
     }
     try {
-      await documentService.rename(filenameWithExtension(next, session.filename));
+      if (!(await documentService.rename(filenameWithExtension(next, session.filename)))) return;
       // metadata を先に読み直す。そうしないと setActive が store に残った
       // rename 前の metadata をそのまま保存し、Native 側の追従を上書きする。
       await Promise.all([workspaceService.refresh(), workspaceService.reloadMetadata()]);
@@ -712,8 +751,7 @@ export function App() {
       if (!doc) return;
       // Read では Editor が隠れている。行へ飛ぶ以上、書ける面を出す。
       if (settingsService.get().viewMode === "read") setView("split");
-      await openDocument(doc);
-      setPendingHit(hit);
+      if (await openDocument(doc)) setPendingHit(hit);
     },
     [openDocument, workspace.snapshot],
   );
@@ -758,8 +796,7 @@ export function App() {
             await native.openInNewWindow(doc.path);
             break;
           case "rename":
-            await openDocument(doc);
-            beginRename(doc.title);
+            if (await openDocument(doc)) beginRename(doc.title);
             break;
           case "duplicate":
             await native.duplicateDocument(doc.path);
@@ -903,32 +940,30 @@ export function App() {
   const goToHeading = useCallback(
     (heading: { offset: number; id: string }) => {
       const mode = settings.viewMode;
+      const behavior = mode === "read" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "smooth" : "instant";
       if (mode !== "read") {
         const view = editorView.current;
         if (view) {
-          const pos = Math.min(slice.body.length, heading.offset);
-          const line = view.state.doc.lineAt(Math.min(pos, view.state.doc.length));
-          view.dispatch({ selection: { anchor: line.from } });
-          const coords = view.coordsAtPos(line.from);
-          const pane = editorPane.current;
-          if (coords && pane) {
-            pane.scrollTo({
-              top: pane.scrollTop + coords.top - pane.getBoundingClientRect().top - 80,
-              behavior: "smooth",
-            });
-          }
+          const line = view.state.doc.lineAt(Math.min(heading.offset, view.state.doc.length));
+          // 画面外の行は DOM がまだない。描画後の実測とスクロールを CodeMirror に任せる。
+          view.dispatch({
+            selection: { anchor: line.from },
+            effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: HEADING_MARGIN }),
+          });
+          view.focus();
         }
       }
       if (mode !== "write") {
         const target = document.getElementById(`${HEADING_ID_PREFIX}${heading.id}`);
         const pane = previewPane.current;
         if (target && pane) {
-          pane.scrollTo({ top: scrollTopFor(pane, target, 40), behavior: "smooth" });
+          pane.scrollTo({ top: scrollTopFor(pane, target, HEADING_MARGIN), behavior });
         }
       }
       setTocOpen(false);
     },
-    [settings.viewMode, slice.body.length],
+    [settings.viewMode],
   );
 
   /**
@@ -1023,7 +1058,9 @@ export function App() {
         shortcut: "Ctrl+B",
         run: () => settingsService.update({ sidebarCollapsed: !settings.sidebarCollapsed }),
       },
-      { id: "write", label: "Write", shortcut: "Ctrl+1", run: () => setView("write") },
+      { id: "write", label: "編集画面", shortcut: "Ctrl+1", run: () => setView("write") },
+      { id: "live", label: "ライブ編集", run: () => settingsService.update({ viewMode: "write", editMode: "live" }) },
+      { id: "source", label: "ソース編集", run: () => settingsService.update({ viewMode: "write", editMode: "source" }) },
       { id: "split", label: "Split", shortcut: "Ctrl+2", run: () => setView("split") },
       { id: "read", label: "Read", shortcut: "Ctrl+3", run: () => setView("read") },
       { id: "settings", label: "設定", shortcut: "Ctrl+,", run: () => setSettingsOpen(true) },
@@ -1041,7 +1078,10 @@ export function App() {
     [exportPdf, newNote, openFile, openWorkspace, settings.sidebarCollapsed],
   );
 
-  const setView = (mode: ViewMode) => settingsService.update({ viewMode: mode });
+  const setView = (mode: ViewMode) => {
+    if (mode === "read") setFind(null);
+    settingsService.update({ viewMode: mode });
+  };
 
   // Escape を先に使うもの。開いている間は、まとめて選択の解除を横取りしない（ADR-024 §4）。
   const overlayOpen =
@@ -1112,26 +1152,13 @@ export function App() {
    * Render
    * ---------------------------------------------------------------- */
 
-  /**
-   * 保存できなかった文書を、別の場所へ書き出す（Inline banner の操作）。
-   *
-   * ここでも失敗しうる。黙って終わると、ユーザーは退避できたと思い込む。
-   */
-  const saveCopy = useCallback(
-    async (current: DocumentSession, done: string) => {
+  /** 競合解消や退避そのものの失敗も、元のバナーを残したまま伝える。 */
+  const handleProblem = useCallback(
+    async (action: () => Promise<unknown>) => {
       try {
-        const target = await native.saveAsMarkdown(current.filename);
-        if (!target) return;
-        await native.saveDocument({
-          path: target,
-          content: current.text,
-          lineEnding: current.lineEnding,
-          hasBom: current.hasBom,
-          expectedRevision: null,
-        });
-        showToast(done);
+        await action();
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "保存できませんでした");
+        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
       }
     },
     [showToast],
@@ -1139,23 +1166,30 @@ export function App() {
 
   const problemActions = useMemo(() => {
     if (!session?.problem) return [];
+    const copy = () => void handleProblem(async () => {
+      if (await saveCopy(session)) showToast("コピーを保存しました");
+    });
+    const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
     switch (session.problem.kind) {
       case "conflict":
         return [
-          { label: "自分の変更を残す", onClick: () => void documentService.keepMine() },
-          { label: "ディスクから再読込", onClick: () => void documentService.reloadFromDisk() },
+          { label: "自分の変更を残す", onClick: () => void handleProblem(() => documentService.keepMine()) },
+          { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
+          { label: "コピーを保存…", onClick: copy },
         ];
       case "save_error":
         return [
           { label: "再試行", onClick: () => void documentService.retry() },
-          { label: "名前を付けて保存…", onClick: () => void saveCopy(session, "別の場所へ保存しました") },
+          { label: "名前を付けて保存…", onClick: copy },
+          close,
         ];
       case "missing":
         return [
-          { label: "コピーを保存…", onClick: () => void saveCopy(session, "コピーを保存しました") },
+          { label: "コピーを保存…", onClick: copy },
+          close,
         ];
     }
-  }, [session, saveCopy]);
+  }, [session, closeDocument, handleProblem, showToast]);
 
   return (
     <>
@@ -1196,6 +1230,9 @@ export function App() {
         <div className="main">
           <TopBar
             breadcrumb={breadcrumb}
+            dirty={!!session && session.saveState !== "clean"}
+            editMode={settings.editMode}
+            onEditMode={editMode => settingsService.update({ viewMode: "write", editMode })}
             viewMode={settings.viewMode}
             tocOpen={tocOpen}
             onViewMode={setView}
@@ -1206,14 +1243,15 @@ export function App() {
             {tocOpen ? (
               <TocPopover
                 headings={headings}
-                activeIndex={-1}
+                activeIndex={activeHeading}
                 onSelect={goToHeading}
                 onClose={() => setTocOpen(false)}
               />
             ) : null}
           </TopBar>
 
-          <main className="workspace" data-mode={settings.viewMode}>
+          <main className="workspace" data-mode={settings.viewMode}
+            data-live={live} data-typeface={settings.previewTypeface}>
             {session ? (
               <>
                 <section className="pane editor-pane" ref={editorPane}>
@@ -1223,57 +1261,65 @@ export function App() {
                       key={find.query}
                       view={editorView.current}
                       initialQuery={find.query}
-                      onClose={() => setFind(null)}
+                      focusRequest={find}
+                      onClose={() => {
+                        setFind(null);
+                        editorView.current?.focus();
+                      }}
                     />
                   ) : null}
                   <div className="editor-wrap">
-                    {session.problem ? (
+                    {settings.viewMode !== "read" && session.problem ? (
                       <ProblemBanner problem={session.problem} actions={problemActions} />
                     ) : null}
 
-                    <Metadata
-                      text={session.text}
-                      onChange={(next) => documentService.edit(next)}
-                    />
-
-                    <textarea
-                      className="title-input"
-                      rows={1}
-                      spellCheck={false}
-                      aria-label="ファイル名"
-                      value={titleDraft ?? session.title}
-                      onChange={(e) => setTitleDraft(e.target.value.replace(/\n/g, ""))}
-                      onFocus={() => setTitleDraft((v) => v ?? session.title)}
-                      onBlur={() => void commitTitle()}
-                      /*
-                       * IME 変換中の Enter / Escape は横取りしない（ui/ime.ts）。
-                       * ここはファイル名そのものなので、変換確定の Enter で blur すると
-                       * 変換途中の文字列で Rename が走る。Escape も同様に、
-                       * 変換の取り消しのつもりが編集全体の破棄になる。
-                       */
-                      onKeyDown={whenNotComposing((e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          setBodyFocusToken((n) => n + 1);
-                          e.currentTarget.blur();
-                        }
-                        if (e.key === "Escape") {
-                          setTitleDraft(null);
-                          setTitleError(null);
-                          e.currentTarget.blur();
-                        }
-                      })}
-                      ref={(el) => {
-                        titleInput.current = el;
-                        if (!el) return;
-                        el.style.height = "auto";
-                        el.style.height = `${el.scrollHeight}px`;
-                      }}
-                    />
-                    {titleError ? <p className="title-error">{titleError}</p> : null}
+                    <div className="editor-header">
+                      <textarea
+                        className="title-input"
+                        rows={1}
+                        spellCheck={false}
+                        aria-label="ファイル名"
+                        value={titleDraft ?? session.title}
+                        onChange={(e) => setTitleDraft(e.target.value.replace(/\n/g, ""))}
+                        onFocus={() => setTitleDraft((v) => v ?? session.title)}
+                        onBlur={() => void commitTitle()}
+                        /*
+                         * IME 変換中の Enter / Escape は横取りしない（ui/ime.ts）。
+                         * ここはファイル名そのものなので、変換確定の Enter で blur すると
+                         * 変換途中の文字列で Rename が走る。Escape も同様に、
+                         * 変換の取り消しのつもりが編集全体の破棄になる。
+                         */
+                        onKeyDown={whenNotComposing((e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            setBodyFocusToken((n) => n + 1);
+                            e.currentTarget.blur();
+                          }
+                          if (e.key === "Escape") {
+                            setTitleDraft(null);
+                            setTitleError(null);
+                            e.currentTarget.blur();
+                          }
+                        })}
+                        ref={(el) => {
+                          titleInput.current = el;
+                          if (!el) return;
+                          el.style.height = "auto";
+                          el.style.height = `${el.scrollHeight}px`;
+                        }}
+                      />
+                      {titleError ? <p className="title-error">{titleError}</p> : null}
+                      <Metadata
+                        compact={live}
+                        text={session.text}
+                        onChange={(next) => documentService.edit(next)}
+                      />
+                    </div>
 
                     <Editor
+                      live={liveOptions}
                       documentKey={session.path}
+                      reload={docState.reload}
                       initialText={slice.body}
                       fontSize={settings.fontSize}
                       tabWidth={settings.tabWidth}
@@ -1299,21 +1345,21 @@ export function App() {
                 </section>
 
                 <section className="pane preview-pane" ref={previewPane}>
-                  <Preview
-                    title={session.title}
-                    body={slice.body}
-                    fields={fields}
-                    baseDir={baseDir}
-                    typeface={settings.previewTypeface}
-                    copyButtons
-                    onOpenDocument={(href) => {
-                      const target = workspace.snapshot?.documents.find((d) =>
-                        d.relativePath.endsWith(href.replace(/^\.\//, "")),
-                      );
-                      if (target) void openDocument(target);
-                    }}
-                    onToggleTask={toggleTask}
-                  />
+                  {settings.viewMode === "read" && session.problem && (
+                    <ProblemBanner problem={session.problem} actions={problemActions} />
+                  )}
+                  {settings.viewMode !== "write" && (
+                    <Preview
+                      title={session.title}
+                      body={slice.body}
+                      fields={fields}
+                      baseDir={baseDir}
+                      typeface={settings.previewTypeface}
+                      copyButtons
+                      onOpenDocument={openRelative}
+                      onToggleTask={toggleTask}
+                    />
+                  )}
                 </section>
               </>
             ) : (
@@ -1357,6 +1403,7 @@ export function App() {
       </div>
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
+      {closeDialog}
 
       {recentMenu ? (
         <RecentContextMenu
@@ -1389,6 +1436,7 @@ export function App() {
 
       {editorMenu ? (
         <EditorContextMenu
+          onTable={setTable}
           target={editorMenu}
           view={editorView.current}
           onSearch={openFind}
@@ -1396,6 +1444,8 @@ export function App() {
           onClose={() => setEditorMenu(null)}
         />
       ) : null}
+
+      {table && <TableDialog target={table} onClose={() => setTable(null)} />}
 
       {multiMenu ? (
         <MultiFileContextMenu
@@ -1483,7 +1533,7 @@ export function App() {
         />
       ) : null}
 
-      {settingsOpen ? <SettingsModal onClose={() => setSettingsOpen(false)} /> : null}
+      {settingsOpen ? <SettingsModal onClose={closeSettings} /> : null}
 
       {pdfExport && session ? (
         <PrintSheet

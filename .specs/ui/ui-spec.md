@@ -24,12 +24,12 @@ DesktopのContent Areaは次を基本とする。
 | Element | Default |
 |---|---:|
 | Sidebar expanded | 226px |
-| Sidebar collapsed | 56px |
-| Top bar | 52px |
-| Status bar | 28px |
+| Sidebar collapsed | 64px |
+| Top bar | 70px（高さ750px以下は54px） |
+| Status bar | 38px（高さ750px以下は30px） |
 | Main editor column | max 760px |
 | Preview column | max 700px |
-| Read column | max 860px |
+| Read column | max 760px |
 
 数値変更は許可するが、Productionで大きく変える場合はDesign review対象。
 
@@ -184,7 +184,7 @@ Settings
 
 [ADOPTED]
 
-56pxのRailを残す。
+64pxのRailを残す。初期表示は折り畳む。保存済みの開閉状態を優先する（ADR-029）。
 
 表示するアイコン候補:
 
@@ -218,7 +218,7 @@ notes / designing-quieter-software.md
 中央寄り:
 
 ```text
-Write  Split  Read
+Live ▾  Split  Read
 ```
 
 右:
@@ -243,7 +243,11 @@ Breadcrumbは「現在位置」を示す。
 
 ### Write
 
-Editorのみ。
+Editorのみ。Live / Source を左端のメニューから選択する（ADR-029）。
+Live では編集する段落や選択した箇所を原文で開き、ほかの箇所を整形表示する。
+表のセルをクリックするとテーブル編集画面を開く。Alt + クリックで原文へ移る（ADR-030）。
+画像・コードのクリックは原文へ移動し、チェックボックスは該当タスクを反転する。
+ソース編集ではすべての記法を表示する。
 
 ### Split
 
@@ -277,9 +281,8 @@ View selectorの背景・文字色は120–150ms程度で遷移してよい。
 
 上から:
 
-1. Metadata summary
-2. Document title
-3. Markdown source
+1. Document title と Metadata summary（幅が狭い場合は折り返す）
+2. Live または Markdown source
 
 `MARKDOWN · AUTOSAVE` のような常設ラベルは表示しない。
 
@@ -452,13 +455,16 @@ Modal。
 
 左Navigation:
 
-- General
-- Editor
-- Appearance
+- 一般
+- エディタ
+- 外観
 
 右Content。
 
-設定変更時はSettings内に一時的な`Saved` feedbackを出してよい。
+外観の先頭に表示モード（システム / ライト / ダーク）と8色のカラーテーマを置く（ADR-031）。
+各見本は現在の明暗を反映し、クリックまたはラジオボタンの矢印キーで即時に切り替える。選択中の見本には枠とチェックを付ける。
+
+設定変更時は設定内に一時的に「設定を保存しました」と表示する。
 
 これは文書保存状態のSavedとは別。
 
@@ -511,6 +517,7 @@ Headings will appear here as you write.
 - Modalにしない（入力を止めない）
 - Toastにしない（消えてはいけない）
 - Save error / External delete も同じ場所を使う
+- Read では同じバナーをプレビュー上部に置く。スクロールしても操作できるようにする（ADR-028）
 
 ---
 
@@ -523,6 +530,7 @@ Headings will appear here as you write.
 ```
 
 - Escで閉じる
+- Read から呼び出すと Split へ切り替える。検索欄は編集面のスクロールに追従し、閉じると本文へフォーカスを戻す
 - ReplaceはMVP外。ただし後続で追加する前提でレイアウトを確保しておく
 - Command Paletteとは別物（`Ctrl/Cmd+K` はコマンド、`Ctrl/Cmd+F` は現在文書）
 

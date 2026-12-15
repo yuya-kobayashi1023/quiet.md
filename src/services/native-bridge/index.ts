@@ -311,6 +311,14 @@ export async function closeWindow(): Promise<void> {
   await (await currentWindow()).close();
 }
 
+/** タイトルバーと Alt+F4 を同じ経路で処理する。Tauri は handler の完了を待つ。 */
+export async function onWindowClose(prepare: () => Promise<boolean>): Promise<() => void> {
+  if (!isNative()) return () => {};
+  return (await currentWindow()).onCloseRequested(async (event) => {
+    if (!(await prepare())) event.preventDefault();
+  });
+}
+
 /**
  * 最大化状態を購読する。呼んだ直後に現在値を 1 回渡す。
  *
@@ -349,14 +357,12 @@ export async function chooseMarkdownFile(): Promise<string | null> {
   return typeof result === "string" ? result : null;
 }
 
-export async function saveAsMarkdown(defaultName: string): Promise<string | null> {
-  if (!isNative()) return null;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const result = await save({
-    defaultPath: defaultName,
-    filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
-  });
-  return result ?? null;
+/** 保存先の選択と書き込みは Rust 側で一体にし、選択したファイルだけに退避する。 */
+export async function saveMarkdownCopy(
+  input: Omit<SaveDocumentInput, "expectedRevision">,
+): Promise<boolean> {
+  if (!isNative()) return false;
+  return invoke<boolean>("save_markdown_copy", { input });
 }
 
 /** PDF の保存先を選ぶ（ADR-021）。キャンセルは null。 */

@@ -290,6 +290,7 @@ export async function browserFallback<T>(
         expectedRevision: DiskRevision | null;
       };
       const file = files.get(input.path);
+      if (!file && input.expectedRevision) throw new NativeError("NOT_FOUND");
       if (file && input.expectedRevision) {
         if (revisionOf(file).contentHash !== input.expectedRevision.contentHash) {
           throw new NativeError("CONFLICT", { path: input.path });

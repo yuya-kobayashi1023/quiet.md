@@ -13,6 +13,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
 pub fn read_document(state: State<'_, AppState>, path: String) -> Result<DocumentContent> {
@@ -34,12 +35,16 @@ pub struct SaveInput {
 
 #[tauri::command]
 pub fn save_document(state: State<'_, AppState>, input: SaveInput) -> Result<DiskRevision> {
+    save_checked(&state, input)
+}
+
+fn save_checked(state: &AppState, input: SaveInput) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&input.path))?;
     state.ensure_allowed(&path)?;
 
     // 競合判定は content hash で行う（U-028）。
     if let Some(expected) = &input.expected_revision {
-        if path.exists() && !filesystem::matches_revision(&path, expected)? {
+        if !filesystem::matches_revision(&path, expected)? {
             return Err(NativeError::Conflict {
                 path: path.display().to_string(),
             });
@@ -56,6 +61,104 @@ pub fn save_document(state: State<'_, AppState>, input: SaveInput) -> Result<Dis
         .record(&path, &revision.content_hash);
 
     Ok(revision)
+}
+
+/// 退避用。通常の保存スコープは広げず、OS で選んだ保存先にだけ書く。
+#[tauri::command]
+pub async fn save_markdown_copy(window: tauri::WebviewWindow, input: SaveInput) -> Result<bool> {
+    let stem = Path::new(&input.path)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Untitled");
+    let selected = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_file_name(format!("{stem} - コピー.md"))
+        .add_filter("Markdown", &["md", "markdown"])
+        .blocking_save_file();
+    let Some(selected) = selected else {
+        return Ok(false);
+    };
+    let target = selected.into_path().map_err(|e| NativeError::IoError {
+        message: e.to_string(),
+    })?;
+    write_copy(&input, &target)?;
+    Ok(true)
+}
+
+fn write_copy(input: &SaveInput, target: &Path) -> Result<()> {
+    if !scan::is_markdown_path(target) || target.is_symlink() {
+        return Err(NativeError::InvalidFilename {
+            filename: target.display().to_string(),
+            reason: "拡張子が .md または .markdown の通常ファイルを選んでください".into(),
+        });
+    }
+    let target = paths::canonicalize(target)?;
+    // 元のフォルダ自体が消えている場合にも、別の場所への退避は可能にする。
+    let source = Path::new(&input.path);
+    let source = paths::canonicalize(source).unwrap_or_else(|_| source.to_owned());
+    if paths::same_path(&source, &target) {
+        return Err(NativeError::InvalidFilename {
+            filename: input.path.clone(),
+            reason: "元のファイルとは別の保存先を選んでください".into(),
+        });
+    }
+    let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
+    atomic::write_atomic(&target, &bytes)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_preserves_bom_and_crlf_and_never_replaces_the_source() {
+        let dir = std::env::temp_dir().join(format!("quiet-copy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("original.md");
+        let target = dir.join("copy.markdown");
+        let input = SaveInput {
+            path: source.display().to_string(),
+            content: "a\nb".into(),
+            has_bom: true,
+            line_ending: LineEnding::Crlf,
+            expected_revision: None,
+        };
+        assert!(write_copy(&input, &source).is_err());
+        assert!(write_copy(&input, &dir.join("other.txt")).is_err());
+        write_copy(&input, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"\xef\xbb\xbfa\r\nb");
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_a_known_revision_does_not_recreate_a_removed_file() {
+        let path = std::env::temp_dir().join(format!("quiet-removed-{}.md", std::process::id()));
+        let state = AppState::default();
+        let path = paths::canonicalize(&path).unwrap();
+        state.allow_file(&path);
+        let input = SaveInput {
+            path: path.display().to_string(),
+            content: "local".into(),
+            has_bom: false,
+            line_ending: LineEnding::Lf,
+            expected_revision: Some(DiskRevision {
+                modified_at: 1,
+                size: 0,
+                content_hash: filesystem::hash_bytes(b""),
+            }),
+        };
+        assert!(!path.exists());
+        let result = save_checked(&state, input);
+        if result.is_ok() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert!(matches!(result, Err(NativeError::NotFound { .. })));
+    }
 }
 
 #[derive(Debug, Deserialize)]

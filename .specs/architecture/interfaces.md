@@ -143,7 +143,14 @@ type FileWatchEvent =
 ```ts
 chooseWorkspace(): Promise<string | null>
 chooseMarkdownFile(): Promise<string | null>
-saveAsMarkdown(defaultName: string): Promise<string | null>
+
+/** 競合・保存失敗・外部削除の退避用（ADR-028）。path は元のファイル。 */
+saveMarkdownCopy(input: {
+  path: string
+  content: string
+  lineEnding: "lf" | "crlf"
+  hasBom: boolean
+}): Promise<boolean> // 保存成功は true、キャンセルは false、失敗は NativeError
 
 /** PDF の保存先を選ぶ（ADR-021）。キャンセルは null。 */
 saveAsPdf(defaultName: string): Promise<string | null>

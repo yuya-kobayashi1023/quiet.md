@@ -50,7 +50,9 @@ Archiveしてもファイル名は解放されないため、同一フォルダ�
 
 ### 3.2 Editor
 
+- Live（初期の編集方式、ADR-029）。原文を保持し、編集中の段落や選択範囲だけ記法を表示する。
 - Markdown source editing
+- 本文直下の GFM 表を右クリックから挿入・編集できる。Live ではセルのクリックでも開ける（ADR-030）。
 - Markdown記号のSyntax Highlight
 - 行折り返し
 - IME入力
@@ -135,7 +137,7 @@ GFMのTask List / StrikethroughもProductionでは有効にすることを推奨
 
 ### 3.6 View modes
 
-- Write
+- Write（Live / Source の選択を記憶する）
 - Split
 - Read
 
@@ -166,6 +168,7 @@ Editor:
 Appearance:
 
 - System / Light / Dark
+- カラーテーマ（ADR-031）
 - Preview typeface
 - Compact sidebar
 
@@ -178,6 +181,7 @@ Appearance:
 - System
 
 DarkはLightの反転ではなく独立トークン。
+配色は Mist を既定とし、全8色で Light / Dark を用意する。System でも配色を保ち、明暗のみ OS に合わせる。
 
 ---
 
@@ -230,7 +234,7 @@ DarkはLightの反転ではなく独立トークン。
 
 - リアルタイム共同編集
 - クラウド同期サービスの内製
-- WYSIWYGエディタ
+- リッチテキストから Markdown を再生成する WYSIWYG エディタ。原文を装飾する Live は対象に含む。
 - NotionのようなBlock editor
 - Browser版との完全共通化
 - Git client機能
