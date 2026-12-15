@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { extractHeadings, HEADING_ID_PREFIX, renderMarkdown } from "./markdown";
+import { extractHeadings, HEADING_ID_PREFIX, relativeNoteTarget, renderMarkdown } from "./markdown";
+
+it("Live / Preview の内部リンクは URL エンコードと親ディレクトリを解決する", () => {
+  const href = renderMarkdown("[旅](../旅.md#見出し)").html.match(/href="([^"]+)"/)?.[1];
+  expect(relativeNoteTarget("C:\\notes\\docs", href!)).toBe("C:\\notes\\旅.md");
+  expect(relativeNoteTarget("/notes/docs", "a.md")).toBe("/notes/docs/a.md");
+  expect(relativeNoteTarget("/notes/docs", "%zz.md")).toBeNull();
+  expect(relativeNoteTarget("/notes/docs", "https://example.org/a.md")).toBeNull();
+});
 
 describe("renderMarkdown — 見出しレベル（U-020）", () => {
   it("本文の # を H1 のまま描画する", () => {
@@ -289,6 +297,14 @@ describe("renderMarkdown — CJK の改行（ADR-017）", () => {
 });
 
 describe("extractHeadings", () => {
+  it("AC-F: 連番と同じ文字の見出しや画像を含む見出しも目次と表示先が一対一になる", () => {
+    const body = "# A\n\n## A\n\n## A-1\n\n### ![図](img.png) の説明\n";
+    const { html, headings } = renderMarkdown(body);
+    expect(headings).toEqual(extractHeadings(body));
+    expect(new Set(headings.map((h) => h.id)).size).toBe(4);
+    for (const h of headings) expect(html).toContain(`id="${HEADING_ID_PREFIX}${h.id}"`);
+  });
+
   it("レベルとオフセットを返す", () => {
     const body = "# A\n\ntext\n\n### C\n";
     const headings = extractHeadings(body);

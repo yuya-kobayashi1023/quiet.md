@@ -21,8 +21,149 @@ async function settle() {
 
 describe("DocumentService", () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
+    setFallbackDelay(0);
     resetFallback();
     vi.useFakeTimers();
+  });
+
+  it("AC-J: Autosave をオフにすると保留中のタイマーを解除し、明示保存はできる", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("手動保存");
+    service.setAutosave(false);
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY);
+    expect(service.session?.saveState).toBe("dirty");
+    await service.save();
+    expect((await native.readDocument("/notes/a.md")).content).toBe("手動保存");
+    service.edit("自動保存");
+    service.setAutosave(true);
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("自動保存");
+  });
+
+  it("AC-J: 破棄を確認したあとに編集された版は閉じない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.handleExternalDelete("/notes/a.md");
+    const confirmed = service.session!;
+    service.edit("追加した変更");
+    expect(await service.close(confirmed)).toBe(false);
+    expect(service.session?.text).toBe("追加した変更");
+    expect(await service.close(service.session!)).toBe(true);
+    expect(service.session).toBeNull();
+  });
+
+  it("連続で選択したときに先に選んだノートの読込が遅れても戻らない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    setFallbackDelay(50);
+    const first = service.open("/notes/b.md");
+    await settle();
+    setFallbackDelay(0);
+    await service.open("/notes/a.md");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await first).toBe(false);
+    expect(service.session?.path).toBe("/notes/a.md");
+  });
+
+  it("AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("手元の変更");
+    vi.spyOn(native, "saveDocument").mockRejectedValueOnce(
+      new native.NativeError("PERMISSION_DENIED"),
+    );
+    await service.open("/notes/b.md");
+    await service.close();
+    expect(service.session).toMatchObject({
+      path: "/notes/a.md",
+      text: "手元の変更",
+      saveState: "save_error",
+    });
+    await service.retry();
+    expect((await native.readDocument("/notes/a.md")).content).toBe("手元の変更");
+  });
+
+  it("AC-J: 切替の保存中に入力が続いても最後の変更まで保存する", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("first");
+    setFallbackDelay(50);
+    const opening = service.open("/notes/b.md");
+    await vi.advanceTimersByTimeAsync(25);
+    service.edit("second");
+    await vi.advanceTimersByTimeAsync(200);
+    await opening;
+    setFallbackDelay(0);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("second");
+    expect(service.session?.path).toBe("/notes/b.md");
+  });
+
+  it("AC-J: 次の文書の読込中に入力しても未保存の本文を捨てない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    setFallbackDelay(50);
+    const opening = service.open("/notes/b.md");
+    await vi.advanceTimersByTimeAsync(25);
+    service.edit("入力中");
+    await vi.advanceTimersByTimeAsync(200);
+    await opening;
+    setFallbackDelay(0);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("入力中");
+  });
+
+  it("AC-K: 外部変更の読込中に編集したら競合にし、切替で破棄しない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    externalWrite("/notes/a.md", "theirs");
+    const revision = await native.documentRevision("/notes/a.md");
+    const reading = service.handleExternalChange("/notes/a.md", revision);
+    service.edit("mine");
+    await reading;
+    await service.open("/notes/b.md");
+    expect(service.session).toMatchObject({ text: "mine", saveState: "conflict" });
+    expect((await native.readDocument("/notes/a.md")).content).toBe("theirs");
+  });
+
+  it("AC-K: 遅れて返った外部変更を別の文書へ流し込まない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    externalWrite("/notes/a.md", "theirs");
+    const revision = await native.documentRevision("/notes/a.md");
+    setFallbackDelay(50);
+    const reading = service.handleExternalChange("/notes/a.md", revision);
+    setFallbackDelay(0);
+    await service.open("/notes/b.md");
+    const before = service.session;
+    await vi.advanceTimersByTimeAsync(50);
+    await reading;
+    expect(service.session).toBe(before);
+  });
+
+  it("AC-K: 外部削除後に追記しても自動保存や Ctrl+S で復活させない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const save = vi.spyOn(native, "saveDocument");
+    service.edit("first");
+    service.handleExternalDelete("/notes/a.md");
+    service.edit("second");
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY);
+    await service.save();
+    expect(save).not.toHaveBeenCalled();
+    expect(service.session).toMatchObject({ text: "second", saveState: "missing" });
+  });
+
+  it("AC-K: 外部版を取得できないときは無条件上書きしない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "theirs");
+    await service.save();
+    vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await service.keepMine().catch(() => {});
+    expect(service.session?.saveState).toBe("conflict");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("theirs");
   });
 
   it("clean → dirty → saving → clean", async () => {
@@ -168,10 +309,7 @@ describe("DocumentService", () => {
     await service.open("/notes/a.md");
     service.edit("mine");
     externalWrite("/notes/a.md", "theirs");
-    await service.handleExternalChange(
-      "/notes/a.md",
-      await native.documentRevision("/notes/a.md"),
-    );
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
 
     await service.keepMine();
     await settle();
@@ -185,10 +323,7 @@ describe("DocumentService", () => {
     await service.open("/notes/a.md");
     service.edit("mine");
     externalWrite("/notes/a.md", "theirs");
-    await service.handleExternalChange(
-      "/notes/a.md",
-      await native.documentRevision("/notes/a.md"),
-    );
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
 
     await service.reloadFromDisk();
     expect(service.session?.text).toBe("theirs");

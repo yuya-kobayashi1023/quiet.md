@@ -17,6 +17,48 @@
   --font-prose: var(--font-prose-sans);
 }
 
+/* 画面の紙面だけ Live と揃える。印刷は print.css の寸法を保つ。 */
+.workspace .preview-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 23px;
+}
+.workspace .preview-title {
+  flex: 1 1 min(280px, 100%);
+  font-size: clamp(28px, 2.55vw, var(--size-title));
+  font-weight: 550;
+  letter-spacing: .05em;
+  line-height: 1.45;
+  margin: 0;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+.workspace .preview-meta {
+  font: 12.5px var(--font-ui);
+  gap: 10px;
+  margin: 0;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.workspace :is(.preview-meta-tags, .preview-meta-status) {
+  padding: 4px 12px;
+  background: var(--editing);
+  border-radius: 16px;
+}
+.workspace .preview-body { line-height: 1.92; overflow-wrap: anywhere; }
+.workspace .preview-body :is(h1,h2,h3,h4,h5,h6) {
+  font-weight: 600;
+  letter-spacing: .045em;
+}
+.workspace .preview-body > :first-child { margin-top: 0; }
+.workspace .preview-body li:has(> input[type=checkbox]) { list-style: none; }
+.workspace .preview-body blockquote { border-left: 2px solid var(--accent); }
+.workspace .preview-body img { border-radius: 10px; }
+
 .preview-title {
   margin: 8px 0 18px;
   font-family: var(--font-ui);
@@ -297,6 +339,9 @@
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
+
+.preview-body :is(th,td)[align="center"] { text-align: center; }
+.preview-body :is(th,td)[align="right"] { text-align: right; }
 
 .preview-body th {
   font-family: var(--font-ui);

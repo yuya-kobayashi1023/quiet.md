@@ -19,18 +19,18 @@ export class QuietApp {
   /** Sidebar 下端の Archive 区分（ADR-023）。 */
   get archiveSection(): Locator {
     return this.page.locator(".sidebar-dock").filter({
-      has: this.page.getByRole("button", { name: "Archive", exact: true }),
+      has: this.page.getByRole("button", { name: "アーカイブ", exact: true }),
     });
   }
 
   get archiveToggle(): Locator {
-    return this.page.getByRole("button", { name: "Archive", exact: true });
+    return this.page.getByRole("button", { name: "アーカイブ", exact: true });
   }
 
   /** Sidebar の Notes 区分（Workspace の行は含まない）。 */
   get notesSection(): Locator {
     return this.tree.locator(".tree-section").filter({
-      has: this.page.getByRole("heading", { name: "Notes", exact: true }),
+      has: this.page.getByRole("heading", { name: "ノート", exact: true }),
     });
   }
 
@@ -71,8 +71,27 @@ export class QuietApp {
     return this.page.getByRole("navigation", { name: "現在位置" });
   }
 
-  viewTab(name: "Write" | "Split" | "Read"): Locator {
+  /** Write の tab は選んだ編集方式（Live / Source）の名前で出る（ADR-030）。 */
+  viewTab(name: "Live" | "Source" | "Split" | "Read"): Locator {
     return this.page.getByRole("tablist", { name: "表示モード" }).getByRole("tab", { name });
+  }
+
+  /** Front Matter の要約ボタン。 */
+  get metadataSummary(): Locator {
+    return this.page.getByRole("button", { name: "メタデータ", exact: true });
+  }
+
+  /** 初回は Rail に畳まれている（ADR-030）。ファイル一覧を使うテストのために開く。 */
+  async expandSidebar(): Promise<void> {
+    await this.page.getByRole("button", { name: "サイドバーを開く" }).click();
+    await expect(this.tree).toBeVisible();
+  }
+
+  /** Write の編集方式を Source（ソース編集）へ切り替える。 */
+  async useSourceEditing(): Promise<void> {
+    await this.viewTab("Live").click();
+    await this.page.getByRole("group", { name: "編集方式" }).getByRole("button", { name: /ソース編集/ }).click();
+    await expect(this.viewTab("Source")).toHaveAttribute("aria-selected", "true");
   }
 
   get preview(): Locator {
@@ -118,6 +137,7 @@ export const test = base.extend<{ app: QuietApp }>({
     // 起動時はブラウザ用フォールバックの `/notes` が開き、最後に開いた文書が出る。
     await expect(app.editor).toBeVisible();
     await expect(app.breadcrumb).toContainText("designing-quieter-software.md");
+    await app.expandSidebar();
     await use(app);
   },
 });

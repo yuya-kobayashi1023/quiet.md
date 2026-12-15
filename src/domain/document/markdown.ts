@@ -22,9 +22,11 @@ import rehypeStringify from "rehype-stringify";
 import { SKIP, visit } from "unist-util-visit";
 import type { Root as MdastRoot } from "mdast";
 import type { Root as HastRoot, Element } from "hast";
-import { extractHeadings, slugger, type Heading } from "./headings";
+import { collectHeadings, type Heading } from "./headings";
+import { joinPath, PROTOCOL } from "./note-path";
 
 export { extractHeadings, HEADING_ID_PREFIX, type Heading } from "./headings";
+export { relativeNoteTarget } from "./note-path";
 
 export interface RenderOptions {
   /** 相対パスの解決に使うディレクトリ。指定がなければ画像を変換しない。 */
@@ -52,7 +54,6 @@ export interface RenderResult {
 }
 
 const EXTERNAL = /^(https?:)?\/\//i;
-const PROTOCOL = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
  * CJK と見なす範囲。
@@ -140,25 +141,6 @@ function compactCjkLineBreaks() {
       }
     });
   };
-}
-
-/**
- * `baseDir` からの相対パスを絶対パスにする。
- *
- * `..` はここで畳む。asset protocol は `..` を含むパスをスコープ外として弾くので、
- * サブフォルダのノートから `../assets/x.png` を参照したときに表示されなくなる。
- */
-function joinPath(baseDir: string, relative: string): string {
-  const sep = baseDir.includes("\\") ? "\\" : "/";
-  const segments = baseDir.replace(/[\\/]$/, "").split(/[\\/]/);
-  for (const part of relative.split("/")) {
-    if (part === "..") {
-      if (segments.length > 1) segments.pop();
-    } else if (part !== "." && part !== "") {
-      segments.push(part);
-    }
-  }
-  return segments.join(sep);
 }
 
 /**
@@ -356,27 +338,6 @@ function addCopyButtons() {
   };
 }
 
-/** 見出しへ id を振る。TOC からの移動に使う。 */
-function addHeadingIds() {
-  return (tree: HastRoot) => {
-    const slug = slugger();
-    visit(tree, "element", (node: Element) => {
-      if (!/^h[1-6]$/.test(node.tagName)) return;
-      const text = hastText(node).trim();
-      if (!text) return;
-      node.properties = { ...node.properties, id: slug(text) };
-    });
-  };
-}
-
-function hastText(node: Element): string {
-  let out = "";
-  visit(node, "text", (t: { value: string }) => {
-    out += t.value;
-  });
-  return out;
-}
-
 // sanitize schema。GitHub 相当に、見出し id とコードの言語クラス、
 // リンク種別の data 属性を足す。script と on* は既定で落ちる。
 const schema = {
@@ -408,13 +369,16 @@ const schema = {
 };
 
 export function renderMarkdown(body: string, options: RenderOptions = {}): RenderResult {
+  let headings: Heading[] = [];
   const processor = unified()
     .use(remarkParse)
     .use(remarkGfm)
+    .use(() => (tree: MdastRoot) => {
+      headings = collectHeadings(tree);
+    })
     // HTML へ変換する前に、mdast の段階で改行を詰める（ADR-017）。
     .use(compactCjkLineBreaks)
     .use(remarkRehype, { allowDangerousHtml: true })
-    .use(addHeadingIds)
     .use(decorateLinksAndImages, options)
     .use(markTaskLines);
 
@@ -436,5 +400,5 @@ export function renderMarkdown(body: string, options: RenderOptions = {}): Rende
 
   const file = processor.use(rehypeStringify).processSync(body);
 
-  return { html: String(file), headings: extractHeadings(body) };
+  return { html: String(file), headings };
 }

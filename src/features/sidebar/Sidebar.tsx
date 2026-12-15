@@ -585,7 +585,10 @@ export function Sidebar(props: SidebarProps) {
             shortcut="Ctrl+B"
             onClick={onToggleCollapsed}
           >
-            <SidebarIcon />
+            <svg viewBox="82 82 348 348" aria-hidden="true" className="rail-brand">
+              <path d="M216 138 184 374 M330 138 298 374 M138 292H364" />
+              <path d="M148 222H374" />
+            </svg>
           </TooltipButton>
         </div>
         <nav className="rail" aria-label="サイドバー">
@@ -602,7 +605,7 @@ export function Sidebar(props: SidebarProps) {
           </TooltipButton>
           <div className="rail-divider" aria-hidden="true" />
           <TooltipButton className="rail-btn" label="ノート" onClick={onToggleCollapsed}>
-            <FileIcon />
+            <SidebarIcon />
             {hasDirty ? <span className="rail-dot" aria-hidden="true" /> : null}
           </TooltipButton>
           <TooltipButton className="rail-btn" label="新規ノート" shortcut="Ctrl+N" onClick={onNewNote}>
@@ -655,7 +658,7 @@ export function Sidebar(props: SidebarProps) {
         */}
         <section className="tree-section">
           <div className="section-head">
-            <h2 className="section-label">Workspace</h2>
+            <h2 className="section-label">ワークスペース</h2>
             <TooltipButton
               className="section-action"
               label="Workspace を切り替える"
@@ -682,7 +685,7 @@ export function Sidebar(props: SidebarProps) {
         </section>
 
         <Section
-          label="Notes"
+          label="ノート"
           rows={notes}
           activePath={activePath}
           selectedPaths={selectedSet}
@@ -701,7 +704,7 @@ export function Sidebar(props: SidebarProps) {
         Archive（ADR-023）。Notes をできるだけ多く見せるため、Recent と同じく下端へ固定する。
       */}
       <Section
-        label="Archive"
+        label="アーカイブ"
         rows={archiveRows}
         activePath={activePath}
         selectedPaths={selectedSet}
@@ -726,7 +729,7 @@ export function Sidebar(props: SidebarProps) {
             aria-controls="recent-list"
             onClick={() => setRecentOpen((open) => !open)}
           >
-            <span className="section-label">Recent</span>
+            <span className="section-label">最近のファイル</span>
             <ChevronDownIcon className="recent-caret" />
           </button>
           {recentOpen ? (
@@ -763,7 +766,7 @@ export function Sidebar(props: SidebarProps) {
       <div className="sidebar-bottom">
         <button type="button" className="utility-row" onClick={onOpenSettings}>
           <SettingsIcon className="tree-icon" />
-          <span>Settings</span>
+          <span>設定</span>
         </button>
       </div>
     </aside>

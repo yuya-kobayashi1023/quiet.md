@@ -13,7 +13,7 @@ test("AC-B-17 AC-A-11: 起動すると Workspace が開き、サブフォルダ�
   }
   // Archive 済みのものは Notes に出ない。
   await expect(app.noteRow("2026-archive-sample.md")).toHaveCount(0);
-  await expect(app.breadcrumb).toHaveText(/notes\s*\/\s*designing-quieter-software\.md/);
+  await expect(app.breadcrumb).toHaveText(/notes\s*›\s*designing-quieter-software\.md/);
 });
 
 test("AC-B-1 AC-N-3: + で新規ノートを作り、タイトル欄の編集でファイル名が変わる", async ({ app, page }) => {
@@ -95,6 +95,7 @@ test("AC-J-12: 自動保存は最終入力から 700ms で走る（U-008）", as
   await page.goto("/");
   const app = new QuietApp(page);
   await expect(app.editor).toBeVisible();
+  await app.expandSidebar();
   await app.openNote("scratch.md");
   await page.clock.pauseAt(new Date("2026-12-01T10:00:00"));
 

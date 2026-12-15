@@ -15,7 +15,7 @@ import type { Heading } from "./types";
 
 export { HEADING_ID_PREFIX, type Heading } from "./types";
 
-/** 見出しテキストから id を作る。重複時は連番を足す。 */
+/** 見出しテキストから id を作る。重複時は連番を足す（既存の id とも衝突させない）。 */
 export function slugger(): (text: string) => string {
   const seen = new Map<string, number>();
   return (text: string): string => {
@@ -25,25 +25,38 @@ export function slugger(): (text: string) => string {
         .replace(/[^\p{L}\p{N}\s-]/gu, "")
         .trim()
         .replace(/\s+/g, "-") || "section";
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    return count === 0 ? base : `${base}-${count}`;
+    let count = seen.get(base) ?? 0;
+    let id = base;
+    while (seen.has(id)) id = `${base}-${++count}`;
+    seen.set(base, count);
+    seen.set(id, 0);
+    return id;
   };
 }
 
 /** 見出しを AST から拾う。TOC はこれを使う。 */
 export function extractHeadings(body: string): Heading[] {
   const tree = unified().use(remarkParse).use(remarkGfm).parse(body) as MdastRoot;
+  return collectHeadings(tree);
+}
+
+/**
+ * 同じ AST から目次と Preview の移動先を作る。画像の代替テキストも一致させる。
+ * Preview 用に、見出しノードへ id（hProperties）を書き込む。
+ */
+export function collectHeadings(tree: MdastRoot): Heading[] {
   const slug = slugger();
   const headings: Heading[] = [];
 
   visit(tree, "heading", (node) => {
     const text = mdastToString(node).trim();
     if (!text) return;
+    const id = slug(text);
+    node.data = { ...node.data, hProperties: { ...node.data?.hProperties, id } };
     headings.push({
       level: node.depth,
       text,
-      id: slug(text),
+      id,
       offset: node.position?.start.offset ?? 0,
     });
   });

@@ -22,6 +22,7 @@ import { ChevronDownIcon } from "@/ui/components/icons";
 import "./metadata.css";
 
 interface MetadataProps {
+  compact?: boolean;
   /** 文書全文。 */
   text: string;
   onChange: (nextText: string) => void;
@@ -29,7 +30,7 @@ interface MetadataProps {
 
 type Mode = "fields" | "raw";
 
-export function Metadata({ text, onChange }: MetadataProps) {
+export function Metadata({ text, onChange, compact }: MetadataProps) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("fields");
   const rawRef = useRef<HTMLTextAreaElement>(null);
@@ -68,13 +69,20 @@ export function Metadata({ text, onChange }: MetadataProps) {
       <button
         type="button"
         className="metadata-summary"
+        aria-label="メタデータ"
         aria-expanded={open}
         aria-controls="metadata-panel"
         onClick={() => setOpen((v) => !v)}
       >
-        <span>
-          Metadata<span className="metadata-count"> · {parsed.error ? "—" : `${lastValid.current.fieldCount} fields`}</span>
-        </span>
+        {compact && !parsed.error && (fields.tags?.length || fields.status || fields.created) ? (
+          <span className="metadata-chips">
+            {fields.tags?.length ? <span>＃ {fields.tags.join(" · ")}</span> : null}
+            {fields.status && <span>◌ {fields.status}</span>}
+            {fields.created && <time>{fields.created}</time>}
+          </span>
+        ) : (
+          <span>メタデータ<span className="metadata-count"> · {parsed.error ? "—" : `${lastValid.current.fieldCount} 項目`}</span></span>
+        )}
         {parsed.error ? <span className="metadata-invalid">YAML エラー</span> : null}
         <ChevronDownIcon className="metadata-chevron" />
       </button>

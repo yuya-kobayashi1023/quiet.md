@@ -17,9 +17,13 @@ import {
 } from "@/domain/document/inline-format";
 import { toggleLinePrefix, type LinePrefix } from "@/domain/document/line-prefix";
 import { ContextMenu, ContextMenuItem, type MenuPosition } from "@/ui/components/ContextMenu";
+import { tableAt, type OpenTable } from "./table-edit";
+import type { Cell } from "@/domain/document/table";
 
 /** 右クリックの瞬間に Editor が持っていた状態（ADR-025 §3 のカーソル移動を済ませた後）。 */
 export interface EditorContextTarget {
+  tableCell?: Cell;
+  tablePos?: number;
   position: MenuPosition;
   /** 選択している文字列。未選択なら空。 */
   selected: string;
@@ -91,12 +95,14 @@ function searchLabel(selected: string): string {
 }
 
 export function EditorContextMenu({
+  onTable,
   target,
   view,
   onSearch,
   onError,
   onClose,
 }: {
+  onTable?: OpenTable;
   target: EditorContextTarget;
   view: EditorView | null;
   onSearch: (query: string) => void;
@@ -104,6 +110,8 @@ export function EditorContextMenu({
   onClose: () => void;
 }) {
   const hasSelection = target.selected.length > 0;
+  const pos = target.tablePos ?? view?.state.selection.main.to ?? 0;
+  const range = view && tableAt(view.state, pos);
 
   const run = (command: (view: EditorView) => void) => {
     if (view) {
@@ -164,6 +172,14 @@ export function EditorContextMenu({
       <ContextMenuItem onClick={() => run(linePrefix("> "))}>引用</ContextMenuItem>
       <ContextMenuItem onClick={() => run(linePrefix("- "))}>箇条書き</ContextMenuItem>
       <ContextMenuItem onClick={() => run(linePrefix("- [ ] "))}>チェックリスト</ContextMenuItem>
+      {onTable && view && (
+        <ContextMenuItem onClick={() => {
+          onTable({ view, doc: view.state.doc, range: range ?? undefined, cell: target.tableCell, pos });
+          onClose();
+        }}>
+          {range ? "テーブルを編集…" : "テーブルを挿入…"}
+        </ContextMenuItem>
+      )}
       {hasSelection ? (
         <>
           <hr />

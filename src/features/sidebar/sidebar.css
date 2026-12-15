@@ -420,13 +420,41 @@
 }
 
 /* Collapsed rail */
+.sidebar.sidebar--collapsed {
+  background: var(--rail);
+  border-right: 0;
+}
+.sidebar--collapsed .sidebar-top .icon-btn,
+.sidebar--collapsed .rail-btn {
+  color: var(--rail-ink);
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+}
+.sidebar--collapsed :is(.icon-btn, .rail-btn):hover,
+.sidebar--collapsed .rail-btn[aria-expanded="true"],
+.sidebar--collapsed .rail-btn[aria-label="新規ノート"] {
+  background: color-mix(in srgb, var(--rail-ink) 13%, transparent);
+}
+.sidebar--collapsed :is(.icon-btn, .rail-btn):focus-visible { outline-color: var(--rail-ink); }
+.sidebar--collapsed .icon-btn .rail-brand {
+  width: 30px;
+  height: 30px;
+  stroke-width: 39;
+}
+.rail-brand path:last-child { stroke: var(--rail-mark); }
+.sidebar--collapsed .rail-dot { background: var(--rail-mark); }
+.sidebar--collapsed .rail-btn svg { width: 21px; height: 21px; }
+.sidebar--collapsed .rail-btn:last-child { margin-top: auto; }
+.sidebar--collapsed .rail-divider { display: none; }
+.sidebar--collapsed .sidebar-bottom { padding: 10px 0 18px; }
 .rail {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  padding-top: 2px;
+  gap: 12px;
+  padding-top: 8px;
 }
 
 .rail-btn {
