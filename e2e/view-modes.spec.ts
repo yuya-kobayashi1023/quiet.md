@@ -1,11 +1,11 @@
 /** Write / Split / Read の切り替え（acceptance-criteria.md D）。 */
 import { expect, test } from "./fixtures";
 
-test("AC-D-1 AC-D-2 AC-D-3: タブで Write / Split / Read を切り替えられる", async ({ app, page }) => {
+test("AC-D-1 AC-D-2 AC-D-3: タブで Write（Live）/ Split / Read を切り替えられる", async ({ app, page }) => {
   const editorPane = page.locator(".editor-pane");
   const previewPane = page.locator(".preview-pane");
 
-  await expect(app.viewTab("Write")).toHaveAttribute("aria-selected", "true");
+  await expect(app.viewTab("Live")).toHaveAttribute("aria-selected", "true");
   await expect(editorPane).toBeVisible();
   await expect(previewPane).toBeHidden();
 
@@ -28,7 +28,7 @@ test("AC-D-1 AC-D-2 AC-D-3 AC-L-7: Ctrl+1 / Ctrl+2 / Ctrl+3 でも切り替え�
   await page.keyboard.press("Control+3");
   await expect(app.viewTab("Read")).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Control+1");
-  await expect(app.viewTab("Write")).toHaveAttribute("aria-selected", "true");
+  await expect(app.viewTab("Live")).toHaveAttribute("aria-selected", "true");
 });
 
 test("AC-D-7: 表示を切り替えても編集中の本文が消えない", async ({ app, page }) => {
@@ -40,7 +40,7 @@ test("AC-D-7: 表示を切り替えても編集中の本文が消えない", asy
   await expect(app.preview).toContainText("survives view switch");
   await app.viewTab("Split").click();
   await expect(app.editor).toContainText("survives view switch");
-  await app.viewTab("Write").click();
+  await app.viewTab("Live").click();
   await expect(app.editor).toContainText("survives view switch");
 });
 
@@ -50,4 +50,11 @@ test("AC-E-11 AC-G-15: Preview に PREVIEW ラベルと Raw YAML を出さない
   await expect(app.preview).not.toContainText("PREVIEW");
   await expect(app.preview).not.toContainText("status: draft");
   await expect(app.preview).not.toContainText("---");
+});
+
+test("AC-D-3: Read の本文幅は 860px（#33）", async ({ app }) => {
+  await app.viewTab("Read").click();
+  await expect(app.preview).toBeVisible();
+  const width = await app.preview.evaluate((el) => el.getBoundingClientRect().width);
+  expect(Math.round(width)).toBe(860);
 });

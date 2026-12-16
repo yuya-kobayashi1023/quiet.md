@@ -127,7 +127,10 @@ export const test = base.extend<NativeFixtures>({
       page = await appPage(browser);
       const app = new QuietApp(page);
       // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
-      await expect(app.notesSection).toBeVisible({ timeout: 30_000 });
+      // 初回は Rail に畳まれている（ADR-030）ので開いてから確かめる。
+      await expect(page.getByRole("button", { name: "サイドバーを開く" })).toBeVisible({ timeout: 30_000 });
+      await app.expandSidebar();
+      await expect(app.notesSection).toBeVisible();
       await use(app);
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("screenshot", {

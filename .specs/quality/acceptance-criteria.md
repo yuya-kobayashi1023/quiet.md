@@ -9,12 +9,12 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 ## A. Shell / Layout
 
 - [ ] Sidebarは通常226px
-- [ ] Collapse時56px
+- [ ] Collapse時64px
 - [ ] SidebarはContent Area上端から下端まで連続
 - [ ] Settingsは最下部
 - [ ] Settings上に不要なDividerがない
-- [ ] Top barは52px相当
-- [ ] Status barは28px相当
+- [ ] Top barは70px、低い窓では54px
+- [ ] Status barは38px、低い窓では30px
 - [ ] `FILES`文字列がない
 - [ ] Logo placeholderがない
 - [ ] Tabsがない
@@ -84,12 +84,18 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 - [ ] 折り返しを有効にした状態で長いリスト項目を書くと、2行目以降が本文の頭に揃う（ADR-026）
 - [ ] 入れ子の箇条書き項目にカーソルを置いた際、同じ深さの兄弟の marker だけが濃く表示され、別の深さへ移動すると濃く表示される marker もその深さへ移る（ADR-028）
 - [ ] Large documentで入力が実用速度
+- [ ] 右クリックでテーブルを挿入できる。Live ではクリックしたセルから編集できる（ADR-031）
+- [ ] 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる
+- [ ] 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ
 
 ---
 
 ## D. View modes
 
-- [ ] Write
+- [ ] Write（Live / Source）をキーボードとポインタで選べる
+- [ ] Live では編集中の段落だけ記号が現れ、離れると整形表示へ戻る
+- [ ] 表・画像・コードの原文に移動できる。タスクの変更を Undo できる
+- [ ] 編集方式の切り替えだけでは文書を変更せず、履歴・選択を保つ
 - [ ] Split
 - [ ] Read
 - [ ] Split時Editor paneに縦スクロール1本
@@ -138,7 +144,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 ## G. Front Matter
 
 - [ ] Front Matterを認識
-- [ ] Collapsed時`Metadata · N fields`
+- [ ] Collapsed時`メタデータ · N 項目`。Live ではタグ・状態・作成日を要約する（ADR-030）
 - [ ] Fields view
 - [ ] Raw view
 - [ ] title
@@ -161,8 +167,11 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 - [ ] Light
 - [ ] Dark
 - [ ] DarkがCSS inversionではない
-- [ ] Light canvas `#f7f7f4`系
-- [ ] Dark canvas `#171713`系
+- [ ] 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425`
+- [ ] 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上
+- [ ] 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する
+- [ ] 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する
+- [ ] 画面の配色によらず PDF の紙面は Mist の Light を基準にする
 - [ ] Accentをlarge surfaceに使わない
 - [ ] Theme選択を再起動後も保持
 - [ ] SystemはOS theme変更へ追従
@@ -173,8 +182,9 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 
 - [ ] Sidebar最下部から開く
 - [ ] Slider controls icon
-- [ ] General / Editor / Appearance
-- [ ] Doneで閉じる
+- [ ] 一般 / エディタ / 外観
+- [ ] 完了で閉じる
+- [ ] カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る
 - [ ] Escで閉じる
 - [ ] Backdrop clickで閉じる
 - [ ] Modal内focus management

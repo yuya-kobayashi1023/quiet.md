@@ -64,6 +64,7 @@ pub fn run() {
             commands::workspace::save_app_settings,
             commands::document::read_document,
             commands::document::save_document,
+            commands::document::save_markdown_copy,
             commands::document::create_document,
             commands::document::rename_document,
             commands::document::duplicate_document,

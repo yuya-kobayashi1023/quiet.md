@@ -93,6 +93,13 @@ CodeMirror へ渡すのは Front Matter を除いた本文。Front Matter は Me
 | AUTO-056 | E2E は Playwright で 2 層にする。(1) `e2e/`: vite dev server（メモリ IO）に Chromium を当て、UI の流れを見る。(2) `e2e-native/`: デバッグ版の Quiet を起動し、WebView2 の DevTools Protocol（`tauri.e2e.conf.json` の `additionalBrowserArgs` で `--remote-debugging-port` を渡す）へ Playwright をつないで実ファイル IO を見る。WebdriverIO + tauri-driver は、msedgedriver を WebView2 の版に合わせる手間と依存（Rust 製 driver の追加ビルド）が増える割に得るものが同じなので使わない。実アプリ版は identifier を `com.quiet-md.e2e` に差し替えてビルドし（`src-tauri/tauri.e2e.conf.json`）、普段使いの Quiet の設定・single instance とぶつけない。テスト名は `AC-<節>-<番号>` で始める（`acceptance-criteria.md` 冒頭） | Low |
 | AUTO-057 | 目次の項目を押して Editor の見出しへ移ったら、本文へ focus を戻す。Popover が閉じると focus の行き先が無くなり、キーボードだけでは続けて書けなかったため（AC-F-6 / AC-M-1） | Low |
 | AUTO-058 | ディスクから本文を読み直した回数（`loadId`）を Document state に持ち、Editor の key に含める。Editor は外から text を流し込まない（U-008）ため、外部変更の読み直し（AC-K-2）と conflict の「ディスクから再読込」を画面へ反映するには作り直すしかない。自分の編集・保存、開いている文書の開き直しでは増やさず、カーソルを保つ | Medium |
+| AUTO-059 | 保存の完了前に追加入力があれば、切替・終了前にその版まで保存する。競合・外部削除・保存失敗時の扱いと自動保存オフの範囲は ADR-029 を参照。 | Medium |
+| AUTO-060 | 目次は Write / Split では編集面、Read ではプレビューの上端から 72px（ADR-012）を基準に現在地を示す。冒頭は最初の見出し、スクロール可能な文書の末尾は最後の見出しを選ぶ。開いたときに現在地へフォーカスし、上下・Home・End で移動する。 | Low |
+| AUTO-061 | Read で文書内検索を呼ぶと横断検索の移動と同じく Split を開く。編集欄で 1 行の文字列を選択して検索を開いたときはそれを初期値にし、検索欄を閉じたら本文に戻す。 | Low |
+| AUTO-062 | Mist Live（ADR-030）は既存の表示モードと別に編集方式を記憶する。初回はサイドバーを畳む。Live の本文は編集フォントサイズに 4px 足し、表示範囲の前後約1万文字を装飾する。5万文字以上の単一ブロックや入れ子の表・コードは原文を維持する。 | Medium |
+| AUTO-063 | テーブルの初期値は見出しを含む3列3行。本文を分断せず現在行の下か空行へ挿入する。GUI は4,000セルまでとし、変更した表だけを標準のパイプ区切りに整える。Alt + クリックで原文にも移れる（ADR-031）。 | Low |
+| AUTO-064 | 設定の外観に実際の配色による8色の見本を並べ、明暗の選択とは独立して記憶する。既存設定と未知の配色は Mist に戻す。印刷は Mist の Light に固定する（ADR-032）。 | Low |
+| AUTO-065 | ADR-029〜032 を #35 の遅延読み込みと #36 の `loadId` に合わせて統合した。ディスクからの読み直しは `loadId` を Editor の key に含めて作り直す方式に一本化し、Editor 内で原文を差し替える別経路（`reload`）は持たない。Live の装飾（`live-markdown`）・テーブル編集画面・目次（見出し抽出と現在地の追跡をまとめた `TocOutline`）は遅延読み込みにし、本文リンクの解決は描画系を含まない `note-path.ts` に置く。初期バンドルに remark / highlight.js を含めないため | Medium |
 
 ## 未実装リスト
 
@@ -101,9 +108,7 @@ MVP に含まれるが、まだ手を付けていないもの。
 | 項目 | 仕様 | 状態 |
 |---|---|---|
 | Drag & Drop で `.md` を開く | `ui/desktop-ux.md` §3 | 未実装 |
-| ウィンドウを閉じるときの保存確認 | `domain/file-lifecycle.md` §13 | 未実装（Autosave のみ） |
 | Crash recovery の復元 UI | U-014 | snapshot の書き込みだけ。起動時に提示していない |
-| TOC の active heading 追従 | `ui/ui-spec.md` §10 | 一覧と移動は動く。スクロール追従は未実装 |
 | Settings の Default location | `product/requirements.md` §3.7 | UI 未実装 |
 | macOS 対応 | U-009 | 仕様通り後回し。Rust 側は分岐済み |
 

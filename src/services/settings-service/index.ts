@@ -21,8 +21,20 @@ import {
 import { Store } from "@/services/store";
 
 export type ThemePreference = "system" | "light" | "dark";
+export const PALETTES = [
+  { id: "mist", name: "Mist" },
+  { id: "ocean", name: "Ocean" },
+  { id: "iris", name: "Iris" },
+  { id: "sakura", name: "Sakura" },
+  { id: "amber", name: "Amber" },
+  { id: "clay", name: "Clay" },
+  { id: "olive", name: "Olive" },
+  { id: "graphite", name: "Graphite" },
+] as const;
+export type ColorPalette = (typeof PALETTES)[number]["id"];
 export type PreviewTypeface = "serif" | "sans";
 export type ViewMode = "write" | "split" | "read";
+export type EditMode = "live" | "source";
 
 export interface AppSettings {
   /* General */
@@ -45,6 +57,7 @@ export interface AppSettings {
 
   /* Appearance */
   theme: ThemePreference;
+  palette: ColorPalette;
   previewTypeface: PreviewTypeface;
   compactSidebar: boolean;
   /** ADR-019: Sidebar のファイル行に作成日時を添えるか。 */
@@ -53,6 +66,7 @@ export interface AppSettings {
   /* UI 状態（設定画面には出さない） */
   sidebarCollapsed: boolean;
   viewMode: ViewMode;
+  editMode: EditMode;
   /** U-030: 既定は文字数。 */
   countMode: "characters" | "words";
   /** ADR-011: Search All で Archive も探すか。既定は探す。 */
@@ -86,12 +100,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   halfWidthSeparators: false,
 
   theme: "system",
+  palette: "mist",
   previewTypeface: "serif",
   compactSidebar: false,
   showCreatedAt: false,
 
-  sidebarCollapsed: false,
+  sidebarCollapsed: true,
   viewMode: "write",
+  editMode: "live",
   countMode: "characters",
   searchIncludeArchived: true,
 
@@ -111,7 +127,10 @@ export class SettingsService {
     try {
       const raw = await native.loadAppSettings();
       if (raw && typeof raw === "object") {
-        this.store.set({ ...DEFAULT_SETTINGS, ...(raw as Partial<AppSettings>) });
+        const settings = { ...DEFAULT_SETTINGS, ...(raw as Partial<AppSettings>) };
+        if (!PALETTES.some(({ id }) => id === settings.palette)) settings.palette = DEFAULT_SETTINGS.palette;
+        if (!["system", "light", "dark"].includes(settings.theme)) settings.theme = DEFAULT_SETTINGS.theme;
+        this.store.set(settings);
       }
     } catch {
       // 設定が読めなくてもアプリは起動する。既定値で続行する。
@@ -126,7 +145,7 @@ export class SettingsService {
 
   update(patch: Partial<AppSettings>): void {
     this.store.set((prev) => ({ ...prev, ...patch }));
-    if (patch.theme !== undefined) this.applyTheme();
+    if (patch.theme !== undefined || patch.palette !== undefined) this.applyTheme();
     this.persistSoon();
   }
 
@@ -168,11 +187,11 @@ export class SettingsService {
   }
 
   /** 保留中の書き込みがあれば今すぐ走らせる。Window を閉じるときに呼ぶ。 */
-  flush(): void {
+  async flush(): Promise<void> {
     if (!this.saveTimer) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
-    void native.saveAppSettings(this.store.get()).catch(() => {});
+    await native.saveAppSettings(this.store.get()).catch(() => {});
   }
 
   /* ---------------------------------------------------------------- *
@@ -191,9 +210,7 @@ export class SettingsService {
 
   private persistSoon(): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
-      void native.saveAppSettings(this.store.get()).catch(() => {});
-    }, 250);
+    this.saveTimer = setTimeout(() => void this.flush(), 250);
   }
 
   /* ---------------------------------------------------------------- *
@@ -210,6 +227,7 @@ export class SettingsService {
   applyTheme(): void {
     if (typeof document === "undefined") return;
     document.documentElement.dataset.theme = this.resolvedTheme();
+    document.documentElement.dataset.palette = this.get().palette;
   }
 
   /** System 選択時に OS の変更へ追従する（AC-H）。 */

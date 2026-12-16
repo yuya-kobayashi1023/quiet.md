@@ -104,7 +104,7 @@ View切替を追加する。
 
 | Action | Windows/Linux | macOS |
 |---|---|---|
-| Write | Ctrl+1 | Cmd+1 |
+| Write（Live / Source の前回の選択） | Ctrl+1 | Cmd+1 |
 | Split | Ctrl+2 | Cmd+2 |
 | Read | Ctrl+3 | Cmd+3 |
 

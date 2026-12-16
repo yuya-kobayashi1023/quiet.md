@@ -60,6 +60,7 @@ select {
  * ------------------------------------------------------------------ */
 
 .app {
+  background: var(--desk);
   display: grid;
   grid-template-columns: var(--sidebar-width) 1fr;
   grid-template-rows: 1fr;

@@ -1,0 +1,52 @@
+.close-dialog {
+  width: min(440px, 92vw);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-modal);
+  background: var(--canvas);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+}
+
+.close-dialog::backdrop {
+  background: var(--overlay);
+}
+
+.close-dialog h2 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.close-dialog p {
+  margin: 0 0 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+.close-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.close-actions button {
+  border-radius: var(--radius);
+  padding: 7px 10px;
+}
+
+.close-actions button:last-child {
+  border: 1px solid var(--border);
+}
+
+.close-actions button:hover {
+  background: var(--selected);
+}
+
+.close-dialog [role="alert"],
+.close-actions .discard {
+  color: var(--error);
+}

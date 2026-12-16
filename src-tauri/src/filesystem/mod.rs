@@ -141,11 +141,8 @@ pub fn current_revision(path: &Path) -> Result<DiskRevision> {
 ///
 /// mtime と size は環境によって当てにならないため、最終的な判定は content hash で行う（U-028）。
 pub fn matches_revision(path: &Path, expected: &DiskRevision) -> Result<bool> {
-    match current_revision(path) {
-        Ok(actual) => Ok(actual.content_hash == expected.content_hash),
-        Err(NativeError::NotFound { .. }) => Ok(false),
-        Err(e) => Err(e),
-    }
+    // 外部削除は競合とは別の状態。NOT_FOUND を呼び出し側へ返す。
+    Ok(current_revision(path)?.content_hash == expected.content_hash)
 }
 
 #[cfg(test)]

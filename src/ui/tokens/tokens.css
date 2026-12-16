@@ -1,3 +1,5 @@
+@import "./palettes.css";
+
 /*
  * Design tokens — .specs/ui/design-system.md
  *
@@ -11,23 +13,7 @@
  */
 :root,
 [data-theme="light"] {
-  /* --- Light（U-019 で AA 達成値へ調整済み） --- */
-  --canvas: #f7f7f4;
-  --sidebar: #f2f1ed;
-  --selected: #e6e5e0;
-  --border: #cdcdc9;
-
-  --text-primary: #26251e;
-  --text-editor: #34332d;
-  --text-prose: #3b3a34;
-  --text-secondary: #5b5b57;
-  --text-muted: #656460;
-  --text-subtle: #6e6e6d;
-
-  --accent: #f54e00;
-  --accent-text: #c63f00;
-  /* Markdown 記号はアクセントのオレンジで出す。canvas 4.76 / sidebar 4.52。 */
-  --syntax-marker: #c63f00;
+  color-scheme: light;
 
   /*
    * Code token roles（ADR-009）。
@@ -37,12 +23,11 @@
    */
   --code-keyword: #8a3a6b;
   --code-string: #3d6b45;
-  --code-number: #9a5b18;
-  --code-comment: #6f6d64;
+  --code-number: #8c5014;
+  --code-comment: #66645d;
   --code-entity: #2f5d8c;
   --success: #34785c;
   --error: #b44332;
-  --selection: #8bc4f8;
   /* 選択範囲の前景。背景だけ差し替えると文字が沈むので、必ず対で持つ。 */
   --selection-text: #16150f;
 
@@ -53,17 +38,17 @@
 
   /* --- Layout（ui-spec.md §1） --- */
   --sidebar-width: 226px;
-  --sidebar-collapsed-width: 56px;
-  --topbar-height: 52px;
-  --statusbar-height: 28px;
+  --sidebar-collapsed-width: 64px;
+  --topbar-height: 70px;
+  --statusbar-height: 38px;
   --editor-column: 760px;
   --preview-column: 700px;
-  /* Read はペインを独り占めするので、Split のプレビューより広く取る。17px で全角およそ 50 字。 */
+  /* Read はペインを独り占めするので、Split のプレビューより広く取る。18px で全角およそ 42 字。 */
   --read-column: 860px;
 
   /* --- Radius（§5） --- */
-  --radius: 4px;
-  --radius-modal: 8px;
+  --radius: 7px;
+  --radius-modal: 13px;
 
   /* --- Motion（§8） --- */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -74,7 +59,7 @@
   --duration-sidebar: 180ms;
 
   /* --- Typography（§3） --- */
-  --font-ui: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+  --font-ui: "Segoe UI Variable Text", "Noto Sans JP", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     "Yu Gothic UI", "Hiragino Sans", sans-serif;
   /*
    * 日本語の顔を必ず末尾に置く。
@@ -92,51 +77,30 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
     "Liberation Mono", "BIZ UDGothic", "MS Gothic", "Osaka-Mono", monospace;
   --font-prose-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia,
-    "Yu Mincho", serif;
+    "Noto Serif JP", "Yu Mincho", serif;
   --font-prose-sans: var(--font-ui);
   --font-prose: var(--font-prose-serif);
 
   /* --- Font sizes（§4） --- */
-  --size-micro: 10.5px;
-  --size-file: 12px;
+  --size-micro: 11.5px;
+  --size-file: 13px;
   --size-ui: 12.5px;
   --size-editor: 14px;
-  --size-prose: 17px;
+  --size-prose: 18px;
   --size-h2: 23px;
   --size-title: 36px;
 }
 
 :root[data-theme="dark"] {
-  --canvas: #171713;
-  --sidebar: #1e1d19;
-  --selected: #292823;
-  --border: #3b3932;
+  color-scheme: dark;
 
-  --text-primary: #ebe8df;
-  --text-editor: #d9d5ca;
-  --text-prose: #d2cfc5;
-  --text-secondary: #aaa79c;
-  --text-muted: #918e84;
-  --text-subtle: #77756c;
-
-  --accent: #ff6a2a;
-  --accent-text: #ff6a2a;
-  --syntax-marker: #ff6a2a;
-
-  --code-keyword: #d38ab8;
+  --code-keyword: #da94c1;
   --code-string: #8fbf8a;
   --code-number: #e0a468;
-  --code-comment: #847f74;
+  --code-comment: #aaa7a2;
   --code-entity: #82b0dc;
-  --success: #67a987;
-  --error: #e07a68;
-  /*
-   * Dark は Light の反転ではない（ADR-004）。
-   * Light と同じ明度帯の青を置くと Dark の明るい本文色と近づき、
-   * 選択範囲で文字が背景に沈む。Dark 側は暗く濃い青にして前景も明示する。
-   * #ebe8df / #25578a = 6.1:1、#d2cfc5（prose）でも 4.9:1。
-   */
-  --selection: #25578a;
+  --success: #73b794;
+  --error: #f18b79;
   --selection-text: #ebe8df;
 
   --overlay: rgba(5, 5, 4, 0.58);

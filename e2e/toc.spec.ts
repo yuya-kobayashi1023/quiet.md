@@ -48,5 +48,5 @@ test("AC-F-7: Read では Preview の見出しへ移る", async ({ app, page }) 
 test("AC-F-1: 見出しの無い文書では案内を出す", async ({ app, page }) => {
   await app.openNote("scratch.md");
   await page.getByRole("button", { name: "目次" }).click();
-  await expect(app.toc).toContainText("Headings will appear here as you write.");
+  await expect(app.toc).toContainText("本文に見出しを追加すると、ここに表示されます。");
 });
