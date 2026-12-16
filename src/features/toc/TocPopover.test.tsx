@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { extractHeadings } from "@/domain/document/markdown";
-import { TocPopover } from "./TocPopover";
+import { TocOutline, TocPopover } from "./TocPopover";
 import { useActiveHeading } from "./use-active-heading";
 
 it("AC-F: Read のスクロール位置に合わせて現在地が変わる", () => {
@@ -98,6 +98,86 @@ it("AC-F/M: 現在地から矢印キーで選び、Esc で目次ボタンに戻�
   } finally {
     act(() => root.unmount());
     host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("長文の再読込（loadId 変化）や文書切替直後に旧目次が残らず即時更新される", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.useFakeTimers();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const empty = { current: null };
+  const pad = "\n" + "あ".repeat(20_000) + "\n";
+  const docA = `# 旧見出しA${pad}## 旧見出しA2\n`;
+  const docAReloaded = `# 再読込後の見出し${pad}## 新セクション\n`;
+  const docB = `# 別文書の長文見出し${pad}## 別セクション\n`;
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+
+  try {
+    act(() => {
+      root.render(
+        <TocOutline
+          documentKey="1:/notes/a.md"
+          body={docA}
+          mode="write"
+          editorPane={empty}
+          previewPane={empty}
+          editorView={empty}
+          onSelect={onSelect}
+          onClose={onClose}
+        />,
+      );
+    });
+    expect(host.textContent).toContain("旧見出しA");
+
+    // 1. 同一ファイルの再読込（loadId 変化）でタイマーを進めなくても旧目次が即座に消える。
+    act(() => {
+      root.render(
+        <TocOutline
+          documentKey="2:/notes/a.md"
+          body={docAReloaded}
+          mode="write"
+          editorPane={empty}
+          previewPane={empty}
+          editorView={empty}
+          onSelect={onSelect}
+          onClose={onClose}
+        />,
+      );
+    });
+    expect(host.textContent).not.toContain("旧見出しA");
+    expect(host.textContent).toContain("再読込後の見出し");
+
+    // 2. 別の長文文書へ切り替えた直後も 450ms 待たずに新文書の目次へ切り替わる。
+    act(() => {
+      root.render(
+        <TocOutline
+          documentKey="3:/notes/b.md"
+          body={docB}
+          mode="write"
+          editorPane={empty}
+          previewPane={empty}
+          editorView={empty}
+          onSelect={onSelect}
+          onClose={onClose}
+        />,
+      );
+    });
+    expect(host.textContent).not.toContain("再読込後の見出し");
+    expect(host.textContent).toContain("別文書の長文見出し");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });

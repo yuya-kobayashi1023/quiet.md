@@ -187,9 +187,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-014 保存・外部変更の競合を扱うサービスの単体テスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `src/services/document-service/document-service.test.ts::AC-K: 外部変更の読込中に編集したら競合にし`, `src/services/document-service/document-service.test.ts::AC-K: 遅れて返った外部変更を別の文書へ流し込まない`, `src/services/document-service/document-service.test.ts::AC-K: 外部削除後に追記しても自動保存や Ctrl+S で復活させない`, `src/services/document-service/document-service.test.ts::AC-K: 外部版を取得できないときは無条件上書きしない`
-- 防ぐもの: 外部変更の読込と編集・切替・削除が競合したときの、無条件の上書きや別文書への流し込み（G-007 と同じ、データ消失の系統）
-- きっかけ: PR #38（保存保護の統合）
+- 場所: `src/services/document-service/document-service.test.ts::AC-K: 外部変更の読込中に編集したら競合にし`, `src/services/document-service/document-service.test.ts::AC-K: 遅れて返った外部変更を別の文書へ流し込まない`, `src/services/document-service/document-service.test.ts::AC-K: 外部削除後に追記しても自動保存や Ctrl+S で復活させない`, `src/services/document-service/document-service.test.ts::AC-K: 外部版を取得できないときは無条件上書きしない`, `src/services/document-service/document-service.test.ts::AC-K: IME 未同期入力（markPendingEdit）中は外部変更で自動再読込せず競合にし、取消時は clean に戻る`, `src/services/document-service/document-service.test.ts::AC-K: 通常編集の先行自動保存が完了した後に変換を取り消しても clean に戻り、外部変更で誤競合しない`
+- 防ぐもの: 外部変更の読込と編集・IME 未同期入力・先行保存後の変換取消・切替・削除が競合したときの、無条件の上書き・自動再読込による消失・誤競合・別文書への流し込み（G-007 と同じ、データ消失の系統）
+- きっかけ: PR #38（保存保護の統合）、PR #58（IME 変換中・確定直後の未同期入力に対する外部変更の保護と先行保存後取消の clean 復元を追加）
 - 意図: G-007 は画面から見た結果、これはサービス層の競合の分岐を細かく見る。タイミングの競合は E2E では再現しにくいのでここに残す
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
@@ -283,6 +283,16 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-023 長文 Markdown 編集の性能退行・最適化副作用を防ぐ決定論的ガード
+- 種類: テスト
+- 状態: 有効
+- 場所: `src/domain/document/large-doc-fixture.ts`, `src/domain/document/edit-performance.test.ts::div 内やリスト内のフェンスに続くコードフェンス内の # や引用内の定義参照でも全文解析へフォールバックする`, `src/domain/document/edit-performance.test.ts::リスト記号と空白の反復（ReDoS パターン）でも線形時間で分割判定が完了する`, `src/domain/document/edit-performance.test.ts::513 見出しの文書（LRU 容量 512 境界超過）で 1 セクション編集してもキャッシュスラッシングせず再パースは 1 回だけ`, `src/domain/document/edit-performance.test.ts::1万行ベンチ文書で 1 セクション編集時は未編集セクションがキャッシュヒットし再パースは 1 回だけ`, `src/domain/document/edit-performance.test.ts::1万行ベンチ文書で extractHeadings も編集された 1 セクションだけを再パースする`, `src/features/preview/large-doc-performance.test.tsx::短い文書では Preview がデバウンスなしで即時更新される`, `src/features/preview/large-doc-performance.test.tsx::1万行文書での連続入力中は Preview の再パースが 0 回に抑えられ、確定後に 1 セクションだけ更新される`, `src/features/preview/large-doc-performance.test.tsx::IME 変換中の連続更新で Editor.onChange は 0 回に抑えられ、compositionend で 1 回だけ確定同期される`, `src/features/preview/large-doc-performance.test.tsx::通常文字入力時に fullwidth-input が全文の doc.toString() を生成しない`, `src/features/preview/large-doc-performance.test.tsx::Mist Live は IME 変換中に装飾を再構築せず、ブロック再表示もキャッシュで 0 パースにする`, `src/features/preview/large-doc-performance.test.tsx::IME 確定直後に次の compositionstart が来ても確定文字が即座に同期・保存され、通常確定は保存 1 回に保たれる`, `src/features/preview/large-doc-performance.test.tsx::IME 変換中（未確定）および確定直後の同期待ち中に外部変更が来ても自動再読込せず conflict で保護し、切替でも失わない`, `src/features/preview/large-doc-performance.test.tsx::IME 変換途中の flush 保存後に同じ変換で後続入力しても再 dirty 化され、外部変更や遅延 IO 切替で失われない`, `src/features/preview/large-doc-performance.test.tsx::長文で先頭改行から 150ms 以内にタスク B をクリックしてもタスク A を誤反転せず再描画し、チェック直後の Undo でも表示が同期する`, `src/features/toc/TocPopover.test.tsx::長文の再読込（loadId 変化）や文書切替直後に旧目次が残らず即時更新される`, `src/features/shell/use-sync-scroll.test.tsx::追記後の再計測でも追加スクロールなしで Preview が Editor に同期される`, `e2e/external-reload.spec.ts::AC-K-3 AC-K-4: IME 変換中（未確定）に外部変更が届いても黙って再読込せず競合バナーで入力を保つ`, `e2e/external-reload.spec.ts::AC-J-16: IME 変換中（未確定）のまま別ノートへ切り替えて戻っても入力が失われない`, `e2e/external-reload.spec.ts::AC-K-3 AC-K-4 AC-Q-8: フォーカス・タイプライター有効下でも変換途中の blur 保存後の後続入力が外部変更で消えない`, `e2e/external-reload.spec.ts::AC-K-2 AC-Q-8: 先行自動保存の完了後に変換を取り消すと clean に戻り、次の外部変更で誤競合しない`
+- 防ぐもの: 数千〜1万行級の長文 Markdown 編集での性能退行（連続入力・IME 変換中の同期フル再パース・DOM 全面差替・Mist Live 装飾の不要な再構築・513 見出し等 LRU 容量境界でのキャッシュスラッシング・正規表現バックトラッキングによる分割判定停止・通常入力での `doc.toString()` 呼び出し）、および最適化の副作用によるデータ消失・誤操作（IME 確定直後の次変換開始・変換途中 blur 保存後の後続入力・未確定変換中の外部変更や遅延 IO ノート切替による文字消失、先行保存後の変換取消による誤競合、古い Preview での別タスク誤反転と Undo 表示不整合、`div`/リスト内フェンスや引用/エスケープ `\]` 参照定義の誤分割、再読込・文書切替直後の旧目次残存、追記・再計測後のスクロール同期漏れ）
+- きっかけ: PR #58（v0.2.0 長文 Markdown 編集の入力遅延最適化とレビュー指摘の修正）
+- 意図: 時間計測（ms）や実時間（CodeMirror の 20ms 解析予算）に依存すると CI 環境で揺れるため、テスト内時計を固定したうえで、決定論的なベンチ文書・容量境界文書・ReDoS 入力・境界ケースに対する remark パース回数・キャッシュヒット回数・Mist Live 装飾再構築回数・IME 同期/競合保護（フォーカス・タイプライター有効下含む）・タスク版照合・目次即時更新・再計測後スクロール同期を単体/結合/E2E テストで固定する。G-001 の `npm run check` および G-005 の `npm run e2e` が毎回実行する。消してよい条件は無い
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
 ---
 
 ## ガードではないもの

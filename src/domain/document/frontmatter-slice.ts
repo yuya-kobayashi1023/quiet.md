@@ -46,22 +46,36 @@ export function detectFrontmatter(text: string): FrontmatterSlice {
   }
 
   const firstBreak = text.indexOf("\n");
-  const lines = text.slice(firstBreak + 1).split("\n");
+  const start = firstBreak + 1;
+  let cursor = start;
 
-  let consumed = firstBreak + 1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const trimmed = line.replace(/\r$/, "");
-    if (trimmed === "---" || trimmed === "...") {
-      const raw = lines.slice(0, i).join("\n").replace(/\r$/, "");
-      const bodyOffset = consumed + line.length + 1;
+  // 本文全体を split("\n") せず、閉じフェンスが見つかるまで改行位置だけを辿る。
+  while (cursor <= text.length) {
+    const nextBreak = text.indexOf("\n", cursor);
+    const lineEnd = nextBreak === -1 ? text.length : nextBreak;
+    const rawEnd = lineEnd > cursor && text.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    const len = rawEnd - cursor;
+    if (
+      len === 3 &&
+      ((text.charCodeAt(cursor) === 45 &&
+        text.charCodeAt(cursor + 1) === 45 &&
+        text.charCodeAt(cursor + 2) === 45) ||
+        (text.charCodeAt(cursor) === 46 &&
+          text.charCodeAt(cursor + 1) === 46 &&
+          text.charCodeAt(cursor + 2) === 46))
+    ) {
+      let rawSliceEnd = cursor > start ? cursor - 1 : start;
+      if (rawSliceEnd > start && text.charCodeAt(rawSliceEnd - 1) === 13) rawSliceEnd--;
+      const raw = cursor === start ? "" : text.slice(start, rawSliceEnd);
+      const bodyOffset = nextBreak === -1 ? text.length + 1 : nextBreak + 1;
       return {
         raw,
         body: text.slice(Math.min(bodyOffset, text.length)),
         bodyOffset,
       };
     }
-    consumed += line.length + 1;
+    if (nextBreak === -1) break;
+    cursor = nextBreak + 1;
   }
 
   // 閉じフェンスがない。Front Matter とみなさず、全体を本文として扱う。
