@@ -36,3 +36,45 @@ test("AC-L-7: 一致しないときは空の案内を出す", async ({ app, page
   await app.palette.getByRole("textbox").fill("zzzz-no-such-command");
   await expect(app.palette).toContainText("一致するものがありません");
 });
+
+test("AC-C-27: コマンドパレットから「文字数と読了時間」を実行すると Toast で一時表示され、常設 UI を増やさない", async ({
+  app,
+  page,
+}) => {
+  // ふだんの画面には読了時間の常設 UI やボタンを出さない。
+  await expect(page.locator(".statusbar")).not.toContainText("読了");
+  await expect(page.getByRole("button", { name: /文字数と読了時間|読了/ })).toHaveCount(0);
+
+  // Front Matter 付き文書で全文の文字数・読了目安を表示する（StatusBar と同じ文字数 = Front Matter 除外）。
+  const statusText = (await page.locator(".statusbar .status-button").textContent())?.trim() ?? "";
+  const match = statusText.match(/^(\d+) 文字$/);
+  expect(match).not.toBeNull();
+  const formattedChars = Number(match![1]).toLocaleString("ja-JP");
+
+  await app.editor.click();
+  await page.keyboard.press("Control+K");
+  await app.palette.getByRole("textbox").fill("文字数と読了時間");
+  await expect(app.palette.getByRole("option").first()).toContainText("文字数と読了時間");
+  await page.keyboard.press("Enter");
+
+  await expect(app.palette).toHaveCount(0);
+  await expect(app.toast).toContainText(`${formattedChars} 文字 · 読了目安`);
+  await expect(app.toast).toContainText("分");
+  await expect(app.dirtyDot).toHaveCount(0);
+
+  // 選択範囲があるときは全文ではなく選択範囲だけを対象にする。
+  await app.openNote("scratch.md");
+  await app.replaceBody(`こんにちは世界\n\n${"あ".repeat(500)}`);
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.press("Shift+End");
+
+  await page.keyboard.press("Control+K");
+  await app.palette.getByRole("textbox").fill("文字数と読了時間");
+  await page.keyboard.press("Enter");
+
+  await expect(app.toast).toContainText("選択範囲: 7 文字 · 読了目安 1 分未満");
+
+  // 一時的な通知であり、数秒後に自動で消える。
+  await expect(app.toast).toHaveCount(0, { timeout: 6000 });
+  await expect(page.locator(".statusbar")).not.toContainText("読了");
+});
