@@ -132,6 +132,17 @@ export class QuietApp {
     await this.page.keyboard.press("Control+End");
   }
 
+  /** 手動保存と終了時の保存を自動保存から切り分ける。 */
+  async disableAutosave(): Promise<void> {
+    await this.page.getByRole("button", { name: "設定" }).click();
+    const toggle = this.page.getByRole("switch", { name: "自動保存" });
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await this.page.keyboard.press("Escape");
+    await expect(toggle).toHaveCount(0);
+  }
+
   /** 本文の内容を置き換える。 */
   async replaceBody(text: string): Promise<void> {
     await this.editor.click();
