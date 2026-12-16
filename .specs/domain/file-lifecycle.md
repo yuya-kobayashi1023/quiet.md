@@ -273,6 +273,7 @@ Crash後、snapshot が残った文書を開くと:
 open
 → read snapshot（ディスクと同じなら黙って消す）
 → snapshot の本文を Editor へ（saveState: recovered。autosave しない）
+   snapshot が元にした版（base）から原本が変わっていたら、保存は base で照合して競合にする（ADR-035 追記・#76）
 → Inline banner「前回保存されなかった変更を復元しました」
    ├ 復元した内容で続ける → dirty → 通常の保存 → snapshot を消す
    └ ファイルの内容に戻す → ディスクから再読込 → snapshot は App Data 内へ退避（消さない）

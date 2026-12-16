@@ -201,9 +201,10 @@ const recovery = new Map<string, RecoverySnapshot>();
 /** 破棄を選んで退避した snapshot（ADR-035）。 */
 const discardedRecovery: RecoverySnapshot[] = [];
 
-/** テスト用。前回クラッシュしたときに残った snapshot を模す。 */
-export function seedRecovery(path: string, content: string): void {
-  recovery.set(path, { path, content, savedAt: Date.now() });
+/** テスト用。前回クラッシュしたときに残った snapshot を模す。base を省くと v0.1.9 の形式（版情報なし）。 */
+export function seedRecovery(path: string, content: string, base?: DiskRevision): void {
+  const savedAt = Date.now();
+  recovery.set(path, base ? { path, content, savedAt, base } : { path, content, savedAt });
 }
 
 /** テスト用。いま残っている snapshot と、破棄して退避したもの。 */
@@ -499,7 +500,12 @@ export async function browserFallback<T>(
 
     case "write_recovery_snapshot": {
       const path = arg("path") as string;
-      recovery.set(path, { path, content: arg("content") as string, savedAt: Date.now() });
+      recovery.set(path, {
+        path,
+        content: arg("content") as string,
+        savedAt: Date.now(),
+        base: (arg("base") as DiskRevision | null | undefined) ?? null,
+      });
       return undefined as T;
     }
 

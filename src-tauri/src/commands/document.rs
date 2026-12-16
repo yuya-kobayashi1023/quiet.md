@@ -479,8 +479,15 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
 }
 
 /// Crash recovery 用の snapshot を書く（U-014）。
+///
+/// `base` は本文が元にしたディスクの版（#76）。再起動後の保存の照合に使う。
 #[tauri::command]
-pub fn write_recovery_snapshot(app: AppHandle, path: String, content: String) -> Result<()> {
+pub fn write_recovery_snapshot(
+    app: AppHandle,
+    path: String,
+    content: String,
+    base: Option<DiskRevision>,
+) -> Result<()> {
     let dir = app_data_dir(&app)?;
     settings::write_recovery(
         &dir,
@@ -491,14 +498,15 @@ pub fn write_recovery_snapshot(app: AppHandle, path: String, content: String) ->
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0),
+            base,
         },
     )
 }
 
+/// 正常 save のあとに snapshot を消す。消せなかったら返す（#76。元から無ければ成功）。
 #[tauri::command]
 pub fn clear_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
-    settings::clear_recovery(&app_data_dir(&app)?, Path::new(&path));
-    Ok(())
+    settings::clear_recovery(&app_data_dir(&app)?, Path::new(&path))
 }
 
 /// 開いた文書に残っている snapshot（前回クラッシュしたときの未保存の本文）。
