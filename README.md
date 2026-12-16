@@ -42,11 +42,10 @@ Rust 側は `src-tauri/` で `cargo test` / `cargo check`。
 2. Actions > Release > Run workflow で、ブランチと `bump`（patch / minor / major）を選んで実行
    - CLI なら `gh workflow run release.yml -f bump=patch`
    - 試すだけなら `dry_run` を on にする（commit も Release もせず、成果物だけ Actions に残る）
-3. ワークフローが `npm run check` と `cargo test` を通したうえで、
-   バージョンを全ファイル（`package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）で上げ、
-   `chore(release): vX.Y.Z` を commit、`vX.Y.Z` タグを push、NSIS インストーラを添えた Release を公開する
+3. ワークフローが版を確定し、PR と同じ型チェック・テスト、Lint、drift、build・bundle、Rust テスト・Clippy（`--locked`）、ブラウザ・実アプリ E2E を通してから NSIS インストーラを作る。PR で上げた版を `version` に指定した場合も同じ検査を行う
+4. 通常実行では版の変更があれば `chore(release): vX.Y.Z` を commit し、`vX.Y.Z` タグを push、インストーラを添えた Release を公開する
 
-バージョンだけ手で動かしたいときは `node scripts/bump-version.mjs <patch|minor|major|X.Y.Z>`。
+バージョンだけ手で動かしたいときは、`npm ci` で検査用の依存を入れてから `node scripts/bump-version.mjs <patch|minor|major|X.Y.Z>`。
 
 配布物にコード署名はしていないので、初回インストール時に SmartScreen の警告が出る。
 

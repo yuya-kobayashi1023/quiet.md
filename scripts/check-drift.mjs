@@ -9,11 +9,14 @@
 //      台帳の場所が実在するか、scripts/ と workflow の job が台帳に載っているか
 //   5. 受け入れ基準（.specs/quality/acceptance-criteria.md）とテストのずれ
 //      各項目の ID と状態、[x] の根拠のテストが実在するか、テスト名の AC ID が実在する項目を指すか
+//   6. テストの無効化と CI・リリースの必須ステップの欠落
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { parseSync } from 'vite';
+import { parse } from 'yaml';
 
 const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
@@ -33,10 +36,12 @@ for (const f of readdirSync(join(root, dir)).filter((n) => /^\d+-.*\.md$/.test(n
 for (const [k, v] of seen) if (v.length > 1) errors.push(`ADR 番号の重複 (${k}): ${v.join(', ')}`);
 
 // 2. バージョン
+const lock = JSON.parse(read('package-lock.json'));
 const versions = {
   'README.md': read('README.md').match(/（v(\d+\.\d+\.\d+)）/)?.[1],
   'package.json': JSON.parse(read('package.json')).version,
-  'package-lock.json': JSON.parse(read('package-lock.json')).version,
+  'package-lock.json': lock.version,
+  'package-lock.json packages[""]': lock.packages?.['']?.version,
   'src-tauri/tauri.conf.json': JSON.parse(read('src-tauri/tauri.conf.json')).version,
   'src-tauri/Cargo.toml': read('src-tauri/Cargo.toml').match(/^version = "(\d+\.\d+\.\d+)"/m)?.[1],
   'src-tauri/Cargo.lock': read('src-tauri/Cargo.lock').match(/name = "quiet-md"\nversion = "(\d+\.\d+\.\d+)"/)?.[1],
@@ -70,12 +75,14 @@ const REQUIRED = ['種類', '状態', '場所', '防ぐもの', 'きっかけ', 
 const tokensOf = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 const listed = new Set(); // 台帳が言及する場所（トークンそのまま）
 const guardIds = new Set();
-const workflowJobs = (wf) => {
-  const body = read(`.github/workflows/${wf}`).split(/^jobs:\s*$/m)[1] ?? '';
-  return [...body.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map((m) => m[1]);
-};
+const workflows = new Map();
+for (const wf of readdirSync(join(root, '.github/workflows'))) {
+  if (/\.ya?ml$/.test(wf)) workflows.set(wf, parse(read(`.github/workflows/${wf}`))?.jobs);
+}
+const workflowJobs = (wf) => Object.keys(workflows.get(wf) ?? {});
 const npmScripts = JSON.parse(read('package.json')).scripts ?? {};
 const exists = (rel) => existsSync(join(root, rel));
+const testTitles = new Map();
 const checkLocation = (id, t, file = LEDGER, what = '場所') => {
   const bad = (why) => errors.push(`${file} ${id}: ${what} \`${t}\` ${why}`);
   if (t === '(なし)') return;
@@ -89,7 +96,9 @@ const checkLocation = (id, t, file = LEDGER, what = '場所') => {
   }
   if ((m = t.match(/^([^:]+)::(.+)$/))) {
     if (!exists(m[1])) bad('のファイルが無い');
-    else if (!read(m[1]).includes(m[2])) bad(`に「${m[2]}」が見つからない（リネームされた？）`);
+    else if (/\.(test|spec)\.(tsx?|mjs)$/.test(m[1])) {
+      if (!inspectTests(m[1]).some((title) => title.includes(m[2]))) bad('に該当するテスト名が無い');
+    } else if (!read(m[1]).includes(m[2])) bad(`に「${m[2]}」が見つからない（リネームされた？）`);
     return;
   }
   if (!exists(t)) bad('が存在しない');
@@ -122,7 +131,7 @@ for (const f of readdirSync(join(root, 'scripts'))) {
     errors.push(`${p} が台帳（${LEDGER}）に無い。ガードなら登録し、そうでなければ「ガードではないもの」へ理由を書く`);
   }
 }
-for (const wf of readdirSync(join(root, '.github/workflows'))) {
+for (const wf of workflows.keys()) {
   for (const job of workflowJobs(wf)) {
     if (!listed.has(`.github/workflows/${wf}#${job}`)) {
       errors.push(`.github/workflows/${wf} の job ${job} が台帳（${LEDGER}）に無い`);
@@ -183,10 +192,104 @@ for (const f of [
   ...testFiles('e2e-native', (n) => n.endsWith('.ts')),
   ...testFiles('src', (n) => /\.test\.tsx?$/.test(n)),
 ]) {
+  inspectTests(f);
   for (const m of new Set(read(f).match(/AC-[A-Z]-\d+/g) ?? [])) {
     if (!acIds.has(m)) errors.push(`${f}: ${m} は ${AC} に無い（ID がずれた？）`);
   }
 }
+
+// 6. コメントや文字列中の例を拾わず、it.each(...) や test.describe.only もたどる。
+function inspectTests(file) {
+  if (testTitles.has(file)) return testTitles.get(file);
+  const source = read(file);
+  const { program, errors: syntaxErrors } = parseSync(file, source);
+  for (const e of syntaxErrors) errors.push(`${file}: ${e.message}`);
+  const titles = [];
+  function inspectCall(call) {
+    const parts = [];
+    let node = call.callee;
+    while (node.type === 'MemberExpression' || node.type === 'CallExpression') {
+      if (node.type === 'CallExpression') node = node.callee;
+      else {
+        parts.unshift(node.computed ? node.property.value : node.property.name);
+        node = node.object;
+      }
+    }
+    if (node.type !== 'Identifier' || !['it', 'test', 'describe', 'suite'].includes(node.name)) return;
+    const name = [node.name, ...parts].join('.');
+    const fail = (reason) => errors.push(`${file}:${source.slice(0, call.start).split('\n').length} ${name}: ${reason}`);
+    if (parts.some((p) => ['skip', 'only', 'todo', 'fixme', 'skipIf', 'runIf'].includes(p))) {
+      fail('テストが無効または限定されている');
+      return;
+    }
+    if (parts.some((p) => !['describe', 'serial', 'parallel', 'concurrent', 'sequential', 'each', 'for'].includes(p))) return;
+    if (call.callee.type === 'MemberExpression' && ['each', 'for'].includes(parts.at(-1))) return;
+    const [title, ...args] = call.arguments;
+    if (args.length === 0 || (args.length === 1 && args[0].type === 'ObjectExpression')) {
+      fail('本体が無い');
+      return;
+    }
+    if (typeof title?.value === 'string') titles.push(title.value);
+    else if (title?.type === 'TemplateLiteral') titles.push(...title.quasis.map((q) => q.value.cooked ?? ''));
+    const callback = args.find((arg) => ['ArrowFunctionExpression', 'FunctionExpression'].includes(arg.type));
+    if (callback?.body.type === 'BlockStatement' && callback.body.body.every((s) => s.type === 'EmptyStatement')) {
+      fail('空本体');
+    }
+  }
+  function visit(node) {
+    if (node.type === 'CallExpression') inspectCall(node);
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) visit(item); });
+      else if (child?.type) visit(child);
+    }
+  }
+  visit(program);
+  testTitles.set(file, titles);
+  return titles;
+}
+
+for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
+  const source = read(f).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+  if (/^\s*#\[ignore\b/m.test(source)) errors.push(`${f}: #[ignore] でテストが無効`);
+  for (const m of source.matchAll(/#\[test\]\s*(?:#\[[^\]]+\]\s*)*fn\s+(\w+)\s*\(\s*\)\s*\{[\s;]*\}/g)) {
+    errors.push(`${f}: fn ${m[1]} は空本体`);
+  }
+}
+
+// 同じコマンドが別の job・コメント・echo 内にあっても代用できない。release は版確定後に順に通す。
+const frontend = ['npm run check', 'npm run lint', 'npm run check:drift', 'npm run build', 'npm run check:bundle'];
+const rust = ['cargo test --locked', 'cargo clippy --locked --all-targets -- -D warnings'];
+const web = ['npx playwright install chromium', 'npm run e2e'];
+const native = ['npm run e2e:native:build', 'npm run e2e:native'];
+const release = [
+  'npm ci', 'node scripts/bump-version.mjs "$VERSION_SPEC"',
+  ...frontend, ...rust, ...web, ...native, 'npm run tauri:build',
+];
+for (const command of ['npm run typecheck', 'npm run test', ...release]) {
+  const script = command.match(/^npm run (\S+)$/)?.[1];
+  if (!script) continue;
+  if (!npmScripts[script]?.trim() || /^\s*echo\b/i.test(npmScripts[script])) {
+    errors.push(`package.json: 必須の npm script ${script} が無いか echo に置き換わっている`);
+  }
+}
+function requireSteps(wf, id, commands) {
+  const job = workflows.get(wf)?.[id];
+  const mandatory = (item) => item && item.if === undefined && !item['continue-on-error'];
+  const steps = mandatory(job) && Array.isArray(job.steps) ? job.steps : [];
+  let last = -1;
+  for (const command of commands) {
+    const dir = command.startsWith('cargo ') ? 'src-tauri' : '.';
+    const index = steps.findIndex((step, i) => i > last && mandatory(step) &&
+      typeof step.run === 'string' && step.run.trim() === command && (step['working-directory'] ?? '.') === dir);
+    if (index < 0) errors.push(`${wf}#${id}: 必須ステップが無いか実行順が違う: ${command}`);
+    else last = index;
+  }
+}
+requireSteps('ci.yml', 'frontend', ['npm ci', ...frontend]);
+requireSteps('ci.yml', 'rust', rust);
+requireSteps('e2e.yml', 'web', ['npm ci', ...web]);
+requireSteps('e2e.yml', 'native', ['npm ci', ...native]);
+requireSteps('release.yml', 'release', release);
 
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));
