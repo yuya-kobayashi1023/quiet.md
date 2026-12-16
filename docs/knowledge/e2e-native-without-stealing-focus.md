@@ -20,6 +20,8 @@
 - **作業域の外の窓で描画やタイマーが止まる** → Chromium が窓を「隠れた」と判定するため。`tauri.e2e.conf.json` の `--disable-features` に `CalculateNativeWinOcclusion` を入れてある。`--disable-features` を 2 つに分けると最後の 1 つしか効かないので、1 つにまとめる（G-027 が検査する）。
 - **「Quiet の Window が見つからない」で落ちる** → エラーに CDP の `/json/list` の中身が出る。アプリのページ（`http://tauri.localhost/…`、type が page）が無ければ WebView2 の起動そのものの問題。fixture は接続前にそのページを待つ（G-028）。
 - **「前のテストの WebView2 が残っている」で落ちる** → 前の実行の `msedgewebview2.exe` が CDP のポート 9223 を握ったまま。`taskkill /im quiet-md.exe /t /f` で止める。
+- **外から開いた .md が履歴の Workspace に切り替わらない（CI だけ）** → CI の一時フォルダは 8.3 形式（`C:\Users\RUNNER~1\…`）。設定へ直接書いた履歴のパスが、アプリが正規化した長いパスと一致しない。一時フォルダは fixture の `tempDir`（realpath で長い名前にする）で作る。
+- **Recent の行が見えない** → Recent 区分は既定で畳まれている。「最近のファイル」を押して開いてから見る。
 - **ビルドできない（`link.exe` が無い）** → MSVC リンカ（Visual Studio Build Tools の「C++ によるデスクトップ開発」）が要る。入れられない環境では、実アプリの確認は CI（`E2E` の `Playwright (実アプリ + 実ファイル IO)`）で行う。
 - 別デスクトップ（`CreateDesktop`）や Windows Sandbox は使わない。前者は起動用のネイティブ補助が要り、後者は Windows Home では使えない（AUTO-110）。
 

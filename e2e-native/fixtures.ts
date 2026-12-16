@@ -18,7 +18,7 @@
  * - 「Window を前面に出す」振る舞いは、アプリがページに残す前面化要求の回数（`focusRequests`）で確かめる
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -136,6 +136,15 @@ export function focusRequests(page: Page): Promise<number> {
   return page.evaluate(() => (window as { __quietFocusRequests?: number }).__quietFocusRequests ?? 0);
 }
 
+/**
+ * 一時フォルダを作り、実パスで返す。CI の tmpdir は 8.3 形式（`C:\Users\RUNNER~1\…`）なので、
+ * そのまま設定の Workspace 履歴へ書くと、アプリが正規化した長いパスと一致しない。
+ * 実際の履歴はアプリが正規化したパスで積まれるので、テストもそれにそろえる（fs/promises の realpath は realpath.native と同じく長い名前へ展開する）。
+ */
+export async function tempDir(prefix: string): Promise<string> {
+  return realpath(await mkdtemp(path.join(tmpdir(), prefix)));
+}
+
 export interface NativeFixtures {
   /** テスト用の Workspace（一時フォルダ）。中身は `workspaceFiles` で決める。 */
   workspace: string;
@@ -220,7 +229,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   extraWorkspaces: [{}, { option: true }],
 
   workspace: async ({ workspaceFiles }, use) => {
-    const root = await mkdtemp(path.join(tmpdir(), "quiet-e2e-"));
+    const root = await tempDir("quiet-e2e-");
     for (const [relative, content] of Object.entries(workspaceFiles)) {
       const file = path.join(root, relative);
       await mkdir(path.dirname(file), { recursive: true });
@@ -236,7 +245,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
       await use({});
       return;
     }
-    const baseDir = await mkdtemp(path.join(tmpdir(), "quiet-e2e-extra-"));
+    const baseDir = await tempDir("quiet-e2e-extra-");
     const paths: Record<string, string> = {};
     for (const [name, files] of entries) {
       const dir = path.join(baseDir, name);

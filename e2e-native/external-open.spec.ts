@@ -6,11 +6,10 @@
  * 同じ形で起動して（`openExternally`）、既存の Window で開くこと・Window が増えないこと・前面化の要求先を見る。
  * 前面化は OS のフォーカスを奪わないよう、アプリがページに残す要求の回数（`focusRequests`）で確かめる（AUTO-110）。
  */
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { QuietApp } from "../e2e/fixtures";
-import { expect, focusRequests, test } from "./fixtures";
+import { expect, focusRequests, tempDir, test } from "./fixtures";
 
 interface StoredSettings {
   lastWorkspace?: string | null;
@@ -59,7 +58,7 @@ test("AC-L-12 AC-L-15: どの Workspace にも属さない .md は同じ Window 
   appData,
   openExternally,
 }) => {
-  const outside = await mkdtemp(path.join(tmpdir(), "quiet-e2e-outside-"));
+  const outside = await tempDir("quiet-e2e-outside-");
   try {
     const loose = path.join(outside, "loose-note.md");
     await writeFile(loose, "# Loose\n\nloose body\n");
@@ -71,7 +70,13 @@ test("AC-L-12 AC-L-15: どの Workspace にも属さない .md は同じ Window 
     expect(windows()).toHaveLength(1);
     // Workspace は切り替えず、Recent に積む（ADR-013 §5）。
     await expect(app.noteRow("alpha.md")).toBeVisible();
-    await expect(app.page.locator(".sidebar-recent")).toContainText("loose-note.md");
+    // Recent 区分は既定で畳まれている。開いて行を見る。
+    const recent = app.page.getByRole("region", { name: "Recent" });
+    const toggle = recent.getByRole("button", { name: "最近のファイル" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(recent.locator(".tree-row--file")).toHaveCount(1);
+    await expect(recent.locator(".tree-row--file")).toContainText("loose-note.md");
     await expect
       .poll(async () => ((await storedSettings(appData)).recentFiles ?? []).map((f) => key(f.path)))
       .toEqual([expect.stringMatching(/\/loose-note\.md$/)]);
@@ -104,7 +109,7 @@ test("AC-L-13 AC-L-15: Workspace 履歴にある別 Workspace の .md は、そ�
     .poll(async () => key((await storedSettings(appData)).lastWorkspace ?? ""))
     .toMatch(/\/second-ws$/);
   expect((await storedSettings(appData)).recentFiles ?? []).toEqual([]);
-  await expect(app.page.locator(".sidebar-recent")).not.toContainText("other-note.md");
+  await expect(app.page.getByRole("region", { name: "Recent" })).toHaveCount(0);
 });
 
 test("AC-L-14 AC-L-15: 既に開いているファイルを外から開くと、それを表示している Window を前面へ出し、Window を増やさない", async ({
