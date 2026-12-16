@@ -261,6 +261,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-021 TypeScript と React Hooks の静的検査（npm run lint）
+- 種類: CI
+- 状態: 有効
+- 場所: `.github/workflows/ci.yml#frontend`, `.github/workflows/ci.yml::npm run lint`, `npm run lint`, `.oxlintrc.json::typescript/no-floating-promises`, `.oxlintrc.json::typescript/no-misused-promises`, `.oxlintrc.json::typescript/await-thenable`, `.oxlintrc.json::react/rules-of-hooks`, `.oxlintrc.json::react/exhaustive-deps`, `src/services/native-bridge/window.test.ts::リサイズ時の最大化状態の取得に失敗しても次の通知で更新できる`
+- 防ぐもの: Promise の待ち忘れ、同期コールバックへ渡した非同期処理の失敗の見落とし、不要な await、Hook の条件付き呼び出しや依存漏れ。リサイズ時の取得失敗後も次の通知で表示を更新できることは単体テストで確かめる
+- きっかけ: Lint・CI 強化 PR（AUTO-070）。リサイズ通知での未処理の拒否と、設定のテストでの act の待ち忘れを検出
+- 意図: G-004 の型検査では許される誤用を検出する。同等の検査を型チェックに統合できれば削除可
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-022 Rust の静的検査（Clippy）
+- 種類: CI
+- 状態: 有効
+- 場所: `.github/workflows/ci.yml#rust`, `.github/workflows/ci.yml::cargo clippy --locked --all-targets -- -D warnings`
+- 防ぐもの: Rust の本体やテストに Clippy やコンパイラが警告するコードが入ること
+- きっかけ: Lint・CI 強化 PR（AUTO-070）
+- 意図: G-002 が通っても見逃す誤用を Windows で検出する。本体とテストに同等の検査が入れば統合可
+- 決定論的: はい（同じツールチェーンと依存関係で再現可能。stable の更新で警告が増えることはある）
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
 ---
 
 ## ガードではないもの

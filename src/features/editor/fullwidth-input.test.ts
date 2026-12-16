@@ -26,6 +26,7 @@ const CARET = "‸";
  * composition の確定を待つテストは 1 tick またぐので、CodeMirror が rAF で行う寸法測定に
  * 間に合ってしまう。空を返せば CodeMirror は既定値で進む。
  */
+// oxlint-disable-next-line typescript/unbound-method -- jsdom に無いメソッドを補うだけで、取り出して呼ばない。
 Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
 
 /** 設定の既定値と同じ。 */

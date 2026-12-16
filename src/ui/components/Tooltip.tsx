@@ -95,7 +95,6 @@ export function useTruncationTooltip(text: string, options?: { always?: boolean 
     const rect = event.currentTarget.getBoundingClientRect();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setAnchor(rect), DELAY);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [always]);
 
   const hide = useCallback(() => {

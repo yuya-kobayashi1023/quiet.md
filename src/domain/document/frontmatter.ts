@@ -28,6 +28,7 @@ function scalarString(node: unknown): string | undefined {
     const v = node.value;
     if (v == null) return "";
     if (v instanceof Date) return v.toISOString().slice(0, 10);
+    // oxlint-disable-next-line typescript/no-base-to-string -- 標準スキーマの YAML scalar だけを扱い、map と seq は isScalar で除外済み。
     return String(v);
   }
   return undefined;
