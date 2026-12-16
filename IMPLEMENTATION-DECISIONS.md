@@ -152,3 +152,4 @@ MS-IME はひらがなモードでも `#` `>` を**半角のまま**出す。全
 `keydown` を `preventDefault()` しても Windows の IME はキーを受け取るため、
 実機では `- ` と `ー` が両方入る（2026-09-10 に確認）。確定（Enter）を待つのが、
 IME を壊さずにできる最短。記号が半角で出る `#` は Enter すら要らず、空白キーだけで直る。
+| AUTO-067 | 再発防止の仕組みとして、ガード台帳（`.specs/quality/guards.md`）と AGENTS.md §9 / §10 を足し、台帳と実体（`scripts/`・workflow の job・台帳に書いた場所）のずれを `check-drift.mjs` で検出する。棚卸しの頻度（リリース前と、ガード 5 件追加ごと）は暫定。 | Low |
