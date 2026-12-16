@@ -9,6 +9,8 @@
 //      台帳の場所が実在するか、scripts/ と workflow の job が台帳に載っているか
 //   5. 受け入れ基準（.specs/quality/acceptance-criteria.md）とテストのずれ
 //      各項目の ID と状態、[x] の根拠のテストが実在するか、テスト名の AC ID が実在する項目を指すか
+//   6. 組織課題台帳（.specs/org/issues.md）と PR テンプレートの欠け（AGENTS.md §11 / §12）
+//      各項目の必須欄・ID の重複・状態・日付、PR テンプレートの「引き継ぎメモ」欄と 4 つの記入項目
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -188,8 +190,45 @@ for (const f of [
   }
 }
 
+// 6. 組織課題台帳（.specs/org/issues.md）と PR テンプレート（AGENTS.md §11 / §12）
+//   - 各項目は「### ORG-NNN 名前」。必須欄（測る数字・状態・最終確認日 を含む）がそろい、ID が重複しない
+//   - 状態は 対策中 / 効果あり / 廃止、日付は YYYY-MM-DD
+//   - PR テンプレートに「## 引き継ぎメモ」欄と、済んだこと / 次の一手 / 詰まっていること / 未コミットの変更 がある
+const ORG = '.specs/org/issues.md';
+const ORG_REQUIRED = ['起きた日', '出来事', '根本原因', '対策', '測る数字', '状態', '最終確認日'];
+const orgIds = new Set();
+if (!exists(ORG)) errors.push(`${ORG} が無い（組織課題台帳。AGENTS.md §12）`);
+else {
+  for (const chunk of read(ORG).split(/^### /m).slice(1)) {
+    const id = chunk.match(/^(ORG-\d{3})(?!\d)/)?.[1];
+    if (!id) { errors.push(`${ORG}: "### ORG-NNN" で始まらない見出し: ${chunk.split('\n')[0]}`); continue; }
+    if (orgIds.has(id)) errors.push(`${ORG}: ID の重複 ${id}`);
+    orgIds.add(id);
+    const field = (k) => chunk.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim();
+    for (const k of ORG_REQUIRED) if (!field(k)) errors.push(`${ORG} ${id}: 「${k}」が無い`);
+    for (const k of ['起きた日', '最終確認日']) {
+      const v = field(k);
+      if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) errors.push(`${ORG} ${id}: ${k}が YYYY-MM-DD ではない`);
+    }
+    const state = field('状態');
+    if (state && !['対策中', '効果あり', '廃止'].includes(state)) errors.push(`${ORG} ${id}: 状態は 対策中 / 効果あり / 廃止`);
+  }
+  if (!orgIds.size) errors.push(`${ORG}: 項目（### ORG-NNN）が 1 つも無い`);
+}
+const PR_TEMPLATE = '.github/pull_request_template.md';
+if (!exists(PR_TEMPLATE)) errors.push(`${PR_TEMPLATE} が無い（AGENTS.md §11）`);
+else {
+  const handoff = read(PR_TEMPLATE).split(/^## 引き継ぎメモ\s*$/m)[1]?.split(/^## /m)[0];
+  if (handoff === undefined) errors.push(`${PR_TEMPLATE}: 「## 引き継ぎメモ」欄が無い`);
+  else {
+    for (const k of ['済んだこと', '次の一手', '詰まっていること', '未コミットの変更']) {
+      if (!new RegExp(`^- ${k}:`, 'm').test(handoff)) errors.push(`${PR_TEMPLATE}: 引き継ぎメモに「- ${k}:」が無い`);
+    }
+  }
+}
+
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));
   process.exit(1);
 }
-console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards, ${acIds.size} acceptance criteria)`);
+console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards, ${acIds.size} acceptance criteria, ${orgIds.size} org issues)`);
