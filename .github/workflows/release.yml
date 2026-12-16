@@ -99,8 +99,8 @@ jobs:
           version="${{ steps.bump.outputs.version }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-          git commit -m "chore(release): v$version"
+          git add README.md package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git diff --cached --quiet || git commit -m "chore(release): v$version"
           git tag -a "v$version" -m "v$version"
           git push origin "HEAD:${{ github.ref_name }}" --follow-tags
 
@@ -112,5 +112,5 @@ jobs:
           version="${{ steps.bump.outputs.version }}"
           gh release create "v$version" \
             --title "v$version" \
-            --generate-notes \
+            $( [ -f "docs/release-notes/v$version.md" ] && echo "--notes-file docs/release-notes/v$version.md" || echo "--generate-notes" ) \
             "${{ steps.artifact.outputs.path }}"
