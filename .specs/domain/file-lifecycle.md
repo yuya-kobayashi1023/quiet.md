@@ -261,21 +261,27 @@ Cancel
 
 ## 14. Crash recovery
 
-[DRAFT]
+[DECIDED: U-014] 復元 UI は ADR-035。
 
-MVP推奨。
-
-Dirty bufferをApp Dataへ短周期Snapshot。
+Dirty bufferをApp Dataへ短周期Snapshot（4秒。AUTO-010）。
 
 正常save時は消す。
 
-Crash後:
+Crash後、snapshot が残った文書を開くと:
 
 ```text
-Recovered unsaved changes
+open
+→ read snapshot（ディスクと同じなら黙って消す）
+→ snapshot の本文を Editor へ（saveState: recovered。autosave しない）
+→ Inline banner「前回保存されなかった変更を復元しました」
+   ├ 復元した内容で続ける → dirty → 通常の保存 → snapshot を消す
+   └ ファイルの内容に戻す → ディスクから再読込 → snapshot は App Data 内へ退避（消さない）
 ```
 
-として復旧可能。
+選ぶまでディスクの Markdown は書き換えない。選ばずに離れたら snapshot に残し、次に開いたときにまた出す。
+
+ユーザーが未保存の本文を捨てる操作（復元を断る・競合の再読込・保存失敗時の破棄）でも snapshot は消さず退避する。
+snapshot を本当に消すのは正常 save のあとだけ。
 
 Markdown本体を壊さない補助機能。
 

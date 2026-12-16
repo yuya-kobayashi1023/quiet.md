@@ -99,9 +99,64 @@ export interface NativeFixtures {
   /** 起動中の Quiet が持つ全 Window（Page）を返す。 */
   windows: () => Page[];
   app: QuietApp;
+  /**
+   * 動いている Quiet を強制終了し（クラッシュ相当）、App data を消さずに同じ Workspace で起動し直す。
+   * 返る QuietApp は新しいプロセスのもの。
+   */
+  crashAndRelaunch: () => Promise<QuietApp>;
+  /** E2E 用 identifier の App data（recovery snapshot などが入る）。 */
+  appData: string;
 }
 
-export const test = base.extend<NativeFixtures & { _browser: Browser }>({
+interface Running {
+  app: QuietApp;
+  browser: Browser;
+  child: ChildProcess;
+  exited: () => string | null;
+}
+
+type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch">;
+
+/** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
+async function launch(workspace: string, log: string[]): Promise<Running> {
+  await waitForPortClosed(CDP_PORT);
+  const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
+  let exit: string | null = null;
+  child.on("exit", (code, signal) => {
+    exit = `code=${code} signal=${signal}`;
+    log.push(`exit: ${exit}\n`);
+  });
+  child.on("error", (error) => (exit = String(error)));
+  child.stdout?.on("data", (chunk) => log.push(String(chunk)));
+  child.stderr?.on("data", (chunk) => log.push(String(chunk)));
+  const running = { child, exited: () => exit } as Running;
+  try {
+    running.browser = await connect(CDP_PORT, () => exit);
+    const page = await appPage(running.browser);
+    running.app = new QuietApp(page);
+    // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
+    // 初回は Rail に畳まれている（ADR-030）。起動し直したときは前回の開閉を引き継ぐ。
+    const expand = page.getByRole("button", { name: "サイドバーを開く" });
+    await expect(expand.or(running.app.tree)).toBeVisible({ timeout: 30_000 });
+    if (await expand.isVisible()) await running.app.expandSidebar();
+    await expect(running.app.notesSection).toBeVisible();
+    return running;
+  } catch (error) {
+    await kill(running);
+    throw error;
+  }
+}
+
+/** WebView2 の子プロセスごと止め、CDP の口が閉じるまで待つ。 */
+async function kill(running: Running): Promise<void> {
+  await running.browser?.close().catch(() => {});
+  if (running.child.pid && running.exited() === null) {
+    spawnSync("taskkill", ["/pid", String(running.child.pid), "/T", "/F"]);
+  }
+  await waitForPortClosed(CDP_PORT);
+}
+
+export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   workspaceFiles: [{ "note.md": "# Note\n\nfirst line\n" }, { option: true }],
   extraWorkspaces: [{}, { option: true }],
 
@@ -138,7 +193,7 @@ export const test = base.extend<NativeFixtures & { _browser: Browser }>({
     await rm(baseDir, { recursive: true, force: true, maxRetries: 5 });
   },
 
-  _browser: async ({ workspace, extraWorkspacePaths }, use, testInfo) => {
+  _session: async ({ workspace, extraWorkspacePaths }, use, testInfo) => {
     if (!existsSync(EXE)) {
       throw new Error(`${EXE} がない。先に npm run e2e:native:build を実行する。`);
     }
@@ -162,50 +217,36 @@ export const test = base.extend<NativeFixtures & { _browser: Browser }>({
       }
     }
 
-    await waitForPortClosed(CDP_PORT);
-    const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
-    let exit: string | null = null;
-    child.on("exit", (code, signal) => (exit = `code=${code} signal=${signal}`));
-    child.on("error", (error) => (exit = String(error)));
-    const log: string[] = [];
-    child.stdout?.on("data", (chunk) => log.push(String(chunk)));
-    child.stderr?.on("data", (chunk) => log.push(String(chunk)));
-
-    let browser: Browser | undefined;
+    const logs: string[] = [];
+    let running: Running | undefined;
     try {
-      browser = await connect(CDP_PORT, () => exit);
-      await use(browser);
-    } finally {
-      await testInfo.attach("quiet.log", { body: `exit: ${exit ?? "running"}\n${log.join("")}` });
-      await browser?.close().catch(() => {});
-      // WebView2 の子プロセスごと止める。
-      if (child.pid && exit === null) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-      await waitForPortClosed(CDP_PORT);
-    }
-  },
-
-  windows: async ({ _browser }, use) => {
-    await use(() => appPages(_browser));
-  },
-
-  app: async ({ _browser }, use, testInfo) => {
-    const page = await appPage(_browser);
-    const app = new QuietApp(page);
-    // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
-    // 初回は Rail に畳まれている（ADR-030）ので開いてから確かめる。
-    await expect(page.getByRole("button", { name: "サイドバーを開く" })).toBeVisible({ timeout: 30_000 });
-    await app.expandSidebar();
-    await expect(app.notesSection).toBeVisible();
-    try {
-      await use(app);
-    } finally {
+      running = await launch(workspace, logs);
+      const crashAndRelaunch = async () => {
+        // taskkill /F はクラッシュと同じく、終了時の保存も後片付けも走らせない。
+        await kill(running!);
+        logs.push("--- crash & relaunch ---\n");
+        running = await launch(workspace, logs);
+        return running.app;
+      };
+      await use({ app: running.app, windows: () => appPages(running!.browser), crashAndRelaunch });
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("screenshot", {
-          body: await page.screenshot().catch(() => Buffer.alloc(0)),
+          body: await running.app.page.screenshot().catch(() => Buffer.alloc(0)),
           contentType: "image/png",
         });
       }
+    } finally {
+      await testInfo.attach("quiet.log", { body: logs.join("") });
+      if (running) await kill(running);
     }
+  },
+
+  app: async ({ _session }, use) => use(_session.app),
+  windows: async ({ _session }, use) => use(_session.windows),
+  crashAndRelaunch: async ({ _session }, use) => use(_session.crashAndRelaunch),
+
+  appData: async ({}, use) => {
+    await use(path.join(process.env.APPDATA ?? "", IDENTIFIER));
   },
 });
 

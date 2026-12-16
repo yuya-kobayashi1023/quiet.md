@@ -1280,6 +1280,24 @@ export function App() {
           { label: "コピーを保存…", onClick: copy },
           close,
         ];
+      // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
+      case "recovered": {
+        const path = session.path;
+        const discard = () => void handleProblem(async () => {
+          const text = await documentService.discardRecovered();
+          if (text == null) return;
+          // 破棄した本文は App Data に退避してある。ここでも取り消せるようにする。
+          showToast("復元した変更を破棄しました", {
+            label: "元に戻す",
+            onClick: () =>
+              void handleProblem(() => documentService.undoDiscardRecovered(path, text)),
+          });
+        });
+        return [
+          { label: "復元した内容で続ける", onClick: () => documentService.acceptRecovered() },
+          { label: "ファイルの内容に戻す", onClick: discard },
+        ];
+      }
     }
   }, [session, closeDocument, handleProblem, showToast]);
 

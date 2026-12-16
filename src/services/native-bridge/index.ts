@@ -232,6 +232,14 @@ export const writeRecoverySnapshot = (path: string, content: string) =>
 export const clearRecoverySnapshot = (path: string) =>
   invoke<void>("clear_recovery_snapshot", { path });
 
+/** 開いた文書に残っている snapshot。無ければ null。 */
+export const readRecoverySnapshot = (path: string) =>
+  invoke<RecoverySnapshot | null>("read_recovery_snapshot", { path });
+
+/** 破棄を選んだ snapshot を、消さずに App Data の中へ退避する（ADR-035）。 */
+export const discardRecoverySnapshot = (path: string) =>
+  invoke<void>("discard_recovery_snapshot", { path });
+
 export const listRecoverySnapshots = () =>
   invoke<RecoverySnapshot[]>("list_recovery_snapshots");
 

@@ -531,6 +531,7 @@ Create note    Open folder
 - Modalにしない（入力を止めない）
 - Toastにしない（消えてはいけない）
 - Save error / External delete も同じ場所を使う
+- Crash recovery（前回保存されなかった変更の復元）も同じ場所を使う（ADR-035）
 - Read では同じバナーをプレビュー上部に置く。スクロールしても操作できるようにする（ADR-029）
 
 ---

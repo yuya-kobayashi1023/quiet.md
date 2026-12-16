@@ -24,7 +24,7 @@ type Document = {
   lineEnding: "lf" | "crlf";
 
   // 外部削除時の状態とconflictからの復帰遷移は未定義。U-022を参照。
-  saveState: "clean" | "dirty" | "saving" | "save_error" | "conflict" | "missing";
+  saveState: "clean" | "dirty" | "saving" | "save_error" | "conflict" | "missing" | "recovered";
 
   diskRevision: {
     modifiedAt: number;

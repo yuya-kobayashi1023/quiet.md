@@ -155,6 +155,82 @@ pub fn clear_recovery(dir: &Path, doc_path: &Path) {
     let _ = std::fs::remove_file(recovery_path(dir, doc_path));
 }
 
+/// その文書の snapshot を 1 件読む。無い・読めない・別の文書のもの（hash の衝突）なら None。
+pub fn read_recovery(dir: &Path, doc_path: &Path) -> Option<RecoverySnapshot> {
+    let text = std::fs::read_to_string(recovery_path(dir, doc_path)).ok()?;
+    let snapshot = serde_json::from_str::<RecoverySnapshot>(&text).ok()?;
+    if Path::new(&snapshot.path) == doc_path {
+        Some(snapshot)
+    } else {
+        None
+    }
+}
+
+/// 明示的に破棄した snapshot を残しておく件数（ADR-035）。
+pub const DISCARDED_RECOVERY_LIMIT: usize = 50;
+
+/// ユーザーが破棄を選んだ snapshot を、消さずに `recovery/discarded/` へ退避する（ADR-035）。
+///
+/// 復元の候補からは外れるが、本文は App Data に残る。退避に失敗したら元の snapshot を
+/// 消さずにエラーを返す（文章を失う方向へは倒さない）。古いものから
+/// `DISCARDED_RECOVERY_LIMIT` 件を超えた分だけ消す。
+pub fn discard_recovery(dir: &Path, doc_path: &Path) -> Result<()> {
+    let source = recovery_path(dir, doc_path);
+    if !source.exists() {
+        return Ok(());
+    }
+    let discarded = dir.join("recovery").join("discarded");
+    std::fs::create_dir_all(&discarded).map_err(|e| NativeError::from_io(&e, &discarded))?;
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut target = discarded.join(format!("{stamp}-{stem}.json"));
+    let mut n = 1;
+    while target.exists() {
+        target = discarded.join(format!("{stamp}-{stem}-{n}.json"));
+        n += 1;
+    }
+    std::fs::rename(&source, &target).map_err(|e| NativeError::from_io(&e, &source))?;
+    prune_discarded(&discarded, DISCARDED_RECOVERY_LIMIT);
+    Ok(())
+}
+
+/// 名前の先頭が退避した時刻なので、その時刻の古いものから消す。
+fn prune_discarded(discarded: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(discarded) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let stamp: u128 = name
+            .split('-')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        (stamp, name)
+    });
+    let excess = files.len() - keep;
+    for path in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 pub fn list_recovery(dir: &Path) -> Vec<RecoverySnapshot> {
     let recovery_dir = dir.join("recovery");
     let entries = match std::fs::read_dir(&recovery_dir) {
@@ -209,6 +285,80 @@ mod tests {
             load_workspace_metadata(&root).pinned,
             vec!["notes/todo.md".to_string()]
         );
+    }
+
+    fn snapshot(path: &str, content: &str) -> RecoverySnapshot {
+        RecoverySnapshot {
+            path: path.to_string(),
+            content: content.to_string(),
+            saved_at: 1,
+        }
+    }
+
+    #[test]
+    fn recovery_snapshot_is_read_back_by_document_path() {
+        let dir = temp_dir("recovery-read");
+        let doc = Path::new("C:/notes/a.md");
+        assert!(read_recovery(&dir, doc).is_none());
+
+        write_recovery(&dir, &snapshot("C:/notes/a.md", "unsaved")).unwrap();
+
+        assert_eq!(read_recovery(&dir, doc).unwrap().content, "unsaved");
+        assert!(read_recovery(&dir, Path::new("C:/notes/b.md")).is_none());
+    }
+
+    /// AC-O-2: 正常 save のあとに呼ぶ clear_recovery で、snapshot はディスクから消える。
+    #[test]
+    fn cleared_recovery_snapshot_is_gone() {
+        let dir = temp_dir("recovery-clear");
+        let doc = Path::new("C:/notes/a.md");
+        write_recovery(&dir, &snapshot("C:/notes/a.md", "unsaved")).unwrap();
+
+        clear_recovery(&dir, doc);
+
+        assert!(read_recovery(&dir, doc).is_none());
+        assert!(list_recovery(&dir).is_empty());
+        assert!(!recovery_path(&dir, doc).exists());
+    }
+
+    /// ADR-035: 破棄を選んでも本文は消さず、復元の候補から外して退避する。
+    #[test]
+    fn discarded_recovery_snapshot_is_kept_aside_not_deleted() {
+        let dir = temp_dir("recovery-discard");
+        let doc = Path::new("C:/notes/a.md");
+        write_recovery(&dir, &snapshot("C:/notes/a.md", "書きかけ")).unwrap();
+
+        discard_recovery(&dir, doc).unwrap();
+
+        assert!(read_recovery(&dir, doc).is_none());
+        assert!(list_recovery(&dir).is_empty());
+        let kept: Vec<_> = std::fs::read_dir(dir.join("recovery").join("discarded"))
+            .unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].contains("書きかけ"));
+        // 無いものを破棄しても失敗しない。
+        discard_recovery(&dir, doc).unwrap();
+    }
+
+    #[test]
+    fn discarded_recovery_snapshots_keep_only_the_newest() {
+        let dir = temp_dir("recovery-prune");
+        let discarded = dir.join("recovery").join("discarded");
+        std::fs::create_dir_all(&discarded).unwrap();
+        for i in 0..5u32 {
+            std::fs::write(discarded.join(format!("{}-k.json", 100 + i)), "{}").unwrap();
+        }
+
+        prune_discarded(&discarded, 3);
+
+        let mut names: Vec<_> = std::fs::read_dir(&discarded)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["102-k.json", "103-k.json", "104-k.json"]);
     }
 
     #[test]

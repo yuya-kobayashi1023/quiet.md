@@ -299,8 +299,8 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 ## O. Recovery / Persistence
 
-- [ ] AC-O-1 Crash後に未保存内容を復旧できる（U-014） — 未実装 #46（snapshot は書くが、起動時に復元を提示していない）
-- [ ] AC-O-2 正常save後にrecovery snapshotが残らない — テストなし #46
+- [x] AC-O-1 Crash後に未保存内容を復旧できる（U-014、ADR-035） — 根拠: `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `e2e-native/recovery.spec.ts::AC-O-1: クラッシュ後の復元を断ると`, `e2e/recovery.spec.ts::AC-O-1 AC-O-2: snapshot が残った文書を開くと`, `e2e/recovery.spec.ts::AC-O-1: 復元を断ると`, `src/services/document-service/recovery.test.ts::AC-O-1: 残っていた snapshot を開くと`, `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`
+- [x] AC-O-2 正常save後にrecovery snapshotが残らない — 根拠: `src/services/document-service/recovery.test.ts::AC-O-2: 正常に保存したら`, `src/services/document-service/recovery.test.ts::AC-O-1 AC-O-2: 復元を選ぶと`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `src-tauri/src/settings/mod.rs::fn cleared_recovery_snapshot_is_gone`, `src/services/document-service/recovery.test.ts::AC-O-2: 保存前に始まった`
 - [x] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`, `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`
 - [x] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown`
 - [x] AC-O-5 Workspace metadataにversionがある — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_5_saved_workspace_json_contains_version`

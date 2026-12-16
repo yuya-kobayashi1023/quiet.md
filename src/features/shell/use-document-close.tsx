@@ -92,17 +92,21 @@ export function useDocumentClose(
       await settingsService.flush();
       if (!(await documentService.close())) {
         const session = documentService.session;
-        if (!session?.problem) return false;
+        if (!session?.problem || session.saveState === "recovered") return false;
         const leave = await new Promise<boolean>((resolve) => setPrompt({ session, resolve }));
         setPrompt(null);
-        if (!leave || !(await documentService.close(session))) return false;
+        if (!leave) return false;
+        if (!(await documentService.close(session))) {
+          showToast("変更を退避できなかったため、ノートを開いたままにしました");
+          return false;
+        }
       }
       workspaceService.setActive(null);
       return !documentService.session;
     } finally {
       closing.current = false;
     }
-  }, [cursor]);
+  }, [cursor, showToast]);
 
   useEffect(() => {
     const listener = native.onWindowClose(closeDocument);
