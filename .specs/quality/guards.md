@@ -65,10 +65,10 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-003 ドリフト検出（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`
-- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
-- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR
-- 意図: 人が手で揃えていてずれやすい表記を機械で揃える。新しい「手で揃える表記」はここへ足し、別スクリプトを増やさない
+- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`
+- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）、受け入れ基準とテストのずれ（各項目の ID の形と重複、状態の書き忘れ、`[x]` の根拠のテストの実在、E2E の根拠のテスト名にその ID が入っていること、テスト名の AC ID が実在する項目を指すこと）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
+- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR（#43）。受け入れ基準の照合は AC 棚卸しの PR（項目の途中挿入で番号がずれ、E2E のテスト名の B・D 節の ID が別の項目を指していた。チェックボックスも全項目が空のまま放置されていた）
+- 意図: 人が手で揃えていてずれやすい表記を機械で揃える。新しい「手で揃える表記」はここへ足し、別スクリプトを増やさない。受け入れ基準の `[x]` は「自動テストの根拠がある」ことだけを意味させ、テストが消えたりリネームされたら CI で止める
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
@@ -222,10 +222,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ## 棚卸しで見つけた点（未対応・報告のみ）
 
 - 購読リーク（G-009）: 既知の 3 箇所（App・WindowControls・use-document-close）は実装対応済み。今後増える同じパターンの useEffect は機械的に確かめておらず、WindowControls と use-document-close にはリークのテストも無い（lint ルールか単体テストでの横展開候補）
-- テスト名の先頭に AC-ID を付ける規約は、機械では強制していない（`test-strategy.md` §11）
-- `acceptance-criteria.md` の各項目はチェックボックスが空のまま。テストとの対応表は無い
+- テスト名の先頭に AC-ID を付ける規約そのもの（ID の無いテスト名）は、機械では強制していない（`test-strategy.md` §11）。書かれた ID が実在する項目を指すことと、`[x]` の根拠の E2E にその ID が入っていることは G-003 が見る
 
 ## 棚卸しの検討事項（今回は入れない）
 
 - 逆方向の検出（台帳にないテスト・ガードを見つける）: 今の check-drift は「台帳 → 実体」と、`scripts/`・workflow の job の載せ漏れだけを見る。テストファイルが台帳に無いことは検出しない
-- AC ID の強制: テスト名への AC-ID 付与や、`acceptance-criteria.md` との対応を機械で強制することはしていない
+- AC ID の強制: テスト名への AC-ID 付与は強制していない。`acceptance-criteria.md` との対応（根拠・ID の実在）は G-003 が見る

@@ -7,9 +7,11 @@
 //   3. Node のメジャー版の不一致（.nvmrc / package.json engines / CI の node-version）
 //   4. ガード台帳（.specs/quality/guards.md）と実体のずれ
 //      台帳の場所が実在するか、scripts/ と workflow の job が台帳に載っているか
+//   5. 受け入れ基準（.specs/quality/acceptance-criteria.md）とテストのずれ
+//      各項目の ID と状態、[x] の根拠のテストが実在するか、テスト名の AC ID が実在する項目を指すか
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
@@ -74,8 +76,8 @@ const workflowJobs = (wf) => {
 };
 const npmScripts = JSON.parse(read('package.json')).scripts ?? {};
 const exists = (rel) => existsSync(join(root, rel));
-const checkLocation = (id, t) => {
-  const bad = (why) => errors.push(`${LEDGER} ${id}: 場所 \`${t}\` ${why}`);
+const checkLocation = (id, t, file = LEDGER, what = '場所') => {
+  const bad = (why) => errors.push(`${file} ${id}: ${what} \`${t}\` ${why}`);
   if (t === '(なし)') return;
   let m;
   if ((m = t.match(/^npm run (\S+)$/))) { if (!(m[1] in npmScripts)) bad('の npm script が package.json に無い'); return; }
@@ -128,8 +130,66 @@ for (const wf of readdirSync(join(root, '.github/workflows'))) {
   }
 }
 
+// 5. 受け入れ基準（.specs/quality/acceptance-criteria.md）とテスト
+//   - A〜O の各項目は「AC-<節>-<番号> 本文 — 状態」。ID は節の英字と合い、重複しない
+//   - [x] は「— 根拠: `場所`, …」を持ち、場所は台帳と同じ記法で実在する。
+//     E2E（e2e/・e2e-native/）を根拠にするときは、引いたテスト名にその項目の ID が入っている
+//   - [ ] は「— テストなし / 未実装 / 実機確認」のどれか（根拠があるなら [x] にする）
+//   - テスト（e2e/・e2e-native/・src/ の *.test.ts(x)）に書かれた AC-X-N は、実在する項目を指す
+const AC = '.specs/quality/acceptance-criteria.md';
+const acIds = new Set();
+{
+  let section = null;
+  for (const line of read(AC).split('\n')) {
+    const h = line.match(/^## (?:([A-Z])\.)?/);
+    if (h) { section = h[1] ?? null; continue; }
+    const item = line.match(/^- \[([ x])\] (.*)$/);
+    if (!item || !section) continue;
+    const [, mark, body] = item;
+    const idm = body.match(/^AC-([A-Z])-(\d+) /);
+    if (!idm) { errors.push(`${AC}: ID（AC-${section}-N）で始まらない項目: ${body}`); continue; }
+    const id = `AC-${idm[1]}-${idm[2]}`;
+    if (idm[1] !== section) errors.push(`${AC} ${id}: ${section} 節にあるのに ID の節が ${idm[1]}`);
+    if (acIds.has(id)) errors.push(`${AC}: ID の重複 ${id}`);
+    acIds.add(id);
+    const state = body.match(/ — (?:根拠: (.*)|テストなし|未実装|実機確認)/);
+    if (!state) { errors.push(`${AC} ${id}: 末尾に「— 根拠: …」か「— テストなし / 未実装 / 実機確認」が無い`); continue; }
+    if (mark === 'x') {
+      const locs = state[1] === undefined ? [] : tokensOf(state[1]);
+      if (!locs.length) { errors.push(`${AC} ${id}: [x] なのに根拠（バッククォートで囲んだテストの場所）が無い`); continue; }
+      const own = new RegExp(`${id}(?!\\d)`);
+      for (const t of locs) {
+        checkLocation(id, t, AC, '根拠');
+        const [file, text] = t.split('::');
+        if (/^e2e(-native)?\//.test(file) && !own.test(text ?? '')) {
+          errors.push(`${AC} ${id}: 根拠の E2E \`${t}\` のテスト名に ${id} が無い（テスト名を ID で始める。test-strategy.md §11）`);
+        }
+      }
+    } else if (state[1] !== undefined) {
+      errors.push(`${AC} ${id}: 根拠があるなら [x] にする`);
+    }
+  }
+}
+const testFiles = (dir, pick) => {
+  if (!exists(dir)) return [];
+  return readdirSync(join(root, dir)).flatMap((name) => {
+    const rel = `${dir}/${name}`;
+    if (statSync(join(root, rel)).isDirectory()) return testFiles(rel, pick);
+    return pick(name) ? [rel] : [];
+  });
+};
+for (const f of [
+  ...testFiles('e2e', (n) => n.endsWith('.ts')),
+  ...testFiles('e2e-native', (n) => n.endsWith('.ts')),
+  ...testFiles('src', (n) => /\.test\.tsx?$/.test(n)),
+]) {
+  for (const m of new Set(read(f).match(/AC-[A-Z]-\d+/g) ?? [])) {
+    if (!acIds.has(m)) errors.push(`${f}: ${m} は ${AC} に無い（ID がずれた？）`);
+  }
+}
+
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));
   process.exit(1);
 }
-console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards)`);
+console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards, ${acIds.size} acceptance criteria)`);

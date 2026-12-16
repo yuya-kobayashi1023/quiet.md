@@ -3,293 +3,307 @@
 > 「何をもって完成とするか」を固定する。  
 > Prototypeの見た目だけ一致していても、ここを満たさなければ完了ではない。
 
-**ID**: `AC-<節の英字>-<節内の通し番号>`（1 始まり）。例: `AC-J-3` は「J. Save」の 3 項目目「Autosave成功で消える」。
-E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番号がずれないよう、項目は節の末尾へ足し、途中を消すときは行を残して取り消し線にする。
+**ID**: `AC-<節の英字>-<番号>`。各項目の先頭に書く。例: `AC-J-3` は「J. Save」の「Autosave成功で消える」。
+E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID は位置ではなく項目に付いた名前なので、一度付けた ID は変えない。
+新しい項目は節の末尾へ、その節で未使用の次の番号で足す。項目をやめるときは行を残して取り消し線にする。
+
+**状態**: 各項目の末尾に ` — ` で区切って書く。
+
+| 書き方 | 意味 |
+|---|---|
+| ``- [x] AC-… — 根拠: `file::テスト名の一部`, …`` | 実装済みで、自動テストが裏付ける。根拠は `guards.md` の場所と同じ記法（Rust は `::fn 名前`） |
+| `- [ ] AC-… — テストなし` | 実装済みだが自動テストが無い |
+| `- [ ] AC-… — 未実装` | まだ実装していない |
+| `- [ ] AC-… — 実機確認` | 見た目・OS 統合・IME など、自動テストより実機で確かめるもの |
+
+続けて `#NN` で issue を、`（…）` で補足を書いてよい。自動テストを足したら `[x]` にして根拠を書く。
+`npm run check:drift`（G-003）が、ID の形と重複、状態の書き忘れ、根拠の実在（E2E を根拠にするときはテスト名にその ID が入っていること）、
+テスト名の AC ID が実在する項目を指すことを確かめる。
 
 ## A. Shell / Layout
 
-- [ ] Sidebarは通常226px
-- [ ] Collapse時64px
-- [ ] SidebarはContent Area上端から下端まで連続
-- [ ] Settingsは最下部
-- [ ] Settings上に不要なDividerがない
-- [ ] Top barは70px、低い窓では54px
-- [ ] Status barは38px、低い窓では30px
-- [ ] `FILES`文字列がない
-- [ ] Logo placeholderがない
-- [ ] Tabsがない
-- [ ] Breadcrumbがある
+- [ ] AC-A-1 Sidebarは通常226px — テストなし
+- [ ] AC-A-2 Collapse時64px — テストなし
+- [ ] AC-A-3 SidebarはContent Area上端から下端まで連続 — 実機確認
+- [ ] AC-A-4 Settingsは最下部 — テストなし
+- [ ] AC-A-5 Settings上に不要なDividerがない — 実機確認
+- [ ] AC-A-6 Top barは70px、低い窓では54px — テストなし
+- [ ] AC-A-7 Status barは38px、低い窓では30px — テストなし
+- [ ] AC-A-8 `FILES`文字列がない — テストなし
+- [ ] AC-A-9 Logo placeholderがない — テストなし
+- [ ] AC-A-10 Tabsがない — テストなし
+- [x] AC-A-11 Breadcrumbがある — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-16 AC-A-11:`
 
 ---
 
 ## B. Sidebar
 
-- [ ] Notes header右にNew Note `+`
-- [ ] Archive区分がある
-- [ ] Active fileが明確
-- [ ] Long filenameは折返さない
-- [ ] Long filenameはellipsis
-- [ ] 省略時Hoverでフルファイル名Tooltip
-- [ ] Keyboard focusでもTooltip
-- [ ] TooltipはBrowser native `title`だけに依存しない
-- [ ] Dirty fileは右側にdot
-- [ ] Clean時dotが消える
-- [ ] Status barにSaved文字を出さない
-- [ ] Collapse時に操作可能なIcon railが残る
-- [ ] Collapse時Settingsは最下部
-- [ ] Rail と Sidebar のアイコンにホバーまたは Keyboard focus すると、名前（ショートカットがあればそれも）が Tooltip で表示される（ADR-027）
-- [ ] Rail の Archive アイコンを押すと、Archive 区分が開いた状態で Sidebar が開く（ADR-023 §6）
-- [ ] サブフォルダを持つWorkspaceでも全ての`.md`へ到達できる（U-024）
-- [ ] ignore対象（dotfolder / `node_modules` / `.quiet`）が一覧に出ない（U-024）
-- [ ] Notes / Archive の各階層で、フォルダ行が名前順に先に並び、ファイル行が作成日時の新しい順に続く（ADR-019）
-- [ ] 保存しても、そのファイルの並び位置が変わらない（ADR-019）
-- [ ] 既定では作成日時が出ない（ADR-019）
-- [ ] Appearance「作成日時を表示」を on にすると、ファイル行の右端に `yyyy-mm-dd hh:mm` が出る（ADR-019）
-- [ ] Recent の行には作成日時が出ない（ADR-019）
-- [ ] Archive 区分は既定で閉じており、見出しを押すと開閉する（ADR-023）
-- [ ] Archive 内のノートを開くと Archive 区分が開き、その後は手動で閉じられる（ADR-023）
-- [ ] 開閉状態は保存されず、起動時は常に閉じた状態となる（ADR-023）
-- [ ] Ctrl+クリックでファイル行の選択が増減し、ノートは開かない（ADR-024）
-- [ ] Shift+クリックで起点からその行までが選択される（上下どちらの向きでも同様）（ADR-024）
-- [ ] 修飾キーなしのクリックでノートを開き、選択を解除する（ADR-024）
-- [ ] 選択中の行は Active 行と区別できる（ADR-024）
-- [ ] 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024）
-- [ ] 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024）
-- [ ] Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024）
+- [x] AC-B-1 Notes header右にNew Note `+` — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-1 AC-N-3:`
+- [x] AC-B-2 Archive区分がある — 根拠: `e2e/archive-pin.spec.ts::AC-B-2 AC-B-23:`
+- [ ] AC-B-3 Active fileが明確 — 実機確認
+- [ ] AC-B-4 Long filenameは折返さない — テストなし
+- [ ] AC-B-5 Long filenameはellipsis — テストなし
+- [ ] AC-B-6 省略時Hoverでフルファイル名Tooltip — テストなし
+- [ ] AC-B-7 Keyboard focusでもTooltip — テストなし
+- [ ] AC-B-8 TooltipはBrowser native `title`だけに依存しない — テストなし
+- [x] AC-B-9 Dirty fileは右側にdot — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-9 AC-B-10`
+- [x] AC-B-10 Clean時dotが消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-9 AC-B-10`
+- [x] AC-B-11 Status barにSaved文字を出さない — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`
+- [ ] AC-B-12 Collapse時に操作可能なIcon railが残る — テストなし
+- [ ] AC-B-13 Collapse時Settingsは最下部 — テストなし
+- [x] AC-B-14 Rail と Sidebar のアイコンにホバーまたは Keyboard focus すると、名前（ショートカットがあればそれも）が Tooltip で表示される（ADR-027） — 根拠: `src/features/sidebar/Sidebar.test.tsx::アイコンにホバーすると、名前とショートカットが Tooltip で出る`
+- [x] AC-B-15 Rail の Archive アイコンを押すと、Archive 区分が開いた状態で Sidebar が開く（ADR-023 §6） — 根拠: `src/features/sidebar/Sidebar.test.tsx::アーカイブを押すと、Archive 区分が開いた状態で Sidebar が開く`
+- [x] AC-B-16 サブフォルダを持つWorkspaceでも全ての`.md`へ到達できる（U-024） — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-16 AC-A-11:`, `src/services/workspace-service/tree.test.ts::入れ子のフォルダを両方開くと深い階層まで出す`
+- [x] AC-B-17 ignore対象（dotfolder / `node_modules` / `.quiet`）が一覧に出ない（U-024） — 根拠: `src-tauri/src/filesystem/scan.rs::fn skips_ignored_directories`
+- [x] AC-B-18 Notes / Archive の各階層で、フォルダ行が名前順に先に並び、ファイル行が作成日時の新しい順に続く（ADR-019） — 根拠: `src/services/workspace-service/tree.test.ts::フォルダ行が先、ファイル行が後（ADR-019）`, `src/services/workspace-service/tree.test.ts::同じ階層のファイルは作成日時の新しい順（ADR-019）`, `src/services/workspace-service/tree.test.ts::フォルダは大小文字を区別せず名前順に並び`
+- [x] AC-B-19 保存しても、そのファイルの並び位置が変わらない（ADR-019） — 根拠: `src-tauri/src/filesystem/atomic.rs::fn keeps_creation_time_across_overwrite`, `src/services/workspace-service/tree.test.ts::同じ階層のファイルは作成日時の新しい順（ADR-019）`
+- [ ] AC-B-20 既定では作成日時が出ない（ADR-019） — テストなし
+- [ ] AC-B-21 Appearance「作成日時を表示」を on にすると、ファイル行の右端に `yyyy-mm-dd hh:mm` が出る（ADR-019） — テストなし
+- [ ] AC-B-22 Recent の行には作成日時が出ない（ADR-019） — テストなし
+- [x] AC-B-23 Archive 区分は既定で閉じており、見出しを押すと開閉する（ADR-023） — 根拠: `e2e/archive-pin.spec.ts::AC-B-2 AC-B-23:`
+- [x] AC-B-24 Archive 内のノートを開くと Archive 区分が開き、その後は手動で閉じられる（ADR-023） — 根拠: `e2e/archive-pin.spec.ts::AC-B-24:`
+- [ ] AC-B-25 開閉状態は保存されず、起動時は常に閉じた状態となる（ADR-023） — テストなし
+- [x] AC-B-26 Ctrl+クリックでファイル行の選択が増減し、ノートは開かない（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Ctrl+クリックで選択に足す`, `src/domain/document/selection.test.ts::Ctrl+クリックは選択済みの行を外す`
+- [x] AC-B-27 Shift+クリックで起点からその行までが選択される（上下どちらの向きでも同様）（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Shift+クリックは起点からその行までを選ぶ`, `src/domain/document/selection.test.ts::Shift+クリックは起点より上の行へも効く`
+- [x] AC-B-28 修飾キーなしのクリックでノートを開き、選択を解除する（ADR-024） — 根拠: `src/domain/document/selection.test.ts::修飾キーなしのクリックは選択を解除する`
+- [ ] AC-B-29 選択中の行は Active 行と区別できる（ADR-024） — 実機確認 #53
+- [ ] AC-B-30 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024） — テストなし #53
+- [ ] AC-B-31 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024） — テストなし #53
+- [ ] AC-B-32 Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024） — テストなし #53
 
 ---
 
 ## C. Editor
 
-- [ ] Markdownを編集できる
-- [ ] IME日本語入力で文字欠落しない
-- [ ] Undo / Redo
-- [ ] Selection
-- [ ] Copy / Paste
-- [ ] Find
-- [ ] Markdown syntax punctuationが控えめにhighlight
-- [ ] 本文が多色になりすぎない
-- [ ] Titleの`g`,`y`,`p`,`q`等descenderが欠けない
-- [ ] 長いTitleが固定高で切り取られない（折り返す）
-- [ ] Line wrap ON/OFF
-- [ ] Tab width setting
-- [ ] 日本語入力で `Ｑｕｉｅｔ１２` と確定すると `Quiet12` に変換され、カーソルより前の全角は変更されない（ADR-022）
-- [ ] Editor「区切り記号も半角にする」を on にすると `１２：３０` が `12:30` に変換され、off（既定）では `12：30` のまま維持される（ADR-022）
-- [ ] 本文を右クリックした際、WebView の既定メニューではなく Quiet のメニューが表示される（ADR-025）
-- [ ] 選択範囲外を右クリックするとカーソルがその位置へ移動し、選択範囲内では選択状態が維持される（ADR-025）
-- [ ] 非選択時は切り取り・コピー、履歴がないときは元に戻す・やり直すを押下できない（ADR-025）
-- [ ] 非選択時に太字を押すと記号のみが挿入され、カーソルが記号の内側に入る（ADR-025）
-- [ ] 太字を 2 回適用すると `**` が外れ、引用・箇条書き・チェックリストは選択した全行に付与され、全行に付与されている場合は解除される（ADR-025）
-- [ ] テキストを選択して「"◯◯" を検索」を押下すると、その語が入力された状態で Find bar が開く（ADR-025）
-- [ ] 折り返しを有効にした状態で長いリスト項目を書くと、2行目以降が本文の頭に揃う（ADR-026）
-- [ ] 入れ子の箇条書き項目にカーソルを置いた際、同じ深さの兄弟の marker だけが濃く表示され、別の深さへ移動すると濃く表示される marker もその深さへ移る（ADR-028）
-- [ ] Large documentで入力が実用速度
-- [ ] 右クリックでテーブルを挿入できる。Live ではクリックしたセルから編集できる（ADR-031）
-- [ ] 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる
-- [ ] 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ
+- [x] AC-C-1 Markdownを編集できる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-10 AC-C-1:`
+- [ ] AC-C-2 IME日本語入力で文字欠落しない — 実機確認（IME 実機での確認は IMPLEMENTATION-DECISIONS.md の検証状況を見る）
+- [x] AC-C-3 Undo / Redo — 根拠: `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
+- [ ] AC-C-4 Selection — テストなし
+- [ ] AC-C-5 Copy / Paste — テストなし（貼り付けは単体テストあり、コピーが無い）
+- [x] AC-C-6 Find — 根拠: `e2e/search.spec.ts::AC-C-6: Ctrl+F`
+- [ ] AC-C-7 Markdown syntax punctuationが控えめにhighlight — 実機確認
+- [ ] AC-C-8 本文が多色になりすぎない — 実機確認
+- [ ] AC-C-9 Titleの`g`,`y`,`p`,`q`等descenderが欠けない — 実機確認
+- [ ] AC-C-10 長いTitleが固定高で切り取られない（折り返す） — テストなし
+- [ ] AC-C-11 Line wrap ON/OFF — テストなし
+- [ ] AC-C-12 Tab width setting — テストなし
+- [x] AC-C-13 日本語入力で `Ｑｕｉｅｔ１２` と確定すると `Quiet12` に変換され、カーソルより前の全角は変更されない（ADR-022） — 根拠: `src/features/editor/fullwidth-input.test.ts::確定した範囲だけが半角になり、カーソルより前の全角は触られない`
+- [x] AC-C-14 Editor「区切り記号も半角にする」を on にすると `１２：３０` が `12:30` に変換され、off（既定）では `12：30` のまま維持される（ADR-022） — 根拠: `src/features/editor/fullwidth-input.test.ts::区切り記号は既定では全角のまま、separators=true なら半角`
+- [x] AC-C-15 本文を右クリックした際、WebView の既定メニューではなく Quiet のメニューが表示される（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::既定のメニューを止め、選択の外ならカーソルをそこへ移す`
+- [x] AC-C-16 選択範囲外を右クリックするとカーソルがその位置へ移動し、選択範囲内では選択状態が維持される（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::既定のメニューを止め、選択の外ならカーソルをそこへ移す`, `src/features/editor/EditorContextMenu.test.tsx::選択の中なら選択を保つ`
+- [x] AC-C-17 非選択時は切り取り・コピー、履歴がないときは元に戻す・やり直すを押下できない（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::履歴が無いと元に戻すを押せない`, `src/features/editor/EditorContextMenu.test.tsx::選択が無いと切り取りを押せず`
+- [x] AC-C-18 非選択時に太字を押すと記号のみが挿入され、カーソルが記号の内側に入る（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::選択が無くても太字を押すと記号だけ入り、カーソルが内側へ来る`
+- [x] AC-C-19 太字を 2 回適用すると `**` が外れ、引用・箇条書き・チェックリストは選択した全行に付与され、全行に付与されている場合は解除される（ADR-025） — 根拠: `src/domain/document/inline-format.test.ts::記号ごと選んでいるときは外す`, `src/domain/document/line-prefix.test.ts::選択に掛かるすべての行へ付ける`, `src/domain/document/line-prefix.test.ts::全行が接頭辞を持つときだけ外す`
+- [x] AC-C-20 テキストを選択して「"◯◯" を検索」を押下すると、その語が入力された状態で Find bar が開く（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::検索は選択文字列を渡す`
+- [x] AC-C-21 折り返しを有効にした状態で長いリスト項目を書くと、2行目以降が本文の頭に揃う（ADR-026） — 根拠: `src/features/editor/list-layout.test.ts::marker の後ろの本文の桁にそろえる`
+- [x] AC-C-22 入れ子の箇条書き項目にカーソルを置いた際、同じ深さの兄弟の marker だけが濃く表示され、別の深さへ移動すると濃く表示される marker もその深さへ移る（ADR-028） — 根拠: `src/features/editor/list-layout.test.ts::カーソルのある項目の兄弟を濃くし、同じリストのほかの深さを薄くする`
+- [ ] AC-C-23 Large documentで入力が実用速度 — 実機確認
+- [x] AC-C-24 右クリックでテーブルを挿入できる。Live ではクリックしたセルから編集できる（ADR-031） — 根拠: `e2e/live-table-palette.spec.ts::AC-C-24:`, `src/features/editor/table-edit.test.ts::Live のセルを押すと表の範囲とセル番号を渡す`
+- [x] AC-C-25 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる — 根拠: `src/domain/document/table.test.ts::列・行の挿入と削除はアラインメントと一緒に動かす`, `src/domain/document/table.test.ts::複数セルの貼り付けは必要な範囲を広げて反映する`, `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
+- [x] AC-C-26 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ — 根拠: `src/features/editor/EditorContextMenu.test.tsx::テーブル挿入のメニューを開く操作だけでは選択文字列を変更しない`, `src/features/editor/table-edit.test.ts::ダイアログを開いた後に本文が変わった場合は置き換えない`
 
 ---
 
 ## D. View modes
 
-- [ ] Write（Live / Source）をキーボードとポインタで選べる
-- [ ] Live では編集中の段落だけ記号が現れ、離れると整形表示へ戻る
-- [ ] 表・画像・コードの原文に移動できる。タスクの変更を Undo できる
-- [ ] 編集方式の切り替えだけでは文書を変更せず、履歴・選択を保つ
-- [ ] Split
-- [ ] Read
-- [ ] Split時Editor paneに縦スクロール1本
-- [ ] Split時Preview paneに縦スクロール1本
-- [ ] Editor内部にNested vertical scrollbarが出ない
-- [ ] View switchでEditor textが消失しない
-- [ ] Split resize後にEditor layoutが正しく再計算
+- [x] AC-D-1 Write（Live / Source）をキーボードとポインタで選べる — 根拠: `e2e/view-modes.spec.ts::AC-D-1 AC-D-5 AC-D-6:`, `src/features/shell/TopBar.test.tsx::Live の選択メニューをキーボード操作でき`
+- [x] AC-D-2 Live では編集中の段落だけ記号が現れ、離れると整形表示へ戻る — 根拠: `src/domain/document/live-markdown.test.ts::カーソルの段落だけを開き`
+- [x] AC-D-3 表・画像・コードの原文に移動できる。タスクの変更を Undo できる — 根拠: `src/features/editor/live-markdown.test.ts::AC-D: タスクのチェックは移動後も`, `src/features/editor/live-markdown.test.ts::AC-D: コードと表はクリックで該当箇所の原文へ戻り`
+- [x] AC-D-4 編集方式の切り替えだけでは文書を変更せず、履歴・選択を保つ — 根拠: `e2e/live-table-palette.spec.ts::AC-D-1 AC-D-4:`, `src/features/editor/live-markdown.test.ts::AC-D: 表示だけを切り替え、選択・履歴・原文を維持する`
+- [x] AC-D-5 Split — 根拠: `e2e/view-modes.spec.ts::AC-D-1 AC-D-5 AC-D-6:`
+- [x] AC-D-6 Read — 根拠: `e2e/view-modes.spec.ts::AC-D-1 AC-D-5 AC-D-6:`, `e2e/view-modes.spec.ts::AC-D-6: Read の本文幅`
+- [ ] AC-D-7 Split時Editor paneに縦スクロール1本 — テストなし
+- [ ] AC-D-8 Split時Preview paneに縦スクロール1本 — テストなし
+- [ ] AC-D-9 Editor内部にNested vertical scrollbarが出ない — テストなし
+- [x] AC-D-10 View switchでEditor textが消失しない — 根拠: `e2e/view-modes.spec.ts::AC-D-10:`
+- [ ] AC-D-11 Split resize後にEditor layoutが正しく再計算 — テストなし
 
 ---
 
 ## E. Preview
 
-- [ ] Heading
-- [ ] Paragraph
-- [ ] List
-- [ ] Blockquote
-- [ ] Inline code
-- [ ] Fenced code
-- [ ] Link
-- [ ] Horizontal rule
-- [ ] Markdown table
-- [ ] Table横幅超過時だけ横scroll
-- [ ] Preview上部に`PREVIEW`ラベルがない
-- [ ] Dark themeでも可読
-- [ ] 本文の`#`がPreviewでもH1のまま（降格しない）
-- [ ] 相対パスの画像が表示される（U-023）
-- [ ] 外部linkがWebView内で遷移しない（U-023）
-- [ ] Raw HTMLの扱いが仕様通り（U-023）
+- [x] AC-E-1 Heading — 根拠: `src/domain/document/markdown.test.ts::本文の # を H1 のまま描画する`
+- [x] AC-E-2 Paragraph — 根拠: `src/domain/document/markdown.test.ts::段落の区切りは変えない`
+- [ ] AC-E-3 List — テストなし
+- [ ] AC-E-4 Blockquote — テストなし
+- [x] AC-E-5 Inline code — 根拠: `src/domain/document/markdown.test.ts::inline code は highlight の対象にしない`
+- [x] AC-E-6 Fenced code — 根拠: `src/domain/document/markdown.test.ts::コードフェンスを描画する`
+- [x] AC-E-7 Link — 根拠: `src/domain/document/markdown.test.ts::外部リンクへ印を付ける`
+- [ ] AC-E-8 Horizontal rule — テストなし
+- [x] AC-E-9 Markdown table — 根拠: `src/domain/document/markdown.test.ts::テーブルを描画する`
+- [ ] AC-E-10 Table横幅超過時だけ横scroll — テストなし
+- [x] AC-E-11 Preview上部に`PREVIEW`ラベルがない — 根拠: `e2e/view-modes.spec.ts::AC-E-11 AC-G-15:`
+- [ ] AC-E-12 Dark themeでも可読 — 実機確認 #52
+- [x] AC-E-13 本文の`#`がPreviewでもH1のまま（降格しない） — 根拠: `src/domain/document/markdown.test.ts::本文の # を H1 のまま描画する`
+- [x] AC-E-14 相対パスの画像が表示される（U-023） — 根拠: `src/domain/document/markdown.test.ts::相対画像を asset URL へ変換する`, `src/features/editor/live-markdown.test.ts::AC-E: 画像は Preview と同じ制約で表示し`
+- [ ] AC-E-15 外部linkがWebView内で遷移しない（U-023） — テストなし（外部リンクへの印は単体テストあり、遷移の阻止が無い）
+- [x] AC-E-16 Raw HTMLの扱いが仕様通り（U-023） — 根拠: `src/domain/document/markdown.test.ts::script を除去する`, `src/domain/document/markdown.test.ts::on* 属性を除去する`, `src/domain/document/markdown.test.ts::javascript: リンクを許可しない`
 
 ---
 
 ## F. TOC
 
-- [ ] Top bar iconからOpen
-- [ ] 常時表示されない
-- [ ] Headingから自動生成
-- [ ] 階層が分かる
-- [ ] Long headingはtruncate
-- [ ] ClickでEditorの対象位置へ移動
-- [ ] ReadではPreviewへ移動
-- [ ] Splitでは適切に両側を扱う
-- [ ] Esc / outside clickで閉じる
+- [x] AC-F-1 Top bar iconからOpen — 根拠: `e2e/toc.spec.ts::AC-F-1 AC-F-2 AC-F-3 AC-F-4:`
+- [x] AC-F-2 常時表示されない — 根拠: `e2e/toc.spec.ts::AC-F-1 AC-F-2 AC-F-3 AC-F-4:`
+- [x] AC-F-3 Headingから自動生成 — 根拠: `e2e/toc.spec.ts::AC-F-1 AC-F-2 AC-F-3 AC-F-4:`, `src/domain/document/markdown.test.ts::コードフェンス内の # を見出しにしない`
+- [x] AC-F-4 階層が分かる — 根拠: `e2e/toc.spec.ts::AC-F-1 AC-F-2 AC-F-3 AC-F-4:`
+- [ ] AC-F-5 Long headingはtruncate — テストなし
+- [x] AC-F-6 ClickでEditorの対象位置へ移動 — 根拠: `e2e/toc.spec.ts::AC-F-6:`
+- [x] AC-F-7 ReadではPreviewへ移動 — 根拠: `e2e/toc.spec.ts::AC-F-7:`
+- [ ] AC-F-8 Splitでは適切に両側を扱う — テストなし
+- [x] AC-F-9 Esc / outside clickで閉じる — 根拠: `e2e/toc.spec.ts::AC-F-9: Esc`, `e2e/toc.spec.ts::AC-F-9: 外側`
 
 ---
 
 ## G. Front Matter
 
-- [ ] Front Matterを認識
-- [ ] Collapsed時`メタデータ · N 項目`。Live ではタグ・状態・作成日を要約する（ADR-030）
-- [ ] Fields view
-- [ ] Raw view
-- [ ] title
-- [ ] tags
-- [ ] status
-- [ ] created
-- [ ] `title` キーがあってもTitle UIの表示が変わらない
-- [ ] Titleを編集してもFront Matterが増えない
-- [ ] Unknown YAML keyを失わない
-- [ ] YAML commentsを可能な限り保持
-- [ ] Invalid YAML入力を勝手に破棄しない
-- [ ] Invalid時にFeedback
-- [ ] PreviewにRaw YAMLを見せない
+- [x] AC-G-1 Front Matterを認識 — 根拠: `e2e/frontmatter.spec.ts::AC-G-1 AC-G-2:`, `src/domain/document/frontmatter.test.ts::--- で閉じた Front Matter を切り出す`
+- [x] AC-G-2 Collapsed時`メタデータ · N 項目`。Live ではタグ・状態・作成日を要約する（ADR-030） — 根拠: `e2e/frontmatter.spec.ts::AC-G-1 AC-G-2:`, `e2e/frontmatter.spec.ts::AC-G-2: Live`
+- [x] AC-G-3 Fields view — 根拠: `e2e/frontmatter.spec.ts::AC-G-3 AC-G-5`
+- [x] AC-G-4 Raw view — 根拠: `e2e/frontmatter.spec.ts::AC-G-4 AC-G-9:`
+- [x] AC-G-5 title — 根拠: `e2e/frontmatter.spec.ts::AC-G-3 AC-G-5`
+- [x] AC-G-6 tags — 根拠: `e2e/frontmatter.spec.ts::AC-G-6`
+- [x] AC-G-7 status — 根拠: `e2e/frontmatter.spec.ts::AC-G-7`
+- [x] AC-G-8 created — 根拠: `e2e/frontmatter.spec.ts::AC-G-8`
+- [x] AC-G-9 `title` キーがあってもTitle UIの表示が変わらない — 根拠: `e2e/frontmatter.spec.ts::AC-G-4 AC-G-9:`
+- [x] AC-G-10 Titleを編集してもFront Matterが増えない — 根拠: `e2e/frontmatter.spec.ts::AC-G-10:`
+- [x] AC-G-11 Unknown YAML keyを失わない — 根拠: `e2e/frontmatter.spec.ts::AC-G-11:`, `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`
+- [x] AC-G-12 YAML commentsを可能な限り保持 — 根拠: `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`, `src/domain/document/frontmatter.test.ts::触っていない行を 1 文字も変えない`
+- [x] AC-G-13 Invalid YAML入力を勝手に破棄しない — 根拠: `e2e/frontmatter.spec.ts::AC-G-13 AC-G-14:`, `src/domain/document/frontmatter.test.ts::壊れた YAML を勝手に直さない`
+- [x] AC-G-14 Invalid時にFeedback — 根拠: `e2e/frontmatter.spec.ts::AC-G-13 AC-G-14:`
+- [x] AC-G-15 PreviewにRaw YAMLを見せない — 根拠: `e2e/view-modes.spec.ts::AC-E-11 AC-G-15:`
 
 ---
 
 ## H. Theme
 
-- [ ] System
-- [ ] Light
-- [ ] Dark
-- [ ] DarkがCSS inversionではない
-- [ ] 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425`
-- [ ] 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上
-- [ ] 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する
-- [ ] 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する
-- [ ] 画面の配色によらず PDF の紙面は Mist の Light を基準にする
-- [ ] Accentをlarge surfaceに使わない
-- [ ] Theme選択を再起動後も保持
-- [ ] SystemはOS theme変更へ追従
+- [x] AC-H-1 System — 根拠: `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し`
+- [ ] AC-H-2 Light — テストなし
+- [ ] AC-H-3 Dark — テストなし
+- [ ] AC-H-4 DarkがCSS inversionではない — テストなし
+- [ ] AC-H-5 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425` — テストなし #52
+- [ ] AC-H-6 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上 — テストなし #52
+- [x] AC-H-7 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する — 根拠: `e2e/live-table-palette.spec.ts::AC-H-7:`, `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し、選んだ配色を維持する`
+- [x] AC-H-8 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する — 根拠: `src/services/settings-service/theme.test.ts::既存のダーク設定を保ち、配色がない場合は Mist で開く`, `src/services/settings-service/theme.test.ts::未知の値は既定値に戻し、他の設定は保持する`
+- [x] AC-H-9 画面の配色によらず PDF の紙面は Mist の Light を基準にする — 根拠: `src/ui/tokens/palettes.test.ts::PDF の紙面はダークの別配色でも Mist のライトを使う`
+- [ ] AC-H-10 Accentをlarge surfaceに使わない — 実機確認
+- [ ] AC-H-11 Theme選択を再起動後も保持 — テストなし #56
+- [x] AC-H-12 SystemはOS theme変更へ追従 — 根拠: `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し`
 
 ---
 
 ## I. Settings
 
-- [ ] Sidebar最下部から開く
-- [ ] Slider controls icon
-- [ ] 一般 / エディタ / 外観
-- [ ] 完了で閉じる
-- [ ] カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る
-- [ ] Escで閉じる
-- [ ] Backdrop clickで閉じる
-- [ ] Modal内focus management
-- [ ] Setting変更時の一時Saved feedback
-- [ ] 文書Saved状態と混同しない
+- [ ] AC-I-1 Sidebar最下部から開く — テストなし #51
+- [ ] AC-I-2 Slider controls icon — テストなし #51
+- [ ] AC-I-3 一般 / エディタ / 外観 — テストなし #51
+- [ ] AC-I-4 完了で閉じる — テストなし #51
+- [ ] AC-I-5 カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る — テストなし #51
+- [ ] AC-I-6 Escで閉じる — テストなし #51
+- [ ] AC-I-7 Backdrop clickで閉じる — テストなし #51
+- [ ] AC-I-8 Modal内focus management — テストなし #51
+- [ ] AC-I-9 Setting変更時の一時Saved feedback — テストなし #51
+- [ ] AC-I-10 文書Saved状態と混同しない — テストなし #51
 
 ---
 
 ## J. Save
 
-- [ ] EditでDirty
-- [ ] Dirty dotが出る
-- [ ] Autosave成功で消える
-- [ ] `Ctrl/Cmd+S`で即時save
-- [ ] Atomic write
-- [ ] Save failureでDirty contentを保持
-- [ ] Save failureを明示通知
-- [ ] Window close時に保存安全性を確認
-- [ ] 保存時にline endingを変換しない（LF / CRLFを保持）
-- [ ] 保存時にUTF-8 BOMの有無を保持
-- [ ] 保存時に本文を無条件で再整形しない
-- [ ] Autosave delayが仕様値（U-008）
-- [ ] Autosaveの前後でカーソル位置が変わらない（U-008）
-- [ ] Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008）
-- [ ] 自分のsaveがExternal changeとして扱われない（U-028）
-- [ ] Window blur / Document切替 / App close前に即時save
+- [x] AC-J-1 EditでDirty — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
+- [x] AC-J-2 Dirty dotが出る — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
+- [x] AC-J-3 Autosave成功で消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
+- [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`
+- [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
+- [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`
+- [ ] AC-J-7 Save failureを明示通知 — テストなし #55
+- [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`
+- [x] AC-J-9 保存時にline endingを変換しない（LF / CRLFを保持） — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_crlf_on_roundtrip`
+- [x] AC-J-10 保存時にUTF-8 BOMの有無を保持 — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_bom`
+- [x] AC-J-11 保存時に本文を無条件で再整形しない — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
+- [x] AC-J-12 Autosave delayが仕様値（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-12:`
+- [x] AC-J-13 Autosaveの前後でカーソル位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-13:`
+- [ ] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — テストなし #55
+- [x] AC-J-15 自分のsaveがExternal changeとして扱われない（U-028） — 根拠: `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`
+- [ ] AC-J-16 Window blur / Document切替 / App close前に即時save — テストなし #55（文書切替は E2E、終了は単体テストあり。Window blur が無い）
 
 ---
 
 ## K. External change
 
-- [ ] Clean fileの外部変更を検知
-- [ ] Cleanならreload
-- [ ] Dirtyなら自動上書きしない
-- [ ] Conflict stateになる
-- [ ] External deleteを検知
-- [ ] Dirty contentのSave a copy導線
-- [ ] 外部変更の読み直し・「ディスクから再読込」の前後で、カーソル位置・選択範囲・スクロール位置を保つ。本文が短くなってはみ出す位置は文末へ丸める（ADR-033）
+- [x] AC-K-1 Clean fileの外部変更を検知 — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`
+- [x] AC-K-2 Cleanならreload — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`, `e2e/external-reload.spec.ts::AC-K-2 AC-K-7:`
+- [x] AC-K-3 Dirtyなら自動上書きしない — 根拠: `e2e-native/file-io.spec.ts::AC-K-3 AC-K-4:`, `src/services/document-service/document-service.test.ts::dirty で外部変更が来たら conflict になり、上書きしない`
+- [x] AC-K-4 Conflict stateになる — 根拠: `e2e-native/file-io.spec.ts::AC-K-3 AC-K-4:`, `e2e/external-reload.spec.ts::AC-K-4 AC-K-7:`
+- [x] AC-K-5 External deleteを検知 — 根拠: `src/services/document-service/document-service.test.ts::外部削除で missing になり、内容を保持する`, `src/services/document-service/document-service.test.ts::AC-K: 外部削除後に追記しても自動保存や Ctrl+S で復活させない`
+- [x] AC-K-6 Dirty contentのSave a copy導線 — 根拠: `src-tauri/src/commands/document.rs::fn copy_preserves_bom_and_crlf_and_never_replaces_the_source`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル`
+- [x] AC-K-7 外部変更の読み直し・「ディスクから再読込」の前後で、カーソル位置・選択範囲・スクロール位置を保つ。本文が短くなってはみ出す位置は文末へ丸める（ADR-033） — 根拠: `e2e/external-reload.spec.ts::AC-K-7: 選択範囲を保ち`, `e2e/external-reload.spec.ts::AC-K-7: 読み直しの前後で Editor のスクロール位置を保つ`, `e2e/external-reload.spec.ts::AC-K-7: 本文が短くなって`
 
 ---
 
 ## L. Desktop
 
-- [ ] OS Open dialog
-- [ ] Folder picker
-- [ ] Save As
-- [ ] Markdown file drag/drop
-- [ ] Context menu
-- [ ] Reveal in Explorer/Finder
-- [ ] Keyboard shortcut
-- [ ] Window close
-- [ ] New Windowが仕様通り
-- [ ] Tabsを追加しない
+- [ ] AC-L-1 OS Open dialog — 実機確認
+- [ ] AC-L-2 Folder picker — 実機確認
+- [ ] AC-L-3 Save As — 実機確認
+- [x] AC-L-4 Markdown file drag/drop — 根拠: `src-tauri/src/launch.rs::fn drop_uses_the_first_path_that_opens`, `src-tauri/src/launch.rs::fn folders_become_workspaces`
+- [x] AC-L-5 Context menu — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
+- [ ] AC-L-6 Reveal in Explorer/Finder — テストなし #47
+- [x] AC-L-7 Keyboard shortcut — 根拠: `e2e/command-palette.spec.ts::AC-L-7: Ctrl+K で開き`, `e2e/view-modes.spec.ts::AC-D-6 AC-L-7:`, `src/features/shell/shortcuts.test.ts::Ctrl と組み合わせたキーを操作へ対応させる`
+- [x] AC-L-8 Window close — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
+- [ ] AC-L-9 New Windowが仕様通り — テストなし #50
+- [ ] AC-L-10 Tabsを追加しない — テストなし
 
 ### 外部から渡された対象（ADR-018）
 
 アプリが起動し、いずれかのファイルを開いている状態から確認する。
 
-- [ ] 現在の Workspace 内の `.md` をエクスプローラーで開く → 同一Windowで開き、選択行がそのファイルへ移動する
-- [ ] 既知のどの Workspace にも属さない `.md` を開く → 同一Windowで開き、Recent に追加される
-- [ ] Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない）
-- [ ] 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021）
-- [ ] いずれの場合もWindowが増えない
-- [ ] `Open in New Window` は従来どおりWindowを増やす
-- [ ] 2つのWindowを開き、片方をfocusした状態で外部ファイルを開く → focusしていた側のWindowで開く
-- [ ] アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する
+- [ ] AC-L-11 現在の Workspace 内の `.md` をエクスプローラーで開く → 同一Windowで開き、選択行がそのファイルへ移動する — 実機確認
+- [ ] AC-L-12 既知のどの Workspace にも属さない `.md` を開く → 同一Windowで開き、Recent に追加される — 実機確認
+- [ ] AC-L-13 Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない） — 実機確認
+- [ ] AC-L-14 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021） — 実機確認
+- [ ] AC-L-15 いずれの場合もWindowが増えない — 実機確認
+- [ ] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 実機確認 #50
+- [x] AC-L-17 2つのWindowを開き、片方をfocusした状態で外部ファイルを開く → focusしていた側のWindowで開く — 根拠: `src-tauri/src/launch.rs::fn delivers_to_the_most_recently_focused_window`, `src-tauri/src/launch.rs::fn the_last_focused_window_wins_over_main`
+- [ ] AC-L-18 アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する — 実機確認
 
 ---
 
 ## M. Accessibility
 
-- [ ] KeyboardだけでSidebar / Editor / TOC / Settingsを操作
-- [ ] Focus visible
-- [ ] Modal focus trap
-- [ ] Screen reader labels
-- [ ] Reduced motion
-- [ ] Major errorを色だけで表現しない
-- [ ] Light / Darkの双方でContrast要求を満たす（U-019）
-- [ ] TooltipがScreen readerから対象行に紐づいている
+- [ ] AC-M-1 KeyboardだけでSidebar / Editor / TOC / Settingsを操作 — テストなし（目次だけ単体テストあり）
+- [ ] AC-M-2 Focus visible — 実機確認
+- [ ] AC-M-3 Modal focus trap — テストなし #51
+- [ ] AC-M-4 Screen reader labels — テストなし
+- [ ] AC-M-5 Reduced motion — テストなし
+- [ ] AC-M-6 Major errorを色だけで表現しない — 実機確認
+- [ ] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — テストなし #52
+- [ ] AC-M-8 TooltipがScreen readerから対象行に紐づいている — テストなし
 
 ---
 
 ## N. File operations
 
-- [ ] 明示操作からRenameできる
-- [ ] Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す
-- [ ] Title UIの編集でファイルがRenameされる
-- [ ] Renameしても`frontmatter.title`は変わらない
-- [ ] Renameの失敗時に元のファイル名へ戻る
-- [ ] Duplicate
-- [ ] Copy Path
-- [ ] Archiveで対象がArchive区分へ移る（U-005）
-- [ ] ArchiveをUndoできる（U-026）
-- [ ] Restoreできる
-- [ ] MVPの通常UIにDeleteを置かない
+- [ ] AC-N-1 明示操作からRenameできる — テストなし #54
+- [ ] AC-N-2 Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す — テストなし #54（名前の判定は Rust の単体テストあり、Inline error の表示が無い）
+- [x] AC-N-3 Title UIの編集でファイルがRenameされる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-1 AC-N-3:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
+- [ ] AC-N-4 Renameしても`frontmatter.title`は変わらない — テストなし #54
+- [ ] AC-N-5 Renameの失敗時に元のファイル名へ戻る — テストなし #54
+- [ ] AC-N-6 Duplicate — テストなし #49
+- [ ] AC-N-7 Copy Path — テストなし #48
+- [x] AC-N-8 Archiveで対象がArchive区分へ移る（U-005） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
+- [x] AC-N-9 ArchiveをUndoできる（U-026） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
+- [x] AC-N-10 Restoreできる — 根拠: `e2e/archive-pin.spec.ts::AC-N-10:`
+- [ ] AC-N-11 MVPの通常UIにDeleteを置かない — テストなし
 
 ---
 
 ## O. Recovery / Persistence
 
-- [ ] Crash後に未保存内容を復旧できる（U-014）
-- [ ] 正常save後にrecovery snapshotが残らない
-- [ ] Settings / Theme / 最終選択ファイルが再起動後も保持される
-- [ ] `.quiet/workspace.json` が壊れてもMarkdown本文を失わない
-- [ ] Workspace metadataにversionがある
+- [ ] AC-O-1 Crash後に未保存内容を復旧できる（U-014） — 未実装 #46（snapshot は書くが、起動時に復元を提示していない）
+- [ ] AC-O-2 正常save後にrecovery snapshotが残らない — テストなし #46
+- [ ] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — テストなし #56
+- [ ] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — テストなし #56
+- [ ] AC-O-5 Workspace metadataにversionがある — テストなし #56
 
 ---
 
