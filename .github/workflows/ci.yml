@@ -34,6 +34,10 @@ jobs:
       # ADR 番号の重複・バージョン表記・Node 指定のずれを検出する。
       - run: npm run check:drift
 
+      # 本番バンドルの初期チャンク・最大チャンクのサイズ上限を検証する。
+      - run: npm run build
+      - run: npm run check:bundle
+
   rust:
     name: Rust のテスト
     # Windows first のアプリなので、Rust 側は Windows で確かめる。
