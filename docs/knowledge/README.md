@@ -19,3 +19,4 @@
 | `recovery-snapshot-queue.md` | recovery snapshot の書き込みキューと「補助機能は主機能を止めない」（#65 / #69） |
 | `ruleset-up-to-date-and-id-collision.md` | ruleset の up-to-date 必須と、並行 PR での台帳 ID（G-NNN / AUTO-NNN）の衝突 |
 | `msvc-linker-cargo-test.md` | MSVC リンカが無い環境では `cargo test` が CI でしか動かないこと |
+| `ci-rust-cache-gotchas.md` | GitHub Actions の `Swatinem/rust-cache@v2`・`lld-link`・`registry/index` キャッシュの落とし穴（#83） |
