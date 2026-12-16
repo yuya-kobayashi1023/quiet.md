@@ -251,6 +251,9 @@ export function App() {
     setToast({ id: Date.now(), message, actions });
   }, []);
 
+  // 復元用の控え（crash recovery）は補助機能。更新できなくても保存は続け、Toast で控えめに知らせる。
+  useEffect(() => documentService.onRecoveryWarning(showToast), [showToast]);
+
   const openFind = useCallback((query?: string) => {
     const view = editorView.current;
     if (!documentService.session || !view) return;
