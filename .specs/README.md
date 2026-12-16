@@ -30,7 +30,7 @@
 ├─ ui/                    ui-spec / design-system / interactions / desktop-ux / ui-mockup.html
 ├─ domain/                document-model / frontmatter / file-lifecycle
 ├─ architecture/          architecture / interfaces
-├─ quality/               acceptance-criteria / non-functional-requirements / test-strategy
+├─ quality/               acceptance-criteria / non-functional-requirements / test-strategy / guards
 ├─ decisions/             ADR-001〜（新しい決定はここへ足す）
 └─ history/               決定に至るまでの検討記録。参照は任意
 ```
