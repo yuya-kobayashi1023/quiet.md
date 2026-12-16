@@ -11,11 +11,14 @@
 //      各項目の ID と状態、[x] の根拠のテストが実在するか、テスト名の AC ID が実在する項目を指すか
 //   6. 組織課題台帳（.specs/org/issues.md）と PR テンプレートの欠け（AGENTS.md §11 / §12）
 //      各項目の必須欄・ID の重複・状態・日付、PR テンプレートの「引き継ぎメモ」欄と 4 つの記入項目
+//   7. テストの無効化と CI・リリースの必須ステップの欠落
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { parseSync } from 'vite';
+import { parse } from 'yaml';
 
 const root = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..'));
 const read = (rel) => readFileSync(join(root, rel), 'utf8');
@@ -35,10 +38,12 @@ for (const f of readdirSync(join(root, dir)).filter((n) => /^\d+-.*\.md$/.test(n
 for (const [k, v] of seen) if (v.length > 1) errors.push(`ADR 番号の重複 (${k}): ${v.join(', ')}`);
 
 // 2. バージョン
+const lock = JSON.parse(read('package-lock.json'));
 const versions = {
   'README.md': read('README.md').match(/（v(\d+\.\d+\.\d+)）/)?.[1],
   'package.json': JSON.parse(read('package.json')).version,
-  'package-lock.json': JSON.parse(read('package-lock.json')).version,
+  'package-lock.json': lock.version,
+  'package-lock.json packages[""]': lock.packages?.['']?.version,
   'src-tauri/tauri.conf.json': JSON.parse(read('src-tauri/tauri.conf.json')).version,
   'src-tauri/Cargo.toml': read('src-tauri/Cargo.toml').match(/^version = "(\d+\.\d+\.\d+)"/m)?.[1],
   'src-tauri/Cargo.lock': read('src-tauri/Cargo.lock').match(/name = "quiet-md"\nversion = "(\d+\.\d+\.\d+)"/)?.[1],
@@ -72,12 +77,33 @@ const REQUIRED = ['種類', '状態', '場所', '防ぐもの', 'きっかけ', 
 const tokensOf = (text) => [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
 const listed = new Set(); // 台帳が言及する場所（トークンそのまま）
 const guardIds = new Set();
-const workflowJobs = (wf) => {
-  const body = read(`.github/workflows/${wf}`).split(/^jobs:\s*$/m)[1] ?? '';
-  return [...body.matchAll(/^  ([A-Za-z0-9_-]+):\s*$/gm)].map((m) => m[1]);
-};
+const workflows = new Map();
+for (const wf of readdirSync(join(root, '.github/workflows'))) {
+  if (/\.ya?ml$/.test(wf)) workflows.set(wf, parse(read(`.github/workflows/${wf}`))?.jobs);
+}
+const workflowJobs = (wf) => Object.keys(workflows.get(wf) ?? {});
 const npmScripts = JSON.parse(read('package.json')).scripts ?? {};
 const exists = (rel) => existsSync(join(root, rel));
+const testTitles = new Map();
+// §7 の正当な例外（テストの無効化検出の許可リスト）。
+const EXCEPTIONS_FILE = 'scripts/test-exceptions.json';
+const exceptions = exists(EXCEPTIONS_FILE) ? JSON.parse(read(EXCEPTIONS_FILE)) : [];
+const usedExceptions = new Set();
+const excepted = (file, rule, target) => {
+  const i = exceptions.findIndex((e) => e.file === file && e.rule === rule && e.target === target);
+  if (i >= 0) usedExceptions.add(i);
+  return i >= 0;
+};
+
+const TEST_APIS = ['it', 'test', 'describe', 'suite'];
+// テストを登録する呼び出しの修飾子。これ以外（extend・use・info・step・configure など）は登録ではない。
+const REGISTER = ['describe', 'serial', 'parallel', 'concurrent', 'sequential', 'each', 'for'];
+// テストを飛ばす・限定する・失敗を期待に変える API。test.skip() / ctx.skip() / testInfo.fixme() などの形を問わない。
+const DISABLING = ['skip', 'only', 'todo', 'fixme', 'skipIf', 'runIf', 'fails', 'fail'];
+// test(name, options, fn) の options で許すキー（Vitest・Playwright 共通で、実行を省かないもの）。
+const OPTION_KEYS = ['timeout', 'retry', 'repeats', 'concurrent', 'sequential', 'tag', 'annotation'];
+const FUNCTIONS = ['ArrowFunctionExpression', 'FunctionExpression'];
+const keyName = (node) => (node?.type === 'Identifier' ? node.name : typeof node?.value === 'string' ? node.value : null);
 const checkLocation = (id, t, file = LEDGER, what = '場所') => {
   const bad = (why) => errors.push(`${file} ${id}: ${what} \`${t}\` ${why}`);
   if (t === '(なし)') return;
@@ -91,7 +117,9 @@ const checkLocation = (id, t, file = LEDGER, what = '場所') => {
   }
   if ((m = t.match(/^([^:]+)::(.+)$/))) {
     if (!exists(m[1])) bad('のファイルが無い');
-    else if (!read(m[1]).includes(m[2])) bad(`に「${m[2]}」が見つからない（リネームされた？）`);
+    else if (/\.(test|spec)\.(tsx?|mjs)$/.test(m[1])) {
+      if (!inspectTests(m[1]).some((title) => title.includes(m[2]))) bad('に該当するテスト名が無い');
+    } else if (!read(m[1]).includes(m[2])) bad(`に「${m[2]}」が見つからない（リネームされた？）`);
     return;
   }
   if (!exists(t)) bad('が存在しない');
@@ -124,7 +152,7 @@ for (const f of readdirSync(join(root, 'scripts'))) {
     errors.push(`${p} が台帳（${LEDGER}）に無い。ガードなら登録し、そうでなければ「ガードではないもの」へ理由を書く`);
   }
 }
-for (const wf of readdirSync(join(root, '.github/workflows'))) {
+for (const wf of workflows.keys()) {
   for (const job of workflowJobs(wf)) {
     if (!listed.has(`.github/workflows/${wf}#${job}`)) {
       errors.push(`.github/workflows/${wf} の job ${job} が台帳（${LEDGER}）に無い`);
@@ -185,6 +213,7 @@ for (const f of [
   ...testFiles('e2e-native', (n) => n.endsWith('.ts')),
   ...testFiles('src', (n) => /\.test\.tsx?$/.test(n)),
 ]) {
+  inspectTests(f);
   for (const m of new Set(read(f).match(/AC-[A-Z]-\d+/g) ?? [])) {
     if (!acIds.has(m)) errors.push(`${f}: ${m} は ${AC} に無い（ID がずれた？）`);
   }
@@ -226,6 +255,287 @@ else {
     }
   }
 }
+
+// 7. テストの無効化と必須検査の欠落
+//   JS/TS は AST、Rust はコメント・文字列を除いた属性の字句解析で見る（どちらも決定論的）。
+//   正当な例外は scripts/test-exceptions.json に { file, rule, target, why } で書く。
+//   使われなくなった例外と why の無い例外も誤りとして報告する（例外を残し続けない）。
+function inspectTests(file) {
+  if (testTitles.has(file)) return testTitles.get(file);
+  const source = read(file);
+  const { program, errors: syntaxErrors } = parseSync(file, source);
+  for (const e of syntaxErrors) errors.push(`${file}: ${e.message}`);
+  const titles = [];
+  const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+  const fail = (node, rule, reason, target = String(lineOf(node))) => {
+    if (!excepted(file, rule, target)) errors.push(`${file}:${lineOf(node)} ${reason}（${rule}）`);
+  };
+  // import { test as base } や const t = base.extend(...) で別名になったテスト API も追う。
+  const apis = new Set(TEST_APIS);
+  for (const s of program.body) {
+    if (s.type !== 'ImportDeclaration') continue;
+    for (const spec of s.specifiers) {
+      if (spec.type === 'ImportSpecifier' && TEST_APIS.includes(keyName(spec.imported))) apis.add(spec.local.name);
+    }
+  }
+  const chainOf = (callee) => {
+    const parts = [];
+    let node = callee;
+    while (node.type === 'MemberExpression' || node.type === 'CallExpression') {
+      if (node.type === 'CallExpression') node = node.callee;
+      else {
+        parts.unshift(node.computed ? keyName(node.property) ?? '<動的>' : node.property.name);
+        node = node.object;
+      }
+    }
+    return { root: node.type === 'Identifier' && apis.has(node.name) ? node.name : null, parts };
+  };
+  const collect = (node, fn) => {
+    fn(node);
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) collect(item, fn); });
+      else if (child?.type) collect(child, fn);
+    }
+  };
+  collect(program, (node) => {
+    if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init?.type === 'CallExpression') {
+      const { root, parts } = chainOf(node.init.callee);
+      if (root && parts.at(-1) === 'extend') apis.add(node.id.name);
+    }
+  });
+
+  function inspectCall(call, ancestors) {
+    const { root, parts } = chainOf(call.callee);
+    if (!root) return;
+    const name = [root, ...parts].join('.');
+    if (parts.includes('<動的>')) return fail(call, 'dynamic', `${name}: 修飾子を静的に確かめられない`);
+    if (parts.some((p) => !REGISTER.includes(p))) return; // skip 等は MemberExpression 側で報告する
+    // .each([...]) / .for([...]) の呼び出しそのもの。空の表ではテストが 1 つも登録されない。
+    if (call.callee.type === 'MemberExpression' && ['each', 'for'].includes(parts.at(-1))) {
+      if (call.arguments[0]?.type === 'ArrayExpression' && call.arguments[0].elements.length === 0) {
+        fail(call, 'empty-each', `${name}: 空の表でテストが登録されない`);
+      }
+      return;
+    }
+    // if・三項・&&・|| の下で登録すると、条件しだいでテストが消える（関数の境界までさかのぼる）。
+    for (let i = ancestors.length - 1; i >= 0 && !FUNCTIONS.includes(ancestors[i].type) &&
+      ancestors[i].type !== 'FunctionDeclaration'; i--) {
+      if (['IfStatement', 'ConditionalExpression', 'LogicalExpression', 'SwitchStatement'].includes(ancestors[i].type)) {
+        return fail(call, 'conditional', `${name}: 条件つきで登録されている`);
+      }
+    }
+    const [title, ...args] = call.arguments;
+    if (typeof title?.value === 'string') titles.push(title.value);
+    else if (title?.type === 'TemplateLiteral') titles.push(...title.quasis.map((q) => q.value.cooked ?? ''));
+    const bodyIndex = args.findIndex((arg) => FUNCTIONS.includes(arg.type));
+    if (bodyIndex < 0) return fail(call, 'no-body', `${name}: 本体が無い（関数リテラルで書く）`);
+    for (const [i, arg] of args.entries()) {
+      if (i === bodyIndex) continue;
+      if (arg.type === 'NumericLiteral' || (arg.type === 'Literal' && typeof arg.value === 'number')) continue;
+      if (arg.type !== 'ObjectExpression') {
+        fail(arg, 'options', `${name}: options を静的に確かめられない（オブジェクトリテラルで書く）`);
+        continue;
+      }
+      for (const prop of arg.properties) {
+        const key = prop.type === 'SpreadElement' ? '...' : keyName(prop.key);
+        if (!OPTION_KEYS.includes(key)) fail(prop, 'options', `${name}: options の ${key} は実行を省くか確かめられない`);
+      }
+    }
+    const body = args[bodyIndex].body;
+    if (body.type !== 'BlockStatement') return;
+    if (body.body.every((s) => s.type === 'EmptyStatement')) return fail(call, 'empty-body', `${name}: 空本体`);
+  }
+
+  // 祖先をたどれるよう自前で歩く。本体の途中の return（if (...) return; など）は条件しだいで残りの検証を飛ばすので、
+  // テスト本体の関数に直接属する return だけを見る（describe の本体・フック・test.step は見ない）。
+  function visit(node, ancestors) {
+    if (node.type === 'CallExpression') inspectCall(node, ancestors);
+    if (node.type === 'MemberExpression') {
+      const prop = node.computed ? keyName(node.property) : node.property.name;
+      if (DISABLING.includes(prop)) fail(node, 'disabled', `.${prop}: テストが無効・限定・失敗前提になっている`);
+    }
+    if (node.type === 'ObjectPattern') {
+      for (const p of node.properties) {
+        if (p.type === 'Property' && DISABLING.includes(keyName(p.key))) {
+          fail(p, 'disabled', `{ ${keyName(p.key)} }: テストを無効にする関数を取り出している`);
+        }
+      }
+    }
+    if (node.type === 'ReturnStatement') checkEarlyReturn(node, ancestors);
+    const next = [...ancestors, node];
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) visit(item, next); });
+      else if (child?.type) visit(child, next);
+    }
+  }
+  function checkEarlyReturn(ret, ancestors) {
+    const fnIndex = ancestors.findLastIndex((a) => FUNCTIONS.includes(a.type) || a.type === 'FunctionDeclaration');
+    const fn = ancestors[fnIndex];
+    const call = ancestors[fnIndex - 1];
+    if (!fn || call?.type !== 'CallExpression' || !call.arguments.includes(fn)) return;
+    const { root, parts } = chainOf(call.callee);
+    if (!root || parts.some((p) => !REGISTER.includes(p)) || parts.includes('describe') || ['describe', 'suite'].includes(root)) return;
+    if (fn.body.type !== 'BlockStatement') return;
+    const statements = fn.body.body;
+    if (ancestors[fnIndex + 2] === undefined && ret === statements.at(-1)) return; // 末尾の return は可
+    fail(ret, 'early-return', `${[root, ...parts].join('.')}: 本体の途中で return している（条件つきの省略）`);
+  }
+  visit(program, []);
+  testTitles.set(file, titles);
+  return titles;
+}
+
+for (const f of testFiles('scripts', (n) => /\.test\.mjs$/.test(n))) inspectTests(f);
+
+// Rust: #[ignore]・cfg_attr(…, ignore)・テストやテストを含む mod に付いた cfg(test) 以外の cfg・空本体。
+// 文字列（raw 文字列を含む）・文字・コメントの中身は空白にしてから見る。
+function blankRust(src) {
+  const re = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|b?r(#*)"[\s\S]*?"\1|b?"(?:\\[\s\S]|[^\\"])*"|b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'/g;
+  return src.replace(re, (m) => m.replace(/[^\n]/g, ' '));
+}
+const matchBrace = (text, open) => {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth++;
+    else if (text[i] === '}' && --depth === 0) return i;
+  }
+  return text.length;
+};
+for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
+  const text = blankRust(read(f));
+  const lineAt = (i) => text.slice(0, i).split('\n').length;
+  const items = [];
+  const itemRe = /((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:(?:async|const|unsafe)\s+)*(fn|mod)\s+(\w+)/g;
+  for (const m of text.matchAll(itemRe)) {
+    const attrs = [...m[1].matchAll(/#\[\s*([^\]]*?)\s*\]/g)].map((a) => a[1].replace(/\s+/g, ''));
+    const open = text.indexOf('{', m.index + m[0].length);
+    const semi = text.indexOf(';', m.index + m[0].length);
+    const hasBody = open >= 0 && (semi < 0 || open < semi);
+    items.push({ kind: m[2], name: m[3], attrs, start: m.index, end: hasBody ? matchBrace(text, open) : m.index, open });
+  }
+  const cfgsOf = (item) => item.attrs.filter((a) => /^cfg\(/.test(a) && a !== 'cfg(test)');
+  for (const a of text.matchAll(/#\[\s*(ignore\b|cfg_attr\([^\]]*\bignore\b)/g)) {
+    errors.push(`${f}:${lineAt(a.index)} #[${a[1].trim()}…] でテストが無効（rust-ignore）`);
+  }
+  for (const t of items.filter((i) => i.kind === 'fn' && i.attrs.some((a) => /^(?:\w+::)*test$/.test(a)))) {
+    const mods = items.filter((i) => i.kind === 'mod' && i.start < t.start && t.start < i.end);
+    const cfgs = [...mods.flatMap(cfgsOf), ...cfgsOf(t)];
+    if (cfgs.length && !excepted(f, 'rust-cfg', t.name)) {
+      errors.push(`${f}:${lineAt(t.start)} fn ${t.name}: ${cfgs.join(' ')} で CI で走らない可能性がある（rust-cfg）`);
+    }
+    const body = text.slice(t.open + 1, t.end).replace(/\s|;/g, '');
+    if (body === '' || body === 'Ok(())') errors.push(`${f}:${lineAt(t.start)} fn ${t.name} は空本体（rust-empty）`);
+  }
+}
+{
+  const cargo = read('src-tauri/Cargo.toml');
+  for (const m of cargo.matchAll(/^\s*(test|autotests|harness)\s*=\s*false\b/gm)) {
+    errors.push(`src-tauri/Cargo.toml: ${m[1]} = false でテストが走らない（rust-cargo）`);
+  }
+}
+
+// 必須の npm script は中身ごと固定する。check から test を外す・-t で絞る・echo に置き換える、を止める。
+// 変えるときはここと CI の両方を揃える（意図して変えたことが差分に残る）。
+const REQUIRED_SCRIPTS = {
+  typecheck: 'tsc --noEmit',
+  test: 'vitest run',
+  check: 'npm run typecheck && npm run test',
+  lint: 'oxlint --type-aware --deny-warnings --report-unused-disable-directives src e2e e2e-native *.config.ts',
+  'check:drift': 'node scripts/check-drift.mjs',
+  'check:bundle': 'node scripts/check-bundle-size.mjs',
+  build: 'tsc --noEmit && vite build',
+  e2e: 'playwright test',
+  'e2e:native:build': 'tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json',
+  'e2e:native': 'playwright test --config playwright.native.config.ts',
+  'tauri:build': 'tauri build',
+};
+for (const [script, expected] of Object.entries(REQUIRED_SCRIPTS)) {
+  if (npmScripts[script] !== expected) {
+    errors.push(`package.json: 必須の npm script ${script} が「${expected}」と違う（${JSON.stringify(npmScripts[script] ?? null)}）`);
+  }
+  for (const hook of [`pre${script}`, `post${script}`]) {
+    if (npmScripts[hook] !== undefined) errors.push(`package.json: ${hook} が必須の npm script ${script} に割り込んでいる`);
+  }
+}
+
+// テストの設定で対象を絞る・除外する・0 件で成功させることを止める。キーは許可リスト、include は固定。
+function configObject(file, pick) {
+  if (!exists(file)) return errors.push(`${file} が無い`), null;
+  const { program } = parseSync(file, read(file));
+  const exp = program.body.find((s) => s.type === 'ExportDefaultDeclaration')?.declaration;
+  const obj = exp?.type === 'CallExpression' ? exp.arguments[0] : exp;
+  const target = obj?.type === 'ObjectExpression' ? pick(obj) : null;
+  if (target?.type !== 'ObjectExpression') errors.push(`${file}: 設定をオブジェクトリテラルとして読めない`);
+  return target?.type === 'ObjectExpression' ? target : null;
+}
+const propOf = (obj, key) => obj.properties.find((p) => p.type !== 'SpreadElement' && keyName(p.key) === key)?.value;
+function checkConfigKeys(file, obj, allowedKeys) {
+  for (const p of obj?.properties ?? []) {
+    const key = p.type === 'SpreadElement' ? '...' : keyName(p.key);
+    if (!allowedKeys.includes(key)) errors.push(`${file}: 設定の ${key} はテストの対象を変えうるので許可していない`);
+  }
+}
+{
+  const file = 'vitest.config.ts';
+  const t = configObject(file, (o) => propOf(o, 'test'));
+  checkConfigKeys(file, t, ['environment', 'include']);
+  const include = t && propOf(t, 'include');
+  const globs = include?.type === 'ArrayExpression' ? include.elements.map((e) => e?.value) : [];
+  const expected = ['src/**/*.test.ts', 'src/**/*.test.tsx', ...testFiles('scripts', (n) => /\.test\.mjs$/.test(n))];
+  if (JSON.stringify([...globs].sort()) !== JSON.stringify([...expected].sort())) {
+    errors.push(`${file}: test.include が ${JSON.stringify(expected)} と違う（${JSON.stringify(globs)}）`);
+  }
+}
+for (const [file, dir] of [['playwright.config.ts', 'e2e'], ['playwright.native.config.ts', 'e2e-native']]) {
+  const o = configObject(file, (x) => x);
+  checkConfigKeys(file, o, ['testDir', 'fullyParallel', 'forbidOnly', 'retries', 'workers', 'timeout', 'reporter',
+    'outputDir', 'use', 'projects', 'webServer', 'expect']);
+  if (o && propOf(o, 'testDir')?.value !== dir) errors.push(`${file}: testDir が ${dir} でない`);
+  const projects = o && propOf(o, 'projects');
+  for (const p of projects?.type === 'ArrayExpression' ? projects.elements : []) {
+    if (p?.type === 'ObjectExpression') checkConfigKeys(`${file} projects`, p, ['name', 'use']);
+    else errors.push(`${file}: projects の要素をオブジェクトリテラルとして読めない`);
+  }
+}
+
+// 同じコマンドが別の job・コメント・echo 内にあっても代用できない。release は版確定後に順に通す。
+const frontend = ['npm run check', 'npm run lint', 'npm run check:drift', 'npm run build', 'npm run check:bundle'];
+const rust = ['cargo test --locked', 'cargo clippy --locked --all-targets -- -D warnings'];
+const web = ['npx playwright install chromium', 'npm run e2e'];
+const native = ['npm run e2e:native:build', 'npm run e2e:native'];
+const release = [
+  'npm ci', 'node scripts/bump-version.mjs "$VERSION_SPEC"',
+  ...frontend, ...rust, ...web, ...native, 'npm run tauri:build',
+];
+const SHELLS = [undefined, 'bash', 'pwsh'];
+function requireSteps(wf, id, commands) {
+  const workflow = parse(read(`.github/workflows/${wf}`)) ?? {};
+  const job = workflows.get(wf)?.[id];
+  const mandatory = (item) => item && item.if === undefined && !item['continue-on-error'];
+  // shell を差し替えると run の中身を実行しない形にできる（shell: "echo {0}" など）。
+  for (const [where, shell] of [['defaults', workflow.defaults?.run?.shell], ['job の defaults', job?.defaults?.run?.shell]]) {
+    if (!SHELLS.includes(shell)) errors.push(`${wf}#${id}: ${where} の shell「${shell}」は許可していない`);
+  }
+  const steps = mandatory(job) && Array.isArray(job.steps) ? job.steps : [];
+  let last = -1;
+  for (const command of commands) {
+    const dir = command.startsWith('cargo ') ? 'src-tauri' : '.';
+    const index = steps.findIndex((step, i) => i > last && mandatory(step) && SHELLS.includes(step.shell) &&
+      typeof step.run === 'string' && step.run.trim() === command && (step['working-directory'] ?? '.') === dir);
+    if (index < 0) errors.push(`${wf}#${id}: 必須ステップが無いか実行順が違う: ${command}`);
+    else last = index;
+  }
+}
+requireSteps('ci.yml', 'frontend', ['npm ci', ...frontend]);
+requireSteps('ci.yml', 'rust', rust);
+requireSteps('e2e.yml', 'web', ['npm ci', ...web]);
+requireSteps('e2e.yml', 'native', ['npm ci', ...native]);
+requireSteps('release.yml', 'release', release);
+
+exceptions.forEach((e, i) => {
+  if (!e.why?.trim()) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} に why（意図）が無い`);
+  if (!usedExceptions.has(i)) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} はもう使われていない（消す）`);
+});
 
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));

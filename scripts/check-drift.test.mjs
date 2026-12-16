@@ -1,0 +1,234 @@
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+
+// 実際の workflow と版情報を使い、変更は一時ディレクトリに閉じる。workflow 自体は実行しない。
+let root;
+const read = (file) => readFileSync(join(root, file), 'utf8');
+const write = (file, text) => writeFileSync(join(root, file), text);
+const check = () => spawnSync(process.execPath, ['scripts/check-drift.mjs', root], { encoding: 'utf8' });
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'quiet-drift-'));
+  for (const dir of ['.specs/decisions', '.specs/org', '.specs/quality', '.github/workflows', 'scripts', 'src', 'src-tauri/src', 'e2e', 'e2e-native']) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const file of ['.nvmrc', 'README.md', 'package.json', 'package-lock.json', 'src-tauri/tauri.conf.json',
+    'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
+    '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
+    'scripts/check-drift.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md']) {
+    copyFileSync(file, join(root, file));
+  }
+  write('.specs/quality/guards.md', '## ガードではないもの\n' +
+    [...['ci.yml#frontend', 'ci.yml#rust', 'e2e.yml#web', 'e2e.yml#native', 'release.yml#release']
+      .map((job) => `.github/workflows/${job}`), 'scripts/check-drift.test.mjs']
+      .map((t) => `- \`${t}\` — fixture`).join('\n'));
+  write('.specs/quality/acceptance-criteria.md', '## A. 例\n- [x] AC-A-1 例 — 根拠: `e2e/sample.spec.ts::AC-A-1: 保存`');
+  write('e2e/sample.spec.ts', 'test("AC-A-1: 保存", async () => { await save(); });');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+// 失敗し、各パターンが stderr のどこかの行に合うことを確かめる。
+const expectErrors = (...patterns) => {
+  const result = check();
+  expect(result.status, result.stdout).toBe(1);
+  for (const pattern of patterns) expect(result.stderr).toMatch(pattern);
+  return result.stderr;
+};
+const editJson = (file, edit) => { const data = JSON.parse(read(file)); edit(data); write(file, JSON.stringify(data)); };
+
+it('通常のテストと必須の検査を通す', () => {
+  write('src/sample.test.ts', '// it.skip("例", () => {})\nit.each([1])("例", (n) => expect(n).toBe(1));');
+  const result = check();
+  expect(result.status, result.stderr).toBe(0);
+});
+
+it('テスト名を残した skip・only・空本体を検出する', () => {
+  write('e2e/sample.spec.ts', 'test.skip("AC-A-1: 保存", async () => { await save(); });');
+  write('e2e-native/native.spec.ts', 'test.describe.only("例", () => { test("例", async () => { /* 空 */ }); });');
+  write('src/sample.test.ts', 'it.skip("例", () => run()); it.only("例", () => run()); it.each([1])("例", () => {}); it("未定義");');
+  write('src-tauri/src/sample.rs', '#[test]\n#[ignore]\nfn skipped() { run(); }\n#[test]\nfn empty() { /* 空 */ }');
+  const result = check();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/sample\.spec\.ts.*skip/);
+  expect(result.stderr).toMatch(/native\.spec\.ts.*only/);
+  expect(result.stderr).toMatch(/native\.spec\.ts.*空本体/);
+  for (const reason of ['skip', 'only', '空本体', '本体が無い']) expect(result.stderr).toMatch(new RegExp(`sample.test.ts.*${reason}`));
+  expect(result.stderr).toMatch(/sample\.rs.*ignore/);
+  expect(result.stderr).toMatch(/sample\.rs.*空本体/);
+});
+
+it('必須ステップの echo 置換をジョブごとに検出する', () => {
+  for (const file of ['ci.yml', 'e2e.yml', 'release.yml']) {
+    const path = `.github/workflows/${file}`;
+    write(path, read(path).replaceAll(/run: (npm run [\w:-]+|cargo .+)/g, 'run: echo "$1"'));
+  }
+  const result = check();
+  expect(result.status).toBe(1);
+  const commands = {
+    'ci.yml#frontend': ['npm run check', 'npm run lint', 'npm run check:drift', 'npm run build', 'npm run check:bundle'],
+    'ci.yml#rust': ['cargo test --locked', 'cargo clippy --locked --all-targets -- -D warnings'],
+    'e2e.yml#web': ['npm run e2e'],
+    'e2e.yml#native': ['npm run e2e:native:build', 'npm run e2e:native'],
+  };
+  commands['release.yml#release'] = [...Object.values(commands).flat(), 'npm run tauri:build'];
+  for (const [job, runs] of Object.entries(commands)) {
+    for (const run of runs) expect(result.stderr).toMatch(new RegExp(`${job}.*${run}$`, 'm'));
+  }
+});
+
+it('npm script の echo 置換も検出する', () => {
+  const pkg = JSON.parse(read('package.json'));
+  pkg.scripts.lint = 'echo ' + pkg.scripts.lint;
+  write('package.json', JSON.stringify(pkg));
+  const result = check();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/package\.json.*lint/);
+});
+
+it('同版指定でも版確定後の検査を省けない', () => {
+  const file = '.github/workflows/release.yml';
+  write(file, read(file)
+    .replace('run: npm run check:drift', 'if: false\n        run: npm run check:drift')
+    .replace('      - run: npm run lint\n', '')
+    .replace('      - name: バージョンを上げる', '      - run: npm run lint\n      - name: バージョンを上げる'));
+  const result = check();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/release\.yml#release.*npm run check:drift/);
+  expect(result.stderr).toMatch(/release\.yml#release.*npm run lint/);
+});
+
+it('package-lock.json の packages[""] だけの版ずれを検出する', () => {
+  const lock = JSON.parse(read('package-lock.json'));
+  lock.packages[''].version += '.1';
+  write('package-lock.json', JSON.stringify(lock));
+  const result = check();
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('package-lock.json packages[""]');
+});
+
+it('options・文脈・別名によるスキップと失敗前提を検出する', () => {
+  write('src/options.test.ts', [
+    'it("a", { skip: true }, () => run());',
+    'it("b", { only: true }, () => run());',
+    'test("c", { todo: true }, () => run());',
+    'it("d", () => run(), { fails: true });',
+    'it("e", opts, () => run());',
+    'it("f", { ...opts }, () => run());',
+  ].join('\n'));
+  write('src/context.test.ts', [
+    'import { it as check, test as base } from "vitest";',
+    'const t = base.extend({});',
+    'it("g", ({ skip }) => { skip(); run(); });',
+    'it("h", (ctx) => { ctx.skip(); run(); });',
+    'it.fails("i", () => run());',
+    'it.skipIf(cond)("j", () => run());',
+    'describe.runIf(cond)("k", () => { it("l", () => run()); });',
+    'it["skip"]("m", () => run());',
+    'check.todo("n");',
+    't.only("o", () => run());',
+  ].join('\n'));
+  write('e2e/runtime.spec.ts', [
+    'test("p", async ({}, testInfo) => { testInfo.fixme(); await run(); });',
+    'test("q", async () => { test.fail(); await run(); });',
+  ].join('\n'));
+  expectErrors(...['1', '2', '3', '4', '5', '6'].map((n) => new RegExp(`options\\.test\\.ts:${n} .*options`)),
+    /context\.test\.ts:3 .*skip.*disabled/, /context\.test\.ts:4 \.skip/, /context\.test\.ts:5 \.fails/,
+    /context\.test\.ts:6 \.skipIf/, /context\.test\.ts:7 \.runIf/, /context\.test\.ts:8 \.skip/,
+    /context\.test\.ts:9 \.todo/, /context\.test\.ts:10 \.only/, /runtime\.spec\.ts:1 \.fixme/, /runtime\.spec\.ts:2 \.fail/);
+});
+
+it('条件つきの登録・途中の return・空の表を検出し、正当な形は通す', () => {
+  write('src/conditional.test.ts', [
+    'if (process.env.CI) { it("a", () => run()); }',
+    'cond && describe("b", () => { it("c", () => run()); });',
+    'it("d", () => { if (cond) return; run(); });',
+    'it.each([])("e", () => run());',
+  ].join('\n'));
+  write('src/fine.test.ts', [
+    'it("f", { timeout: 1000 }, () => run());',
+    'it("g", () => run(), 5000);',
+    'it("h", async () => { await run(); return done(); });',
+    'it("i", () => { const pick = (x) => { if (x) return 1; return 2; }; expect(pick(1)).toBe(1); });',
+    'for (const n of [1, 2]) it(`j${n}`, () => run(n));',
+  ].join('\n'));
+  write('e2e/fine.spec.ts', 'test("AC-A-1: 例", { tag: "@x" }, async () => { await test.step("s", async () => { if (a) return; }); });');
+  const stderr = expectErrors(/conditional\.test\.ts:1 .*conditional/, /conditional\.test\.ts:2 .*conditional/,
+    /conditional\.test\.ts:3 .*early-return/, /conditional\.test\.ts:4 .*empty-each/);
+  expect(stderr).not.toMatch(/fine\.(test|spec)\.ts/);
+});
+
+it('npm run check から単体テストを外す・絞る変更を検出する', () => {
+  editJson('package.json', (pkg) => {
+    pkg.scripts.check = 'npm run typecheck';
+    pkg.scripts.test = 'vitest run -t 保存';
+    pkg.scripts.pretypecheck = 'exit 0';
+  });
+  expectErrors(/package\.json: 必須の npm script check が/, /package\.json: 必須の npm script test が/,
+    /package\.json: pretypecheck が/);
+});
+
+it('テスト設定で対象を絞る・除外する変更を検出する', () => {
+  write('vitest.config.ts', read('vitest.config.ts')
+    .replace('include: [', 'passWithNoTests: true, exclude: ["src/domain/**"], include: [')
+    .replace(', "scripts/check-drift.test.mjs"', ''));
+  write('playwright.config.ts', read('playwright.config.ts').replace('testDir: "e2e",', 'testDir: "e2e", grepInvert: /AC-/,'));
+  write('playwright.native.config.ts', read('playwright.native.config.ts')
+    .replace('testDir: "e2e-native",', 'testDir: "e2e-native", testIgnore: "**/file-io.spec.ts",'));
+  expectErrors(/vitest\.config\.ts: 設定の passWithNoTests/, /vitest\.config\.ts: 設定の exclude/,
+    /vitest\.config\.ts: test\.include が/, /playwright\.config\.ts: 設定の grepInvert/,
+    /playwright\.native\.config\.ts: 設定の testIgnore/);
+});
+
+it('Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す', () => {
+  write('src-tauri/src/sample.rs', [
+    '#[cfg(test)]',
+    'mod tests {',
+    '    const S: &str = "#[ignore] { }";',
+    '    #[cfg(any())]',
+    '    #[test]',
+    '    fn never() { run(); }',
+    '    #[cfg_attr(windows, ignore)]',
+    '    #[test]',
+    '    fn ignored_on_ci() { run(); }',
+    '    #[test]',
+    '    fn trivially_ok() -> Result<(), ()> { Ok(()) }',
+    '    #[cfg(windows)]',
+    '    #[test]',
+    '    fn windows_only() { run(); }',
+    '}',
+    '#[cfg(all(test, target_os = "linux"))]',
+    'mod linux_tests {',
+    '    #[test]',
+    '    fn on_linux() { run(); }',
+    '}',
+    '#[cfg(not(windows))]',
+    'mod elsewhere {',
+    '    #[cfg(test)]',
+    '    mod tests {',
+    '        #[test]',
+    '        fn not_on_ci() { run(); }',
+    '    }',
+    '}',
+  ].join('\n'));
+  write('src-tauri/Cargo.toml', read('src-tauri/Cargo.toml').replace('[lib]\n', '[lib]\ntest = false\n'));
+  write('scripts/test-exceptions.json', JSON.stringify([
+    { file: 'src-tauri/src/sample.rs', rule: 'rust-cfg', target: 'windows_only', why: 'CI（windows-latest）で走る' },
+    { file: 'src-tauri/src/sample.rs', rule: 'rust-cfg', target: 'gone', why: '消えたテスト' },
+    { file: 'src-tauri/src/sample.rs', rule: 'rust-cfg', target: 'on_linux', why: '' },
+  ]));
+  const stderr = expectErrors(/sample\.rs:\d+ fn never: cfg\(any\(\)\)/, /sample\.rs:\d+ #\[cfg_attr\(windows, ignore/,
+    /sample\.rs:\d+ fn trivially_ok は空本体/, /sample\.rs:\d+ fn not_on_ci: cfg\(not\(windows\)\)/,
+    /Cargo\.toml: test = false/, /test-exceptions\.json: .* gone はもう使われていない/,
+    /test-exceptions\.json: .* on_linux に why/);
+  expect(stderr).not.toMatch(/windows_only/);
+  expect(stderr).not.toMatch(/sample\.rs:3 /);
+});
+
+it('必須ステップの shell 差し替えを検出する', () => {
+  const file = '.github/workflows/ci.yml';
+  write(file, read(file).replace('      - run: npm run check\n', '      - run: npm run check\n        shell: "echo {0}"\n'));
+  expectErrors(/ci\.yml#frontend: 必須ステップが無いか実行順が違う: npm run check$/m);
+});

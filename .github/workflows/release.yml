@@ -29,7 +29,7 @@ defaults:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
 
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +40,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cargo のキャッシュ
         uses: actions/cache@v4
@@ -54,16 +58,11 @@ jobs:
 
       - run: npm ci
 
-      - name: 型チェックとテスト
-        run: npm run check
-
-      - name: Rust のテスト
-        working-directory: src-tauri
-        run: cargo test
-
       - name: バージョンを上げる
         id: bump
-        run: node scripts/bump-version.mjs "${{ inputs.version || inputs.bump }}"
+        env:
+          VERSION_SPEC: ${{ inputs.version || inputs.bump }}
+        run: node scripts/bump-version.mjs "$VERSION_SPEC"
 
       - name: タグの重複を確認
         run: |
@@ -72,6 +71,26 @@ jobs:
             echo "::error::$tag は既にある。version を指定し直すこと。"
             exit 1
           fi
+
+      # PR で版を上げていて bump が何も書かなかった場合も、確定した版で全検査を通す。
+      - name: 型チェックとテスト
+        run: npm run check
+      - run: npm run lint
+      - run: npm run check:drift
+      - run: npm run build
+      - run: npm run check:bundle
+
+      - name: Rust のテスト
+        working-directory: src-tauri
+        run: cargo test --locked
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - run: npx playwright install chromium
+      - run: npm run e2e
+      - run: npm run e2e:native:build
+      - run: npm run e2e:native
 
       - name: インストーラをビルド
         run: npm run tauri:build
