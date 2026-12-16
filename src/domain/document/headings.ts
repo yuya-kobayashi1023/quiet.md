@@ -18,6 +18,7 @@ export { HEADING_ID_PREFIX, type Heading } from "./types";
 
 export interface Slugger {
   (text: string): string;
+  has(id: string): boolean;
   clone(): Slugger;
 }
 
@@ -37,6 +38,7 @@ function createSlugger(initial?: Map<string, number>): Slugger {
     seen.set(id, 0);
     return id;
   }) as Slugger;
+  fn.has = (id: string) => seen.has(id);
   fn.clone = () => createSlugger(seen);
   return fn;
 }

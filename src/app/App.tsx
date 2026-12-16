@@ -1340,7 +1340,7 @@ export function App() {
 
   const problem = session?.problem ?? null;
   const problemActions = useMemo(() => {
-    if (!problem) return [];
+    if (!problem || !sessionPath) return [];
     const copy = () =>
       void handleProblem(async () => {
         const current = documentService.session;
@@ -1367,7 +1367,7 @@ export function App() {
         ];
       // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
       case "recovered": {
-        const path = session.path;
+        const path = sessionPath;
         const discard = () => void handleProblem(async () => {
           const text = await documentService.discardRecovered();
           if (text == null) return;
@@ -1384,7 +1384,7 @@ export function App() {
         ];
       }
     }
-  }, [problem, closeDocument, handleProblem, showToast]);
+  }, [problem, sessionPath, closeDocument, handleProblem, showToast]);
 
   return (
     <>

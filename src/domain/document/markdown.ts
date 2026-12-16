@@ -555,6 +555,21 @@ export function renderMarkdownSections(
       continue;
     }
 
+    // 既出の見出し id と重ならないセクションでは Map の全コピー（O(N^2)）を避ける。
+    let mayCollide = false;
+    for (const h of standalone.headings) {
+      if (globalSlug.has(h.id)) {
+        mayCollide = true;
+        break;
+      }
+    }
+
+    if (!mayCollide) {
+      for (const h of standalone.headings) globalSlug(h.text);
+      rendered.push({ startLine: section.startLine, html: standalone.html });
+      continue;
+    }
+
     const beforeSlug = globalSlug.clone();
     let collided = false;
     for (const h of standalone.headings) {

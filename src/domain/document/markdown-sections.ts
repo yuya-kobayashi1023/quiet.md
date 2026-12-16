@@ -17,11 +17,53 @@ export interface MarkdownSection {
   startOffset: number;
 }
 
-/** リンク参照定義（`[id]: url`、引用・リスト内を含む）は文書全体から参照されうるため分割対象外にする。 */
-const LINK_REF_DEF =
-  /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*\[[^\]]+\]:/m;
-/** GFM 脚注（`[^1]` / `[^1]:`）も文書全体を参照しうるため分割対象外にする。 */
+/** GFM 脚注（`[^1]` / `[^1]:`）は文書全体を参照しうるため分割対象外にする。 */
 const FOOTNOTE_SYNTAX = /\[\^/;
+/** CommonMark §4.7 のリンク参照ラベル長上限（999 文字）＋改行・エスケープ余裕。 */
+const MAX_LINK_LABEL_SCAN = 1024;
+
+/**
+ * 位置 `pos`（`[` の位置）から CommonMark リンク参照定義（`[label]:`）が始まりうるかを
+ * バックスラッシュエスケープ（`\]`, `\\`）と複数行ラベルを含めて線形走査で保守的に判定する。
+ */
+function startsLinkRefDef(text: string, pos: number): boolean {
+  if (pos >= text.length || text.charCodeAt(pos) !== 91 /* [ */) return false;
+  const limit = Math.min(text.length, pos + 1 + MAX_LINK_LABEL_SCAN);
+  let i = pos + 1;
+  let hasNonSpace = false;
+  let sawNewline = false;
+
+  while (i < limit) {
+    const c = text.charCodeAt(i);
+    if (c === 92 /* \ */) {
+      // エスケープされた文字（`\]`, `\\`, `\[` 等）は 2 文字まとめて進める。
+      hasNonSpace = true;
+      sawNewline = false;
+      i += 2;
+      continue;
+    }
+    if (c === 91 /* [ */) {
+      // エスケープされていない `[` はリンクラベルに含められない（CommonMark §4.7）。
+      return false;
+    }
+    if (c === 93 /* ] */) {
+      return hasNonSpace && i + 1 < text.length && text.charCodeAt(i + 1) === 58 /* : */;
+    }
+    if (c === 10 /* \n */) {
+      // 空行でリンクラベルは途切れる。
+      if (sawNewline) return false;
+      sawNewline = true;
+      i++;
+      continue;
+    }
+    if (c !== 32 && c !== 9 && c !== 13) {
+      hasNonSpace = true;
+      sawNewline = false;
+    }
+    i++;
+  }
+  return false;
+}
 
 /** 0〜3 個の半角空白を読み飛ばした開始位置を返す。4 個以上またはタブなら -1。 */
 function skipIndent3(text: string, start: number, end: number): number {
@@ -211,7 +253,7 @@ function isSafeBlankSplitStart(text: string, start: number, end: number): boolea
  * フェンスなど、分割境界でフェンス開閉や参照解決の意味が変わりうる文書は安全に単一セクションへフォールバックする。
  */
 export function splitMarkdownSections(body: string): MarkdownSection[] {
-  if (body.length === 0 || LINK_REF_DEF.test(body) || FOOTNOTE_SYNTAX.test(body)) {
+  if (body.length === 0 || FOOTNOTE_SYNTAX.test(body)) {
     return [{ text: body, startLine: 1, startOffset: 0 }];
   }
 
@@ -244,6 +286,11 @@ export function splitMarkdownSections(body: string): MarkdownSection[] {
       const blank = isBlankLine(body, cursor, contentEnd);
       if (!blank) {
         const innerStart = skipContainerPrefixes(body, cursor, contentEnd);
+        // リンク参照定義（引用・リスト内・エスケープ `\]`・複数行ラベル含む）は文書全体から
+        // 参照されうるため、全文解析へフォールバックする。
+        if (startsLinkRefDef(body, innerStart)) {
+          return [{ text: body, startLine: 1, startOffset: 0 }];
+        }
         // HTML ブロックは内部のフェンス・見出し解釈を抑止するため全文解析へフォールバックする。
         if (startsHtmlBlock(body, innerStart, contentEnd)) {
           return [{ text: body, startLine: 1, startOffset: 0 }];

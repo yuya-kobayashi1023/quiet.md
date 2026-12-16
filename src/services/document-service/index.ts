@@ -321,6 +321,7 @@ export class DocumentService {
     if (session.text === text) {
       if (pending?.wasClean && session.saveState === "dirty") {
         this.patchSession({ saveState: "clean" });
+        void this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
       return;
     }
@@ -456,7 +457,13 @@ export class DocumentService {
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
       const textChanged = current.text !== snapshot;
-      const stillDirty = textChanged || this.hasPendingEditFor(current.path);
+      const hasPending = this.hasPendingEditFor(current.path);
+      const stillDirty = textChanged || hasPending;
+      // 未同期分（pendingEdit）を除く session.text が保存完了していれば、
+      // 変換が取り消されて元の session.text へ戻ったときに clean へ戻せるよう更新する。
+      if (!textChanged && hasPending && this.pendingEdit) {
+        this.pendingEdit.wasClean = true;
+      }
       this.patchSession({
         revision,
         saveState: stillDirty ? "dirty" : "clean",

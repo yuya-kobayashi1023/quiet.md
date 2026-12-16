@@ -171,4 +171,71 @@ for (const mode of ["Live", "Source"] as const) {
     await app.openNote("scratch.md");
     await expect(app.editor).toContainText("にほんご");
   });
+
+  test(`AC-K-3 AC-K-4 AC-Q-8: フォーカス・タイプライター有効下でも変換途中の blur 保存後の後続入力が外部変更で消えない（${mode}）`, async ({
+    app,
+    page,
+  }) => {
+    if (mode === "Source") await app.useSourceEditing();
+    await openWith(app, "alpha\n\nsecond paragraph\n", 1);
+    // PR #63 のフォーカス・タイプライターモードを両方有効にして回帰も同時に確かめる。
+    await page.keyboard.press("F8");
+    await page.keyboard.press("F9");
+    await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(1);
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "き", selectionStart: 1, selectionEnd: 1 });
+    await expect(app.editor).toContainText("alphaき");
+    await expect(app.dirtyDot).toHaveCount(1);
+
+    // 変換途中に window blur で保存完了（clean）→ 同じ変換のまま「今日」へ更新する。
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    await cdp.send("Input.imeSetComposition", { text: "今日", selectionStart: 2, selectionEnd: 2 });
+    await expect(app.editor).toContainText("alpha今日");
+    await expect(app.dirtyDot).toHaveCount(1);
+
+    // 外部変更が届いても黙って再読込されず、競合バナーが出て「今日」が残る。
+    await externalChange(page, "outside\n");
+    const banner = page.getByRole("alert");
+    await expect(banner).toBeVisible();
+    await expect(app.editor).toContainText("alpha今日");
+  });
+
+  test(`AC-K-2 AC-Q-8: 先行自動保存の完了後に変換を取り消すと clean に戻り、次の外部変更で誤競合しない（${mode}）`, async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date("2026-12-16T09:00:00Z") });
+    await page.goto("/");
+    const app = new QuietApp(page);
+    await expect(app.editor).toBeVisible();
+    await app.expandSidebar();
+    if (mode === "Source") await app.useSourceEditing();
+    await openWith(app, "alpha\n\nsecond paragraph\n", 1);
+    await page.keyboard.press("F8");
+    await page.keyboard.press("F9");
+    await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(1);
+    await page.clock.pauseAt(new Date("2026-12-16T10:00:00Z"));
+
+    // 通常入力（700ms 自動保存予約）の直後に変換を開始し、先行の自動保存完了まで時計を進める。
+    await page.keyboard.type("!");
+    await expect(app.dirtyDot).toHaveCount(1);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "き", selectionStart: 1, selectionEnd: 1 });
+    await expect(app.editor).toContainText("alpha!き");
+
+    // 700ms 自動保存の完了後に変換を取消（空文字で composition 終了）する。
+    await page.clock.runFor(750);
+    await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    await cdp.send("Input.insertText", { text: "" });
+    await page.clock.runFor(50);
+    await expect(app.editor).not.toContainText("alpha!き");
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    // すでに保存済みと一致しているため、次の外部変更は誤競合せず正常に再読込される。
+    await externalChange(page, "reloaded-after-cancel\n");
+    await expect(app.editor).toContainText("reloaded-after-cancel");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
 }

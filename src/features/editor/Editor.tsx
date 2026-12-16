@@ -165,6 +165,8 @@ export function Editor({
       emitCursor(instance);
     };
 
+    const readBody = () => instance.state.doc.toString();
+
     const extensions: Extension[] = [
       ...coreExtensions(),
       liveCompartment.current.of([]),
@@ -249,9 +251,11 @@ export function Editor({
           update.view.composing ||
           update.transactions.some((tr) => tr.isUserEvent("input.type.compose"));
         if (isComposing) {
-          if (update.docChanged && !pendingComposeChange) {
+          if (update.docChanged) {
             pendingComposeChange = true;
-            callbacks.current.onPendingChange?.(() => update.view.state.doc.toString());
+            // 変換途中の blur/flush 保存でサービス側が pendingEdit を消費したあとも、
+            // 同じ変換の後続更新で再登録して dirty 保護を戻せるよう毎回通知する（既登録なら O(1) no-op）。
+            callbacks.current.onPendingChange?.(readBody);
           }
           return;
         }

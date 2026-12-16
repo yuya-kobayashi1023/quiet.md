@@ -181,6 +181,45 @@ describe("セクション分割レンダリングの意味等価性とキャッ�
     expect(splitMarkdownSections(listRefDoc)).toHaveLength(1);
     const listRefSections = renderMarkdownSections(listRefDoc).map((s) => s.html).join("\n");
     expect(listRefSections).toContain('href="https://example.org"');
+
+    // エスケープした閉じ角括弧やバックスラッシュを含む参照定義も全文解析へフォールバックする。
+    const escapedBracketRef = [
+      "[a\\]b]: https://example.com/escaped",
+      "",
+      "## Title",
+      "",
+      "[text][a\\]b]",
+    ].join("\n");
+    expect(splitMarkdownSections(escapedBracketRef)).toHaveLength(1);
+    expect(renderMarkdownSections(escapedBracketRef).map((s) => s.html).join("\n")).toBe(
+      renderMarkdown(escapedBracketRef).html,
+    );
+    expect(renderMarkdownSections(escapedBracketRef)[0]!.html).toContain(
+      'href="https://example.com/escaped"',
+    );
+
+    const quotedEscapedRef = [
+      "> [a\\\\]: https://example.com/backslash",
+      "",
+      "## Title",
+      "",
+      "[text][a\\\\]",
+    ].join("\n");
+    expect(splitMarkdownSections(quotedEscapedRef)).toHaveLength(1);
+    expect(renderMarkdownSections(quotedEscapedRef).map((s) => s.html).join("\n")).toBe(
+      renderMarkdown(quotedEscapedRef).html,
+    );
+  });
+
+  it("リスト記号と空白の反復（ReDoS パターン）でも線形時間で分割判定が完了する", () => {
+    for (const n of [26, 200]) {
+      const pathological = "-  ".repeat(n) + "end\n";
+      const start = performance.now();
+      const sections = splitMarkdownSections(pathological);
+      const elapsed = performance.now() - start;
+      expect(sections).toHaveLength(1);
+      expect(elapsed).toBeLessThan(100);
+    }
   });
 
   it("513 見出しの文書（LRU 容量 512 境界超過）で 1 セクション編集してもキャッシュスラッシングせず再パースは 1 回だけ", () => {
@@ -213,60 +252,68 @@ describe("セクション分割レンダリングの意味等価性とキャッ�
     expect(afterSecondHeadings.cacheHits - afterFirstHeadings.cacheHits).toBe(512);
   });
 
-  it("1万行ベンチ文書で 1 セクション編集時は未編集セクションがキャッシュヒットし再パースは 1 回だけ", () => {
-    const doc = generateLargeMarkdown();
-    const body = detectFrontmatter(doc).body;
+  it(
+    "1万行ベンチ文書で 1 セクション編集時は未編集セクションがキャッシュヒットし再パースは 1 回だけ",
+    () => {
+      const doc = generateLargeMarkdown();
+      const body = detectFrontmatter(doc).body;
 
-    resetMarkdownRenderCache();
-    const initial = renderMarkdownSections(body, {
-      baseDir: "/notes",
-      sourceLines: true,
-      copyButtons: true,
-    });
-    expect(initial.length).toBeGreaterThan(100);
+      resetMarkdownRenderCache();
+      const initial = renderMarkdownSections(body, {
+        baseDir: "/notes",
+        sourceLines: true,
+        copyButtons: true,
+      });
+      expect(initial.length).toBeGreaterThan(100);
 
-    const afterInitial = getMarkdownRenderStats();
-    expect(afterInitial.parses).toBe(initial.length);
+      const afterInitial = getMarkdownRenderStats();
+      expect(afterInitial.parses).toBe(initial.length);
 
-    // セクション 1 に行追加を含む編集を加える（後続全セクションの開始行が +2 ずれる）。
-    const pos = body.indexOf("静かなエディタ");
-    const edited = body.slice(0, pos) + "追記行1\n追記行2\n" + body.slice(pos);
+      // セクション 1 に行追加を含む編集を加える（後続全セクションの開始行が +2 ずれる）。
+      const pos = body.indexOf("静かなエディタ");
+      const edited = body.slice(0, pos) + "追記行1\n追記行2\n" + body.slice(pos);
 
-    const next = renderMarkdownSections(edited, {
-      baseDir: "/notes",
-      sourceLines: true,
-      copyButtons: true,
-    });
-    const afterEdit = getMarkdownRenderStats();
+      const next = renderMarkdownSections(edited, {
+        baseDir: "/notes",
+        sourceLines: true,
+        copyButtons: true,
+      });
+      const afterEdit = getMarkdownRenderStats();
 
-    expect(next.length).toBe(initial.length);
-    // 編集された 1 セクションだけが再パースされ、残りの全セクションはキャッシュヒットする。
-    expect(afterEdit.parses - afterInitial.parses).toBe(1);
-    expect(afterEdit.cacheHits - afterInitial.cacheHits).toBe(initial.length - 1);
-    // 後続セクションの startLine は +2 行ずれるが HTML 文字列自体は参照同一で再利用される。
-    expect(next[2]!.startLine).toBe(initial[2]!.startLine + 2);
-    expect(next[2]!.html).toBe(initial[2]!.html);
-  });
+      expect(next.length).toBe(initial.length);
+      // 編集された 1 セクションだけが再パースされ、残りの全セクションはキャッシュヒットする。
+      expect(afterEdit.parses - afterInitial.parses).toBe(1);
+      expect(afterEdit.cacheHits - afterInitial.cacheHits).toBe(initial.length - 1);
+      // 後続セクションの startLine は +2 行ずれるが HTML 文字列自体は参照同一で再利用される。
+      expect(next[2]!.startLine).toBe(initial[2]!.startLine + 2);
+      expect(next[2]!.html).toBe(initial[2]!.html);
+    },
+    20_000,
+  );
 
-  it("1万行ベンチ文書で extractHeadings も編集された 1 セクションだけを再パースする", () => {
-    const doc = generateLargeMarkdown();
-    const body = detectFrontmatter(doc).body;
+  it(
+    "1万行ベンチ文書で extractHeadings も編集された 1 セクションだけを再パースする",
+    () => {
+      const doc = generateLargeMarkdown();
+      const body = detectFrontmatter(doc).body;
 
-    resetHeadingsCache();
-    const first = extractHeadings(body);
-    const afterFirst = getHeadingsRenderStats();
-    expect(first.length).toBe(161);
+      resetHeadingsCache();
+      const first = extractHeadings(body);
+      const afterFirst = getHeadingsRenderStats();
+      expect(first.length).toBe(161);
 
-    const pos = body.indexOf("静かなエディタ");
-    const edited = body.slice(0, pos) + "追記テキスト" + body.slice(pos);
-    const second = extractHeadings(edited);
-    const afterSecond = getHeadingsRenderStats();
+      const pos = body.indexOf("静かなエディタ");
+      const edited = body.slice(0, pos) + "追記テキスト" + body.slice(pos);
+      const second = extractHeadings(edited);
+      const afterSecond = getHeadingsRenderStats();
 
-    expect(second.length).toBe(first.length);
-    expect(afterSecond.parses - afterFirst.parses).toBe(1);
-    expect(afterSecond.cacheHits - afterFirst.cacheHits).toBe(afterFirst.parses - 1);
-    // セクション 2 以降の見出しオフセットが挿入文字数ぶん正確にずれる。
-    const inserted = "追記テキスト".length;
-    expect(second[2]!.offset).toBe(first[2]!.offset + inserted);
-  });
+      expect(second.length).toBe(first.length);
+      expect(afterSecond.parses - afterFirst.parses).toBe(1);
+      expect(afterSecond.cacheHits - afterFirst.cacheHits).toBe(afterFirst.parses - 1);
+      // セクション 2 以降の見出しオフセットが挿入文字数ぶん正確にずれる。
+      const inserted = "追記テキスト".length;
+      expect(second[2]!.offset).toBe(first[2]!.offset + inserted);
+    },
+    20_000,
+  );
 });

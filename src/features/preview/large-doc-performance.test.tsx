@@ -565,4 +565,117 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
       view.destroy();
     }
   });
+
+  it("IME 変換途中の flush 保存後に同じ変換で後続入力しても再 dirty 化され、外部変更や遅延 IO 切替で失われない", async () => {
+    vi.useFakeTimers();
+    setFallbackDelay(0);
+    resetFallback();
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    let editorView: EditorView | null = null;
+    root = createRoot(host);
+
+    const renderEditor = () => {
+      const state = service.store.get();
+      act(() => {
+        root!.render(
+          <Editor
+            documentKey={`${state.loadId}:${state.session!.path}`}
+            initialText={state.session!.text}
+            fontSize={15}
+            tabWidth={2}
+            lineWrap
+            spellCheck={false}
+            halfWidthAscii
+            halfWidthSeparators={false}
+            onChange={(text) => service.edit(text)}
+            onPendingChange={(readBody) =>
+              service.markPendingEdit(state.session!.path, state.loadId, readBody)
+            }
+            onCursorChange={vi.fn()}
+            onReady={(v) => {
+              editorView = v;
+            }}
+          />,
+        );
+      });
+    };
+
+    renderEditor();
+    const loadId1 = service.store.get().loadId;
+    const basePos = editorView!.state.doc.length;
+
+    // 1. 変換中「き」→ window blur 相当の flush() で途中保存完了（clean）→ 同じ変換を「今日」へ更新。
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: basePos, to: basePos, insert: "き" },
+      selection: { anchor: basePos + 1 },
+      userEvent: "input.type.compose",
+    });
+    await service.flush();
+    expect(service.session?.saveState).toBe("clean");
+    expect((await native.readDocument("/notes/a.md")).content).toContain("き");
+
+    editorView!.dispatch({
+      changes: { from: basePos, to: basePos + 1, insert: "今日" },
+      selection: { anchor: basePos + 2 },
+      userEvent: "input.type.compose",
+    });
+    expect(service.session?.saveState).toBe("dirty");
+
+    // そのまま外部変更が届いても自動再読込されず conflict で「今日」を守る。
+    externalWrite("/notes/a.md", "outside\n");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(loadId1);
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toContain("今日");
+
+    // 2. compositionend 直後（0ms タイマー前）でも同様に外部変更で自動再読込されない。
+    await service.reloadFromDisk();
+    renderEditor();
+    const loadId2 = service.store.get().loadId;
+    const basePos2 = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: basePos2, to: basePos2, insert: "き" },
+      selection: { anchor: basePos2 + 1 },
+      userEvent: "input.type.compose",
+    });
+    await service.flush();
+    editorView!.dispatch({
+      changes: { from: basePos2, to: basePos2 + 1, insert: "今日" },
+      selection: { anchor: basePos2 + 2 },
+      userEvent: "input.type.compose",
+    });
+    editorView!.contentDOM.dispatchEvent(new Event("compositionend"));
+    externalWrite("/notes/a.md", "outside2\n");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(loadId2);
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toContain("今日");
+
+    // 3. 10ms IO 遅延で open("/notes/b.md") 開始 1ms 後に同じ変換を「き」→「今日」へ更新しても「今日」が保存される。
+    await service.reloadFromDisk();
+    renderEditor();
+    const basePos3 = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: basePos3, to: basePos3, insert: "き" },
+      selection: { anchor: basePos3 + 1 },
+      userEvent: "input.type.compose",
+    });
+    setFallbackDelay(10);
+    const switching = service.open("/notes/b.md");
+    await vi.advanceTimersByTimeAsync(1);
+    editorView!.dispatch({
+      changes: { from: basePos3, to: basePos3 + 1, insert: "今日" },
+      selection: { anchor: basePos3 + 2 },
+      userEvent: "input.type.compose",
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    await switching;
+    setFallbackDelay(0);
+    expect(service.session?.path).toBe("/notes/b.md");
+    expect((await native.readDocument("/notes/a.md")).content).toContain("今日");
+  });
 });
