@@ -55,6 +55,7 @@ export class DocumentService {
   private recoveryChain: Promise<void> = Promise.resolve();
   private openRequest = 0;
   private reloadRequest = 0;
+  private lastNotification: { revision: DiskRevision } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -371,32 +372,38 @@ export class DocumentService {
       const revision = error.code === "CONFLICT"
         ? await native.documentRevision(session.path).catch(() => null)
         : null;
-      if (
-        this.store.get().loadId !== loadId ||
-        this.session?.path !== session.path ||
-        this.session.saveState === "missing" ||
-        this.session.saveState === "conflict"
-      )
-        return;
-      const problem: DocumentProblem =
-        error.code === "CONFLICT"
-          ? { kind: "conflict", message: error.message }
-          : error.code === "NOT_FOUND"
-            ? { kind: "missing", message: error.message }
-            : { kind: "save_error", message: error.message };
+      // 照会中に再読込や「自分の変更を残す」で保存の基準版が替わったら旧結果は使わない。
+      const currentSave = () => {
+        const { loadId: id, session: latest } = this.store.get();
+        if (id !== loadId || latest?.path !== session.path || latest.revision !== session.revision) {
+          return null;
+        }
+        return latest;
+      };
+      const current = currentSave();
+      if (!current || current.saveState === "missing") return;
+      // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
+      if (current.saveState !== "conflict") {
+        const problem: DocumentProblem =
+          error.code === "CONFLICT"
+            ? { kind: "conflict", message: error.message }
+            : error.code === "NOT_FOUND"
+              ? { kind: "missing", message: error.message }
+              : { kind: "save_error", message: error.message };
 
-      this.cancelAutosave();
-      this.store.set((prev) => ({
-        ...prev,
-        incoming: revision ? { revision } : null,
-        session: prev.session && { ...prev.session, saveState: problem.kind, problem },
-      }));
-
-      // 失敗しても dirty content は memory に残る（file-lifecycle.md §6）。
-      const { session: current } = this.store.get();
-      if (current) {
-        await this.queueRecovery(() => native.writeRecoverySnapshot(current.path, current.text)).catch(() => {});
+        this.cancelAutosave();
+        this.store.set((prev) => ({
+          ...prev,
+          incoming: revision ? { revision } : null,
+          session: { ...current, saveState: problem.kind, problem },
+        }));
       }
+
+      // 先に退避や競合解消が済んだら snapshot を復活させず、未解決なら最新の追記まで残す。
+      await this.queueRecovery(async () => {
+        const latest = currentSave();
+        if (latest) await native.writeRecoverySnapshot(latest.path, latest.text);
+      }).catch(() => {});
     }
   }
 
@@ -456,6 +463,8 @@ export class DocumentService {
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
     const { session, incoming } = this.store.get();
     if (!session || session.path !== path) return;
+    // 同じ版に戻った通知も、再読込の開始後に届いたことが分かるようにする。
+    this.lastNotification = { revision };
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
     if (known?.contentHash === revision.contentHash) return;
@@ -537,12 +546,19 @@ export class DocumentService {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
+    const before = this.lastNotification;
     const doc = await native.readDocument(session.path);
-    if (request !== this.reloadRequest || this.session !== session) return;
+    // 読込・退避中に通知が来た場合、直前の競合と同じ版でも読んだ本文とは異なり得る。
+    const stillCurrent = () =>
+      request === this.reloadRequest &&
+      this.session === session &&
+      (this.lastNotification === before ||
+        this.lastNotification?.revision.contentHash === doc.revision.contentHash);
+    if (!stillCurrent()) return;
     // 退避に失敗したときや、退避中に追記されたときは、画面の本文を置き換えない。
     if (session.saveState !== "clean") {
       if (!(await this.setAside(session))) return;
-      if (request !== this.reloadRequest || this.session !== session) return;
+      if (!stillCurrent()) return;
     }
     this.clearTimers();
     this.store.set({
