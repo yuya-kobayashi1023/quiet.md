@@ -216,6 +216,51 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
     expect(onChange.mock.calls[0]![0]).toContain("日本語静かなエディタ");
   });
 
+  it("compositionend の 0ms 同期より後に最後の compose トランザクションが届いても、次の入力や blur を待たずに同期される", () => {
+    vi.useFakeTimers();
+    const onChange = vi.fn();
+    const onPendingChange = vi.fn();
+    let editorView: EditorView | null = null;
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        <Editor
+          documentKey="1:/notes/late-compose.md"
+          initialText="静かなエディタ"
+          fontSize={15}
+          tabWidth={2}
+          lineWrap
+          spellCheck={false}
+          halfWidthAscii
+          halfWidthSeparators={false}
+          onChange={onChange}
+          onPendingChange={onPendingChange}
+          onCursorChange={vi.fn()}
+          onReady={(v) => {
+            editorView = v;
+          }}
+        />,
+      );
+    });
+    onChange.mockClear();
+
+    // 確定のトランザクションより先に compositionend と 0ms 同期が済んでしまう順序。
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.contentDOM.dispatchEvent(new Event("compositionend"));
+    vi.advanceTimersByTime(10);
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    editorView!.dispatch({
+      changes: { from: 0, insert: "日本語" },
+      selection: { anchor: 3 },
+      userEvent: "input.type.compose",
+    });
+    expect(onPendingChange).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0]![0]).toBe("日本語静かなエディタ");
+  });
+
   it("通常文字入力時に fullwidth-input が全文の doc.toString() を生成しない", () => {
     const body = detectFrontmatter(generateLargeMarkdown({ sections: 10 })).body;
     const view = new EditorView({

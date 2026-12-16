@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   countCharacters,
   countWords,
@@ -212,14 +212,22 @@ describe("セクション分割レンダリングの意味等価性とキャッ�
   });
 
   it("リスト記号と空白の反復（ReDoS パターン）でも線形時間で分割判定が完了する", () => {
-    for (const n of [26, 200]) {
+    // 実時間ではなく文字走査回数（charCodeAt 呼び出し数）で線形性を確かめる（G-023 は決定論的）。
+    const countScans = (n: number): number => {
       const pathological = "-  ".repeat(n) + "end\n";
-      const start = performance.now();
-      const sections = splitMarkdownSections(pathological);
-      const elapsed = performance.now() - start;
-      expect(sections).toHaveLength(1);
-      expect(elapsed).toBeLessThan(100);
-    }
+      const spy = vi.spyOn(String.prototype, "charCodeAt");
+      try {
+        expect(splitMarkdownSections(pathological)).toHaveLength(1);
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const small = countScans(2000);
+    const large = countScans(8000);
+    expect(small).toBeGreaterThan(0);
+    // 入力 4 倍で走査回数もほぼ 4 倍（二乗なら 16 倍）。定数項の分を見込んで 5 倍未満とする。
+    expect(large / small).toBeLessThan(5);
   });
 
   it("513 見出しの文書（LRU 容量 512 境界超過）で 1 セクション編集してもキャッシュスラッシングせず再パースは 1 回だけ", () => {
