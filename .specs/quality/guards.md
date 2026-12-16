@@ -134,21 +134,22 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 場所: `src/app/App.test.tsx::購読の Promise が解決する前に unmount されても`, `src/app/App.test.tsx::StrictMode の再マウントで初回の購読がリークせず`
 - 防ぐもの: `onFileChange` などの購読の Promise が解決する前に cleanup が走ったとき、解除関数が呼ばれずに購読が残り、イベントが二重に発火すること（StrictMode の再マウントで顕在化）
 - きっかけ: PR #40
-- 意図: 同じパターン（Promise で返る解除関数を useEffect で扱う）の購読は `WindowControls.tsx` と App にあり、片方だけ直す事故を止める。**他の購読箇所へは未展開**（下の「棚卸しで見つけた点」）
+- 範囲: PR #40 で、App 以外の Promise 型購読（`WindowControls.tsx` の `onWindowMaximizeChange`、`use-document-close.tsx` の `onWindowClose`）も実装は対応済み。ただしリークを固定するテストがあるのは App のみで、この 2 箇所にはまだ無い
+- 意図: 同じパターン（Promise で返る解除関数を useEffect で扱う）の購読を、片方だけ直す事故を止める。
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
 ### G-010 バンドルサイズの上限
-- 種類: CI
-- 状態: 予定
-- 場所: `(なし)`
-- 防ぐもの: 本番バンドルの肥大化（起動時に読む JS の増加）
-- きっかけ: PR #35（チャンク分割とファビコンの修正）。#35 は `vite.config.ts` に `codeSplitting` のグループを足しただけで、サイズの上限もチェックも入れていない（`chunkSizeWarningLimit` も未設定。確認済み）
-- 意図: 現時点では分割の設定があるだけでガードではない。上限を入れるなら、現在の各チャンクのサイズを実測してから決め、`npm run build` の出力を使う G-001 / G-003 の拡張で足す（新しいスクリプトは増やさない）
-- 決定論的: はい（予定）
+- 種類: スクリプト
+- 状態: 有効
+- 場所: `scripts/check-bundle-size.mjs`, `npm run check:bundle`, `.github/workflows/ci.yml#frontend`
+- 防ぐもの: 本番バンドルの肥大化。`dist/` の Entry JS・初期 JS 合計・初期 CSS・最大 JS チャンクの raw バイトが上限を超えたら、原因チャンクを出して CI を落とす（`npm run build` のあとに実行）
+- きっかけ: PR #35（チャンク分割とファビコンの修正。サイズの上限もチェックも入れていなかった）と、v0.1.9 のバンドル監査を受けた PR #42（上限チェックの導入）
+- 意図: 上限は v0.1.9 の実測値に約 11〜15% の余裕を足した値（`BUDGETS`。Entry JS 110 kB / 初期 JS 920 kB / 初期 CSS 32 kB / 最大チャンク 385 kB）。判定は圧縮実装で揺れない raw バイトで行う。依存の追加などで正当に超える場合は、理由を PR に書いて `BUDGETS` を上げる。消してよい条件は無い
+- 決定論的: はい
 - 最終棚卸し: 2026-12-16
-- 統合・削除候補: 予定のまま 2 回棚卸しを越えたら、要否を判断して削除する
+- 統合・削除候補: なし
 
 ### G-011 リリース前の check と cargo test
 - 種類: CI
@@ -220,6 +221,11 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 
 ## 棚卸しで見つけた点（未対応・報告のみ）
 
-- 購読リーク（G-009）と同じパターンの useEffect が他にもあるかは、まだ機械的に確かめていない（lint ルールか単体テストでの横展開候補）
+- 購読リーク（G-009）: 既知の 3 箇所（App・WindowControls・use-document-close）は実装対応済み。今後増える同じパターンの useEffect は機械的に確かめておらず、WindowControls と use-document-close にはリークのテストも無い（lint ルールか単体テストでの横展開候補）
 - テスト名の先頭に AC-ID を付ける規約は、機械では強制していない（`test-strategy.md` §11）
 - `acceptance-criteria.md` の各項目はチェックボックスが空のまま。テストとの対応表は無い
+
+## 棚卸しの検討事項（今回は入れない）
+
+- 逆方向の検出（台帳にないテスト・ガードを見つける）: 今の check-drift は「台帳 → 実体」と、`scripts/`・workflow の job の載せ漏れだけを見る。テストファイルが台帳に無いことは検出しない
+- AC ID の強制: テスト名への AC-ID 付与や、`acceptance-criteria.md` との対応を機械で強制することはしていない
