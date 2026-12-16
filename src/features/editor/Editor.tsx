@@ -38,6 +38,10 @@ interface EditorProps {
   halfWidthAscii: boolean;
   /** 区切り記号（： ； ， ． ～）も半角にする。halfWidthAscii が false なら効かない。 */
   halfWidthSeparators: boolean;
+  /** 執筆中の段落以外を薄く表示する（ADR-034）。表示だけで、文書は変えない。 */
+  focusMode?: boolean;
+  /** 入力中の行を編集ペインの縦中央付近に保つ（ADR-034）。 */
+  typewriterMode?: boolean;
   onChange: (text: string) => void;
   onCursorChange: (info: { line: number; column: number }) => void;
   onReady: (view: EditorView) => void;
@@ -62,6 +66,8 @@ export function Editor({
   spellCheck,
   halfWidthAscii,
   halfWidthSeparators,
+  focusMode = false,
+  typewriterMode = false,
   onChange,
   onCursorChange,
   onReady,
@@ -78,6 +84,8 @@ export function Editor({
   const tabCompartment = useRef(new Compartment());
   const fontCompartment = useRef(new Compartment());
   const halfWidthCompartment = useRef(new Compartment());
+  const focusCompartment = useRef(new Compartment());
+  const typewriterCompartment = useRef(new Compartment());
 
   // 最新の callback を ref 経由で参照する。
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
@@ -156,6 +164,9 @@ export function Editor({
         },
       }),
       baseTheme,
+      // フォーカス・タイプライター（ADR-034）は on のときだけ読み込む（下の effect）。
+      focusCompartment.current.of([]),
+      typewriterCompartment.current.of([]),
       wrapCompartment.current.of(settings.lineWrap ? EditorView.lineWrapping : []),
       tabCompartment.current.of([
         EditorState.tabSize.of(settings.tabWidth),
@@ -253,6 +264,38 @@ export function Editor({
       ),
     });
   }, [halfWidthAscii, halfWidthSeparators]);
+
+  // フォーカス・タイプライター（ADR-034）。既定 off なので、on にしたときだけ読み込む（初期バンドルに含めない）。
+  // Editor を作り直すと Compartment は空に戻るので、documentKey でも掛け直す。
+  useEffect(() => {
+    const compartment = focusCompartment.current;
+    if (!focusMode) {
+      view.current?.dispatch({ effects: compartment.reconfigure([]) });
+      return;
+    }
+    let cancelled = false;
+    void import("./focus-mode").then(({ focusMode: extension }) => {
+      if (!cancelled) view.current?.dispatch({ effects: compartment.reconfigure(extension()) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [documentKey, focusMode]);
+
+  useEffect(() => {
+    const compartment = typewriterCompartment.current;
+    if (!typewriterMode) {
+      view.current?.dispatch({ effects: compartment.reconfigure([]) });
+      return;
+    }
+    let cancelled = false;
+    void import("./typewriter").then(({ typewriter }) => {
+      if (!cancelled) view.current?.dispatch({ effects: compartment.reconfigure(typewriter()) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [documentKey, typewriterMode]);
 
   return <div className="editor-host" ref={host} />;
 }

@@ -56,3 +56,29 @@
 .editor-host .cm-editor {
   height: auto;
 }
+
+/*
+ * フォーカスモード（ADR-034）。執筆中の単位以外の行の文字を --text-subtle にする。
+ *
+ * opacity ではなく色を置き換える。opacity だとライトで 4.5:1 を割り、記号やリンクの色も
+ * 配色ごとに読めなくなる。--text-subtle は全配色・明暗で canvas / editing に 4.5:1 以上
+ * （palettes.test.ts）。子要素（記号・リンク・強調・Live の装飾）も同じ色にそろえる。
+ * 画像は薄めない。
+ *
+ * 選択範囲は単位ごと必ず明るい側に入るので、薄めた行には来ない（domain/document/focus-mode.ts）。
+ * Find bar の検索ヒットは選択範囲として示す（FindBar.tsx）ので、ヒットの行も薄めない。
+ */
+.cm-editor .cm-line.cm-focus-dim,
+.cm-editor .cm-line.cm-focus-dim *,
+.cm-editor .cm-line.cm-focus-dim *::before,
+.cm-editor .cm-line.cm-focus-dim *::after {
+  color: var(--text-subtle) !important;
+}
+
+/*
+ * タイプライターモード（ADR-034）。最後の行も編集ペインの縦中央まで来られるよう、本文の下に余白を足す。
+ * .editor-wrap の 40vh と合わせて半画面ぶん。表示だけで、文書は変えない。
+ */
+.cm-editor.cm-typewriter .cm-content {
+  padding-bottom: 10vh;
+}

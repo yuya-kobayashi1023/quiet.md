@@ -105,3 +105,22 @@ describe("外観の設定（AC-H）", () => {
     expect(document.documentElement.dataset).toMatchObject({ theme: "dark", palette: "olive" });
   });
 });
+
+describe("フォーカス・タイプライター・集中表示（ADR-034 / AC-Q-1 / AC-Q-13）", () => {
+  it("3 つとも既定は off で、切り替えた値は次回起動時にも復元される", async () => {
+    vi.mocked(native.loadAppSettings).mockResolvedValueOnce({ theme: "light" });
+    const service = new SettingsService();
+    await service.load();
+    expect(service.get()).toMatchObject({ focusMode: false, typewriterMode: false, zenMode: false });
+
+    service.update({ focusMode: true, typewriterMode: true, zenMode: true });
+    await service.flush();
+    const saved = vi.mocked(native.saveAppSettings).mock.calls.at(-1)![0];
+    expect(saved).toMatchObject({ focusMode: true, typewriterMode: true, zenMode: true });
+
+    vi.mocked(native.loadAppSettings).mockResolvedValueOnce(saved);
+    const restored = new SettingsService();
+    await restored.load();
+    expect(restored.get()).toMatchObject({ focusMode: true, typewriterMode: true, zenMode: true });
+  });
+});
