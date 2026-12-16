@@ -9,6 +9,13 @@
  *
  * identifier を本番と分けているので、手元で動かしても普段使いの Quiet の設定や
  * single instance とはぶつからない。
+ *
+ * テストは利用者が使っている画面のフォーカスを奪わない（AUTO-110、G-027）。
+ * - 窓は `tauri.e2e.conf.json` の `focus: false` と作業域の外の位置で開き、前面に出さない
+ * - 入力・クリックは CDP（Input.dispatchKeyEvent / dispatchMouseEvent / imeSetComposition）でページへ直接送る。
+ *   OS のキー入力・クリップボード・`bringToFront` は使わない
+ * - Playwright は CDP でページの focus を模すので、窓が前面に無くても DOM の focus と入力は届く
+ * - 「Window を前面に出す」振る舞いは、アプリがページに残す前面化要求の回数（`focusRequests`）で確かめる
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -26,23 +33,50 @@ const EXE = path.resolve("src-tauri/target/debug/quiet-md.exe");
  */
 const CDP_PORT = 9223;
 
-/** CDP の口が開くまで待つ。固定時間ではなく、応答が返るまで問い合わせる。 */
+/** CDP の `/json/list` が返す 1 件。 */
+interface CdpTarget {
+  type: string;
+  url: string;
+}
+
+/** アプリの本体ページの URL（`tauri build` の frontendDist は Windows では http://tauri.localhost から配る）。 */
+const APP_URL = /^https?:\/\/tauri\.localhost\//;
+
+async function cdpTargets(port: number): Promise<CdpTarget[] | null> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`);
+    return res.ok ? ((await res.json()) as CdpTarget[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * アプリの本体ページが CDP の target に現れてから接続する。
+ *
+ * `/json/version` は WebView2 の environment ができた時点で応答するが、wry はその後に
+ * controller を作って最初の画面へ遷移する。その前に connectOverCDP すると、Playwright が
+ * 後から現れるページを取りこぼすことがある（run 49693843897 の「Window が見つからない」）。
+ * 待つのは時間ではなく「type が page で URL がアプリのもの」という状態（G-028）。
+ */
 async function connect(port: number, exited: () => string | null): Promise<Browser> {
   const endpoint = `http://127.0.0.1:${port}`;
-  await expect
-    .poll(
-      async () => {
-        const exit = exited();
-        if (exit) throw new Error(`Quiet が終了した（${exit}）`);
-        try {
-          return (await fetch(`${endpoint}/json/version`)).ok;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 30_000, message: "WebView2 の DevTools Protocol に接続できない" },
-    )
-    .toBe(true);
+  let last: CdpTarget[] | null = null;
+  try {
+    await expect
+      .poll(
+        async () => {
+          const exit = exited();
+          if (exit) throw new Error(`Quiet が終了した（${exit}）`);
+          last = await cdpTargets(port);
+          return last?.some((t) => t.type === "page" && APP_URL.test(t.url)) ?? false;
+        },
+        { timeout: 30_000, message: "WebView2 にアプリのページが現れない" },
+      )
+      .toBe(true);
+  } catch (error) {
+    throw new Error(`${String(error)}\n/json/list: ${JSON.stringify(last)}`, { cause: error });
+  }
   return chromium.connectOverCDP(endpoint);
 }
 
@@ -72,19 +106,34 @@ function appPages(browser: Browser): Page[] {
     .filter((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
 }
 
-/** 最初の本体ページが現れるまで待つ。 */
-async function appPage(browser: Browser): Promise<Page> {
+/** 最初の本体ページが現れるまで待つ。アプリが落ちたらすぐ止め、見つからなければ CDP の target 一覧を出す。 */
+async function appPage(browser: Browser, port: number, exited: () => string | null): Promise<Page> {
   let found: Page | undefined;
-  await expect
-    .poll(
-      () => {
-        found = appPages(browser)[0];
-        return found !== undefined;
-      },
-      { timeout: 30_000, message: "Quiet の Window が見つからない" },
-    )
-    .toBe(true);
+  try {
+    await expect
+      .poll(
+        () => {
+          const exit = exited();
+          if (exit) throw new Error(`Quiet が終了した（${exit}）`);
+          found = appPages(browser)[0];
+          return found !== undefined;
+        },
+        { timeout: 30_000, message: "Quiet の Window が見つからない" },
+      )
+      .toBe(true);
+  } catch (error) {
+    const targets = await cdpTargets(port);
+    throw new Error(`${String(error)}\n/json/list: ${JSON.stringify(targets)}`, { cause: error });
+  }
   return found!;
+}
+
+/**
+ * アプリが「この Window を前面に出す」と決めた回数（`src-tauri/src/window_focus.rs`）。
+ * E2E の設定では OS の前面化をせず、ページにこの回数だけを残す。
+ */
+export function focusRequests(page: Page): Promise<number> {
+  return page.evaluate(() => (window as { __quietFocusRequests?: number }).__quietFocusRequests ?? 0);
 }
 
 export interface NativeFixtures {
@@ -104,8 +153,16 @@ export interface NativeFixtures {
    * 返る QuietApp は新しいプロセスのもの。
    */
   crashAndRelaunch: () => Promise<QuietApp>;
-  /** 終了後にテストデータを用意し、引数なしで前回の Workspace / ノートを開き直す。 */
-  restart: (exit: "close" | "crash", prepare?: () => Promise<void>) => Promise<QuietApp>;
+  /**
+   * 終了後にテストデータを用意し、起動し直す。`target` を渡すとそのパスを引数にして起動する
+   * （エクスプローラーでのダブルクリックと同じ）。渡さなければ前回の Workspace / ノートを開き直す。
+   */
+  restart: (exit: "close" | "crash", prepare?: () => Promise<void>, target?: string) => Promise<QuietApp>;
+  /**
+   * 動いている Quiet に、エクスプローラーから開いたのと同じ形でパスを渡す。
+   * 2 つめのプロセスを引数つきで起動し、single instance が既存のプロセスへ渡して終わるのを待つ。
+   */
+  openExternally: (target: string) => Promise<void>;
   /** E2E 用 identifier の App data（recovery snapshot などが入る）。 */
   appData: string;
 }
@@ -117,7 +174,7 @@ interface Running {
   exited: () => string | null;
 }
 
-type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch" | "restart">;
+type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch" | "restart" | "openExternally">;
 
 /** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
 async function launch(workspace: string | null, log: string[]): Promise<Running> {
@@ -134,7 +191,7 @@ async function launch(workspace: string | null, log: string[]): Promise<Running>
   const running = { child, exited: () => exit } as Running;
   try {
     running.browser = await connect(CDP_PORT, () => exit);
-    const page = await appPage(running.browser);
+    const page = await appPage(running.browser, CDP_PORT, () => exit);
     running.app = new QuietApp(page);
     // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
     // 初回は Rail に畳まれている（ADR-030）。起動し直したときは前回の開閉を引き継ぐ。
@@ -230,7 +287,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         running = await launch(workspace, logs);
         return running.app;
       };
-      const restart: NativeFixtures["restart"] = async (exit, prepare) => {
+      const restart: NativeFixtures["restart"] = async (exit, prepare, target) => {
         const current = running!;
         if (exit === "close") {
           await current.app.page.locator(".window-btn--close").click();
@@ -241,10 +298,29 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         }
         logs.push(`--- ${exit} & restart ---\n`);
         await prepare?.();
-        running = await launch(null, logs);
+        running = await launch(target ?? null, logs);
         return running.app;
       };
-      await use({ app: running.app, windows: () => appPages(running!.browser), crashAndRelaunch, restart });
+      const openExternally = async (target: string) => {
+        const second = spawn(EXE, [target], { stdio: ["ignore", "pipe", "pipe"] });
+        second.stdout?.on("data", (chunk) => logs.push(`[second] ${String(chunk)}`));
+        second.stderr?.on("data", (chunk) => logs.push(`[second] ${String(chunk)}`));
+        const code = await new Promise<number | null>((resolve, reject) => {
+          second.on("exit", resolve);
+          second.on("error", reject);
+        });
+        logs.push(`--- open externally: ${target} (exit ${code}) ---\n`);
+        // 2 つめのプロセスは Window を作らずに引数を渡して終わる（ADR-013）。
+        expect(code).toBe(0);
+        expect(running!.exited()).toBeNull();
+      };
+      await use({
+        app: running.app,
+        windows: () => appPages(running!.browser),
+        crashAndRelaunch,
+        restart,
+        openExternally,
+      });
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("screenshot", {
           body: await running.app.page.screenshot().catch(() => Buffer.alloc(0)),
@@ -261,6 +337,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   windows: async ({ _session }, use) => use(_session.windows),
   crashAndRelaunch: async ({ _session }, use) => use(_session.crashAndRelaunch),
   restart: async ({ _session }, use) => use(_session.restart),
+  openExternally: async ({ _session }, use) => use(_session.openExternally),
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright は依存 fixture が無くても第 1 引数の分割代入を要求する。
   appData: async ({}, use) => {

@@ -532,6 +532,104 @@ requireSteps('e2e.yml', 'web', ['npm ci', ...web]);
 requireSteps('e2e.yml', 'native', ['npm ci', ...native]);
 requireSteps('release.yml', 'release', release);
 
+// 8. 実アプリの E2E が利用者の画面のフォーカスを奪わない（G-027）と、CDP へつなぐ前にアプリのページを待つ（G-028）
+//   - e2e-native/ のコードに、窓の前面化・OS のキー入力・クリップボードの API が無い（AST の名前と文字列で見る。コメントは見ない）
+//   - Frontend（src/ の本体）が Tauri の窓を前面化しない。Rust の前面化は src-tauri/src/window_focus.rs だけが行う
+//   - 新しい窓を作る Rust は focused を指定する（E2E の focus: false を引き継ぐ）
+//   - src-tauri/tauri.e2e.conf.json の窓は focus: false で、隠れた窓でも描画を止めない
+//   - e2e-native/fixtures.ts は connectOverCDP の前に /json/list で type が page のアプリのページを待つ
+//   正当な例外は scripts/test-exceptions.json に { file, rule: "focus-steal", target: 名前, why } で書く。
+const FOCUS_STEALERS = ['bringToFront', 'setFocus', 'set_focus', 'unminimize', 'SetForegroundWindow', 'SendInput',
+  'SendKeys', 'keybd_event', 'mouse_event', 'AppActivate', 'clipboard', 'robotjs', 'nut-js', 'nircmd'];
+const stealerIn = (text) => FOCUS_STEALERS.find((name) => text.toLowerCase().includes(name.toLowerCase()));
+function checkFocusStealers(file, pick) {
+  const source = read(file);
+  const { program } = parseSync(file, source);
+  const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+  const walk = (node) => {
+    const texts = [];
+    if (node.type === 'Identifier' || node.type === 'PrivateIdentifier') texts.push(node.name);
+    if ((node.type === 'Literal' || node.type === 'StringLiteral') && typeof node.value === 'string') texts.push(node.value);
+    if (node.type === 'TemplateElement') texts.push(node.value.cooked ?? node.value.raw ?? '');
+    for (const text of texts) {
+      const hit = pick(text);
+      if (hit && !excepted(file, 'focus-steal', hit)) {
+        errors.push(`${file}:${lineOf(node)} ${hit}: 利用者の画面のフォーカスを奪う API を使っている（focus-steal、G-027）`);
+      }
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+      else if (child?.type) walk(child);
+    }
+  };
+  walk(program);
+}
+for (const f of testFiles('e2e-native', (n) => /\.(?:ts|mts|js|mjs)$/.test(n))) checkFocusStealers(f, stealerIn);
+for (const f of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
+  checkFocusStealers(f, (text) => ['setFocus', 'unminimize', 'requestUserAttention'].find((name) => text === name));
+}
+for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
+  const text = blankRust(read(f));
+  const lineAt = (i) => text.slice(0, i).split('\n').length;
+  if (f !== 'src-tauri/src/window_focus.rs') {
+    for (const m of text.matchAll(/\.\s*(set_focus|unminimize)\s*\(|\b(SetForegroundWindow|SendInput|keybd_event)\b/g)) {
+      const name = m[1] ?? m[2];
+      if (!excepted(f, 'focus-steal', name)) {
+        errors.push(`${f}:${lineAt(m.index)} ${name}: 窓の前面化は window_focus::bring_to_front を通す（focus-steal、G-027）`);
+      }
+    }
+  }
+  for (const m of text.matchAll(/WebviewWindowBuilder::new\s*\(/g)) {
+    if (!/\.focused\s*\(/.test(text)) {
+      errors.push(`${f}:${lineAt(m.index)} WebviewWindowBuilder: focused を指定していない（E2E の focus: false を引き継がない。G-027）`);
+    }
+  }
+}
+{
+  const file = 'src-tauri/tauri.e2e.conf.json';
+  if (!exists(file)) errors.push(`${file} が無い（G-027）`);
+  else {
+    const windows = JSON.parse(read(file)).app?.windows ?? [];
+    if (windows.length === 0) errors.push(`${file}: app.windows が無い（G-027）`);
+    for (const w of windows) {
+      if (w.focus !== false) errors.push(`${file}: 窓 ${w.label} が focus: false でない（起動時に前面へ出る。G-027）`);
+      const disabled = (w.additionalBrowserArgs ?? '').match(/--disable-features=(\S+)/g) ?? [];
+      // --disable-features は最後の 1 つだけが効くので、1 つにまとめる。
+      if (disabled.length !== 1 || !disabled[0].split(/[=,]/).includes('CalculateNativeWinOcclusion')) {
+        errors.push(`${file}: 窓 ${w.label} の --disable-features を 1 つにまとめ、CalculateNativeWinOcclusion を含める（隠れた窓で描画が止まる。G-027）`);
+      }
+    }
+  }
+}
+{
+  const file = 'e2e-native/fixtures.ts';
+  if (!exists(file)) errors.push(`${file} が無い（G-028）`);
+  else {
+    const source = read(file);
+    const { program } = parseSync(file, source);
+    const calls = [];
+    const walk = (node, fn) => {
+      const isFn = FUNCTIONS.includes(node.type) || node.type === 'FunctionDeclaration';
+      const owner = isFn ? node : fn;
+      if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
+        node.callee.property?.name === 'connectOverCDP') calls.push({ call: node, fn: owner });
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item, owner); });
+        else if (child?.type) walk(child, owner);
+      }
+    };
+    walk(program, null);
+    if (calls.length === 0) errors.push(`${file}: connectOverCDP が無い（G-028 の検査対象が消えた）`);
+    if (!source.includes('/json/list')) errors.push(`${file}: /json/list で CDP の target を見ていない（G-028）`);
+    for (const { call, fn } of calls) {
+      const before = fn ? source.slice(fn.start, call.start) : '';
+      if (!/\.type\s*===\s*["']page["']/.test(before)) {
+        errors.push(`${file}:${source.slice(0, call.start).split('\n').length} connectOverCDP の前に、type が page のアプリのページを待っていない（G-028）`);
+      }
+    }
+  }
+}
+
 exceptions.forEach((e, i) => {
   if (!e.why?.trim()) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} に why（意図）が無い`);
   if (!usedExceptions.has(i)) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} はもう使われていない（消す）`);
