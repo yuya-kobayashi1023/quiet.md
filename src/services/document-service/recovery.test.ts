@@ -423,6 +423,99 @@ describe("Crash recovery", () => {
     expect(live()).toBeUndefined();
   });
 
+  /** 保存時の版照会を保留し、先に watcher から競合を通知して終了確認まで進める。 */
+  async function closeDuringLookup() {
+    seedRecovery(A, "古い下書き");
+    const service = new DocumentService();
+    await service.open(A);
+    service.edit("最後の追記");
+    externalWrite(A, "外部版");
+    const revision = await native.documentRevision(A);
+    let finishLookup!: () => void;
+    const lookup = new Promise<void>((resolve) => { finishLookup = resolve; });
+    const query = vi.spyOn(native, "documentRevision").mockImplementationOnce(async () => {
+      await lookup;
+      return revision;
+    });
+    const saving = service.save();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(query).toHaveBeenCalledOnce();
+    await service.handleExternalChange(A, revision);
+    expect(await service.close()).toBe(false);
+    return { service, saving, finishLookup };
+  }
+
+  it.each(["退避前", "退避中", "終了後"])(
+    "AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない（版照会完了は%s）",
+    async (phase) => {
+      const { service, saving, finishLookup } = await closeDuringLookup();
+      if (phase === "退避前") {
+        finishLookup();
+        await saving;
+        expect(live()).toBe("最後の追記");
+      } else if (phase === "退避中") {
+        const discard = native.discardRecoverySnapshot;
+        vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+          finishLookup();
+          // 即時の書込が退避の後ろに並んでから、退避を完了させる。
+          await vi.advanceTimersByTimeAsync(0);
+          await discard(path);
+        });
+      }
+      expect(await service.close(service.session!)).toBe(true);
+      expect(service.session).toBeNull();
+      if (phase === "終了後") finishLookup();
+      await saving;
+      expect(await disk()).toBe("外部版");
+      expect(discarded()).toEqual(["最後の追記"]);
+      expect(live()).toBeUndefined();
+      const next = new DocumentService();
+      await next.open(A);
+      expect(next.session).toMatchObject({ text: "外部版", saveState: "clean" });
+    },
+  );
+
+  it("AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火しても復元候補に戻さない", async () => {
+    const { service, saving, finishLookup } = await closeDuringLookup();
+    finishLookup();
+    await saving;
+    const discard = native.discardRecoverySnapshot;
+    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+      await discard(path);
+    });
+    expect(await service.close(service.session!)).toBe(true);
+    await service.open(A);
+    expect(service.session).toMatchObject({ text: "外部版", saveState: "clean" });
+    expect(live()).toBeUndefined();
+    expect(discarded()).toEqual(["最後の追記"]);
+  });
+
+  it.each(["退避失敗", "取消", "退避中の追記"])(
+    "AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す（%s）",
+    async (reason) => {
+      const { service, saving, finishLookup } = await closeDuringLookup();
+      if (reason === "取消") {
+        finishLookup();
+      } else {
+        const discard = native.discardRecoverySnapshot;
+        vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+          finishLookup();
+          await vi.advanceTimersByTimeAsync(0);
+          if (reason === "退避失敗") throw new native.NativeError("IO_ERROR");
+          service.edit("確認後の入力");
+          await discard(path);
+        });
+        expect(await service.close(service.session!)).toBe(false);
+      }
+      await saving;
+      const text = reason === "退避中の追記" ? "確認後の入力" : "最後の追記";
+      expect(service.session).toMatchObject({ text, saveState: "conflict" });
+      expect(live()).toBe(text);
+      expect(await disk()).toBe("外部版");
+    },
+  );
+
   it("AC-O-1: 保存失敗後の破棄で最新の本文を残せなければ閉じない", async () => {
     const service = new DocumentService();
     await service.open(A);

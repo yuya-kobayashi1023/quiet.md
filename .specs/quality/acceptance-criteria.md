@@ -216,7 +216,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
 - [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`
 - [x] AC-J-7 Save failureを明示通知 — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-7:`
-- [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`
+- [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す`
 - [x] AC-J-9 保存時にline endingを変換しない（LF / CRLFを保持） — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_crlf_on_roundtrip`
 - [x] AC-J-10 保存時にUTF-8 BOMの有無を保持 — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_bom`
 - [x] AC-J-11 保存時に本文を無条件で再整形しない — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`

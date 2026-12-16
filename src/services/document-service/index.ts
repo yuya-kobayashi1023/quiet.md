@@ -155,10 +155,17 @@ export class DocumentService {
     if (discard) {
       if (this.session !== discard || this.renaming || !discard.problem) return false;
       if (discard.saveState === "recovered") return false;
-      if (!(await this.setAside(discard).catch(() => false)) || this.session !== discard) return false;
-    } else if (!(await this.flush()) || !this.canLeave || !(await this.park())) {
-      return false;
+      try {
+        return await this.setAside(discard, () => this.finishClose());
+      } catch {
+        return false;
+      }
     }
+    if (!(await this.flush()) || !this.canLeave || !(await this.park())) return false;
+    return this.finishClose();
+  }
+
+  private finishClose(): boolean {
     ++this.openRequest;
     this.clearTimers();
     this.store.set(EMPTY);
@@ -168,14 +175,15 @@ export class DocumentService {
   /**
    * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-035）。
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
+   * 終了・再読込の確定までを同じキューに入れ、後続の即時・定期書込が旧版を復活させる隙を作らない。
    */
-  private setAside(session: DocumentSession): Promise<boolean> {
+  private setAside(session: DocumentSession, commit: () => boolean): Promise<boolean> {
     return this.queueRecovery(async () => {
       if (this.session !== session) return false;
       await native.writeRecoverySnapshot(session.path, session.text);
       if (this.session !== session) return false;
       await native.discardRecoverySnapshot(session.path);
-      return this.session === session;
+      return this.session === session && commit();
     });
   }
 
@@ -554,26 +562,26 @@ export class DocumentService {
       this.session === session &&
       (this.lastNotification === before ||
         this.lastNotification?.revision.contentHash === doc.revision.contentHash);
-    if (!stillCurrent()) return;
-    // 退避に失敗したときや、退避中に追記されたときは、画面の本文を置き換えない。
-    if (session.saveState !== "clean") {
-      if (!(await this.setAside(session))) return;
-      if (!stillCurrent()) return;
-    }
-    this.clearTimers();
-    this.store.set({
-      loadId: ++this.loads,
-      incoming: null,
-      session: {
-        ...session,
-        text: doc.content,
-        hasBom: doc.hasBom,
-        lineEnding: doc.lineEnding,
-        revision: doc.revision,
-        saveState: "clean",
-        problem: null,
-      },
-    });
+    const finishReload = () => {
+      if (!stillCurrent()) return false;
+      this.clearTimers();
+      this.store.set({
+        loadId: ++this.loads,
+        incoming: null,
+        session: {
+          ...session,
+          text: doc.content,
+          hasBom: doc.hasBom,
+          lineEnding: doc.lineEnding,
+          revision: doc.revision,
+          saveState: "clean",
+          problem: null,
+        },
+      });
+      return true;
+    };
+    if (session.saveState === "clean") finishReload();
+    else if (stillCurrent()) await this.setAside(session, finishReload);
   }
 
   /** save_error からの再試行。 */
