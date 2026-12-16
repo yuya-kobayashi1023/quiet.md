@@ -93,7 +93,8 @@ describe("DocumentService", () => {
     const opening = service.open("/notes/b.md");
     await vi.advanceTimersByTimeAsync(25);
     service.edit("second");
-    await vi.advanceTimersByTimeAsync(200);
+    // 2 回の保存、snapshot の削除、次の文書と snapshot の読み出しを完了させる。
+    await vi.runAllTimersAsync();
     await opening;
     setFallbackDelay(0);
     expect((await native.readDocument("/notes/a.md")).content).toBe("second");

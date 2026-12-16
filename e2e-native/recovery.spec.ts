@@ -32,11 +32,12 @@ async function discardedSnapshots(appData: string): Promise<string[]> {
   return Promise.all(names.map((name) => read(path.join(dir, name))));
 }
 
-async function turnOffAutosave(app: QuietApp): Promise<void> {
+async function setAutosave(app: QuietApp, enabled: boolean): Promise<void> {
   await app.page.getByRole("button", { name: "設定" }).click();
   const toggle = app.page.getByRole("switch", { name: "自動保存" });
+  await expect(toggle).toHaveAttribute("aria-checked", String(!enabled));
   await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(toggle).toHaveAttribute("aria-checked", String(enabled));
   await app.page.keyboard.press("Escape");
   await expect(toggle).toHaveCount(0);
 }
@@ -47,7 +48,7 @@ async function crashWithUnsavedText(
   appData: string,
   crashAndRelaunch: () => Promise<QuietApp>,
 ): Promise<QuietApp> {
-  await turnOffAutosave(app);
+  await setAutosave(app, false);
   await app.openNote("note.md");
   await app.focusEditorEnd();
   await app.page.keyboard.type(UNSAVED);
@@ -73,21 +74,32 @@ test("AC-O-1 AC-O-2: クラッシュ後に開くと未保存の本文を復元�
   await expect(next.editor).toContainText(UNSAVED);
   expect(await read(file)).toBe(ORIGINAL);
 
+  // 自動保存を有効にして入力し、700ms を過ぎて 4 秒ごとの snapshot に反映されるまで待つ。
+  await setAutosave(next, true);
+  await next.focusEditorEnd();
+  const extra = " edited before choosing";
+  await next.page.keyboard.type(extra);
+  await expect
+    .poll(async () => (await liveSnapshots(appData)).some((s) => s.includes(extra)), {
+      timeout: 15_000,
+    })
+    .toBe(true);
+  expect(await read(file)).toBe(ORIGINAL);
+
   // 選ばずに別の文書へ移っても（ここで保存が走る）ファイルは書き換えず、戻るとまた出る。
   await next.openNote("other.md");
   await expect(banner).toHaveCount(0);
   expect(await read(file)).toBe(ORIGINAL);
   await next.openNote("note.md");
   await expect(banner).toContainText("前回保存されなかった変更を復元しました");
+  await expect(next.editor).toContainText(extra.trim());
 
   await banner.getByRole("button", { name: "復元した内容で続ける" }).click();
   await expect(banner).toHaveCount(0);
-  await expect(next.dirtyDot).toBeVisible();
-  // 自動保存は切ったまま（設定は再起動後も残る）なので、明示的に保存する。
-  await next.page.keyboard.press("Control+s");
   await expect(next.dirtyDot).toHaveCount(0);
 
   await expect.poll(() => read(file)).toContain(UNSAVED);
+  expect(await read(file)).toContain(extra);
   await expect.poll(() => liveSnapshots(appData)).toEqual([]);
 });
 

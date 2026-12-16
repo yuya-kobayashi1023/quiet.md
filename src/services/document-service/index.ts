@@ -52,6 +52,7 @@ export class DocumentService {
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<unknown> = Promise.resolve();
+  private recoveryChain: Promise<void> = Promise.resolve();
   private openRequest = 0;
   private reloadRequest = 0;
   private loads = 0;
@@ -71,7 +72,7 @@ export class DocumentService {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
     const doc = await native.readDocument(path);
-    const recovered = await this.findRecovery(doc.path, doc.content);
+    const recovered = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
     if (request !== this.openRequest || !(await this.flush())) return false;
     if (request !== this.openRequest || !this.canLeave) return false;
@@ -93,6 +94,13 @@ export class DocumentService {
       incoming: null,
     });
     return true;
+  }
+
+  /** 定期書込が退避や保存後の削除を追い越して古い版を復活させないよう、順番に処理する。 */
+  private queueRecovery<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.recoveryChain.then(operation);
+    this.recoveryChain = result.then(() => {}, () => {});
+    return result;
   }
 
   /**
@@ -119,8 +127,13 @@ export class DocumentService {
     const session = this.session;
     if (session?.saveState !== "recovered") return true;
     try {
-      await native.writeRecoverySnapshot(session.path, session.text);
+      await this.queueRecovery(() => native.writeRecoverySnapshot(session.path, session.text));
     } catch {
+      if (this.session === session) {
+        this.patchSession({
+          problem: { kind: "recovered", message: "復元した内容を退避できません。ファイルには書き込んでいません。" },
+        });
+      }
       return false;
     }
     // 書いている間に入力されたら、その版はまだ snapshot に無い。
@@ -140,13 +153,14 @@ export class DocumentService {
   async close(discard?: DocumentSession): Promise<boolean> {
     if (discard) {
       if (this.session !== discard || this.renaming || !discard.problem) return false;
+      if (discard.saveState === "recovered") return false;
+      if (!(await this.setAside(discard).catch(() => false)) || this.session !== discard) return false;
     } else if (!(await this.flush()) || !this.canLeave || !(await this.park())) {
       return false;
     }
     ++this.openRequest;
     this.clearTimers();
     this.store.set(EMPTY);
-    if (discard) await this.setAside(discard);
     return true;
   }
 
@@ -154,11 +168,14 @@ export class DocumentService {
    * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-035）。
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
    */
-  private async setAside(session: DocumentSession): Promise<void> {
-    if (session.saveState !== "clean") {
-      await native.writeRecoverySnapshot(session.path, session.text).catch(() => {});
-    }
-    await native.discardRecoverySnapshot(session.path).catch(() => {});
+  private setAside(session: DocumentSession): Promise<boolean> {
+    return this.queueRecovery(async () => {
+      if (this.session !== session) return false;
+      await native.writeRecoverySnapshot(session.path, session.text);
+      if (this.session !== session) return false;
+      await native.discardRecoverySnapshot(session.path);
+      return this.session === session;
+    });
   }
 
   /* ---------------------------------------------------------------- *
@@ -190,7 +207,7 @@ export class DocumentService {
   async undoDiscardRecovered(path: string, text: string): Promise<boolean> {
     const session = this.session;
     if (session?.path !== path || session.saveState !== "clean") return false;
-    await native.writeRecoverySnapshot(path, text);
+    await this.queueRecovery(() => native.writeRecoverySnapshot(path, text));
     if (this.session !== session) return false;
     this.clearTimers();
     this.store.set((prev) => ({
@@ -261,7 +278,9 @@ export class DocumentService {
       this.recoveryTimer = null;
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
-        void native.writeRecoverySnapshot(session.path, session.text).catch(() => {
+        void this.queueRecovery(async () => {
+          if (this.session === session) await native.writeRecoverySnapshot(session.path, session.text);
+        }).catch(() => {
           // recovery は補助機能。失敗しても本編集を止めない。
         });
       }
@@ -344,7 +363,7 @@ export class DocumentService {
       if (stillDirty) {
         this.scheduleAutosave();
       } else {
-        void native.clearRecoverySnapshot(session.path).catch(() => {});
+        await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
       if (
@@ -367,7 +386,7 @@ export class DocumentService {
       // 失敗しても dirty content は memory に残る（file-lifecycle.md §6）。
       const { session: current } = this.store.get();
       if (current) {
-        void native.writeRecoverySnapshot(current.path, current.text).catch(() => {});
+        await this.queueRecovery(() => native.writeRecoverySnapshot(current.path, current.text)).catch(() => {});
       }
     }
   }
@@ -397,9 +416,14 @@ export class DocumentService {
       this.patchSession({ path: result.path, filename: result.filename, title: result.title });
       // 復元の確認中の本文は snapshot にしか無い。新しい名前の側へ付け替える（ADR-035）。
       const current = this.session;
-      if (current?.saveState === "recovered") {
-        await native.writeRecoverySnapshot(current.path, current.text).catch(() => {});
-        await native.clearRecoverySnapshot(session.path).catch(() => {});
+      if (current?.saveState === "recovered" && current.path !== session.path) {
+        await this.queueRecovery(async () => {
+          await native.writeRecoverySnapshot(current.path, current.text);
+          await native.clearRecoverySnapshot(session.path);
+        }).catch(() => {
+          // Rename は完了済み。旧名の snapshot を残し、新しい名前での書き込みを再試行する。
+          this.scheduleRecovery();
+        });
       }
     });
     try {
@@ -485,12 +509,13 @@ export class DocumentService {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
-    // 手元の未保存の本文を捨てる前に、最新の版を snapshot に残す（あとで退避する。ADR-035）。
-    if (session.saveState !== "clean") {
-      await native.writeRecoverySnapshot(session.path, session.text);
-    }
     const doc = await native.readDocument(session.path);
     if (request !== this.reloadRequest || this.session !== session) return;
+    // 退避に失敗したときや、退避中に追記されたときは、画面の本文を置き換えない。
+    if (session.saveState !== "clean") {
+      if (!(await this.setAside(session))) return;
+      if (request !== this.reloadRequest || this.session !== session) return;
+    }
     this.clearTimers();
     this.store.set({
       loadId: ++this.loads,
@@ -505,7 +530,6 @@ export class DocumentService {
         problem: null,
       },
     });
-    await native.discardRecoverySnapshot(session.path).catch(() => {});
   }
 
   /** save_error からの再試行。 */

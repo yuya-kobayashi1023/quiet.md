@@ -191,6 +191,82 @@ describe("Crash recovery", () => {
     expect(discarded()).toEqual(["書きかけ"]);
   });
 
+  it("AC-O-1: Rename 先に書けなければ元の snapshot を消さない", async () => {
+    seedRecovery(A, "書きかけ");
+    const service = new DocumentService();
+    await service.open(A);
+    vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValueOnce(
+      new native.NativeError("PERMISSION_DENIED"),
+    );
+    await service.rename("renamed.md");
+    expect(live()).toBe("書きかけ");
+    expect(service.session?.saveState).toBe("recovered");
+    expect(await disk(service.session!.path)).toBe("# A\n");
+  });
+
+  it("AC-O-1: 退避に失敗したら復元中の本文を残し、再試行できる", async () => {
+    seedRecovery(A, "書きかけ");
+    const service = new DocumentService();
+    await service.open(A);
+    service.edit("追記");
+    vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValueOnce(
+      new native.NativeError("PERMISSION_DENIED"),
+    );
+    await expect(service.discardRecovered()).rejects.toThrow();
+    expect(service.session).toMatchObject({ text: "追記", saveState: "recovered" });
+    expect(live()).toBe("追記");
+    expect(await service.discardRecovered()).toBe("追記");
+    expect(discarded()).toEqual(["追記"]);
+    expect(await disk()).toBe("# A\n");
+  });
+
+  it("AC-O-1: 退避中の追記をディスクの版で置き換えない", async () => {
+    seedRecovery(A, "書きかけ");
+    const service = new DocumentService();
+    await service.open(A);
+    const discard = native.discardRecoverySnapshot;
+    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      service.edit("退避中に追記");
+      await discard(path);
+    });
+    expect(await service.discardRecovered()).toBeNull();
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+    expect(service.session?.saveState).toBe("recovered");
+    expect(await disk()).toBe("# A\n");
+    expect(live()).toBe("退避中に追記");
+  });
+
+  it("AC-O-2: 保存前に始まった snapshot の書き込みが遅れても保存後に復活しない", async () => {
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    const write = native.writeRecoverySnapshot;
+    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await write(path, text);
+    });
+    service.edit("旧版");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+    service.edit("新版");
+    const save = service.save();
+    await vi.advanceTimersByTimeAsync(50);
+    await save;
+    expect(await disk()).toBe("新版");
+    expect(live()).toBeUndefined();
+  });
+
+  it("AC-O-1: 保存失敗後の破棄で最新の本文を残せなければ閉じない", async () => {
+    const service = new DocumentService();
+    await service.open(A);
+    service.edit("最新の本文");
+    vi.spyOn(native, "saveDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValue(new native.NativeError("IO_ERROR"));
+    await service.save();
+    const failed = service.session!;
+    expect(await service.close(failed)).toBe(false);
+    expect(service.session).toBe(failed);
+  });
+
   it("保存に失敗した文書を破棄して閉じても、snapshot は消さずに退避する", async () => {
     const service = new DocumentService();
     await service.open(A);
