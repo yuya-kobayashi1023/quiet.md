@@ -1,0 +1,21 @@
+# 技術ナレッジ
+
+実際に起きたこと（PR・ADR・`IMPLEMENTATION-DECISIONS.md`）から取り出した技術の学びの索引。運用ルールは `AGENTS.md` §14。
+
+- **1 件 1 ファイル。** 書き方は `_template.md` をコピーする。ファイル名は英小文字とハイフン（`tauri-window-state.md`）。
+- 仕様の正本は `.specs/`、判断の記録は ADR / `IMPLEMENTATION-DECISIONS.md`。ここには「次に同じところを触る人がハマらないための要点」だけを書き、根拠へリンクする。
+- PR で新しい学びがあれば、ここに足すか、PR 本文の「学び」欄に足さない理由を 1 行書く（`.github/pull_request_template.md`）。
+- 各ファイルの「最終確認日」は、内容が今のコードに合うことを確かめた日。月次の棚卸し（`AGENTS.md` §10）で古いものを見直し、
+  守る対象が消えたものは削除する。
+- check-drift が見ること: 各ファイルに `- 最終確認日: YYYY-MM-DD` があること、この索引に全ファイルが載っていること。
+
+## 索引
+
+| ファイル | 何についてか |
+|---|---|
+| `tauri-window-state-emit-to.md` | Tauri の窓ごとの状態と `emit_to` / 窓単位の `listen`（#67） |
+| `codemirror-ime-compose.md` | CodeMirror 6 と IME の compose（変換中の同期の抑止と確定時の同期。#58 / #71） |
+| `webview2-e2e-cdp.md` | Windows の WebView2 実アプリ E2E と CDP ポート |
+| `recovery-snapshot-queue.md` | recovery snapshot の書き込みキューと「補助機能は主機能を止めない」（#65 / #69） |
+| `ruleset-up-to-date-and-id-collision.md` | ruleset の up-to-date 必須と、並行 PR での台帳 ID（G-NNN / AUTO-NNN）の衝突 |
+| `msvc-linker-cargo-test.md` | MSVC リンカが無い環境では `cargo test` が CI でしか動かないこと |
