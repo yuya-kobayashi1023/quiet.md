@@ -53,6 +53,8 @@ export class DocumentService {
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<unknown> = Promise.resolve();
   private recoveryChain: Promise<void> = Promise.resolve();
+  // clear_recovery は削除失敗を返さないので、削除を依頼しただけでは false にしない。
+  private snapshotMayExist = false;
   private openRequest = 0;
   private reloadRequest = 0;
   private lastNotification: { revision: DiskRevision } | null = null;
@@ -147,13 +149,15 @@ export class DocumentService {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
     const doc = await native.readDocument(path);
-    const recovered = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
+    const candidate = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
     if (request !== this.openRequest || !(await this.flush())) return false;
     if (request !== this.openRequest || !this.canLeave) return false;
     if (!(await this.park()) || request !== this.openRequest) return false;
     this.clearTimers();
     this.pendingEdit = null;
+    this.snapshotMayExist = candidate != null;
+    const recovered = candidate === doc.content ? null : candidate;
     this.store.set({
       loadId: ++this.loads,
       session: {
@@ -190,9 +194,13 @@ export class DocumentService {
     if (!snapshot) return null;
     if (snapshot.content === disk) {
       await native.clearRecoverySnapshot(path).catch(() => {});
-      return null;
     }
     return snapshot.content;
+  }
+
+  private writeSnapshot(path: string, content: string): Promise<void> {
+    this.snapshotMayExist = true;
+    return native.writeRecoverySnapshot(path, content);
   }
 
   /**
@@ -203,7 +211,10 @@ export class DocumentService {
     const session = this.session;
     if (session?.saveState !== "recovered") return true;
     try {
-      await this.queueRecovery(() => native.writeRecoverySnapshot(session.path, session.text));
+      await this.queueRecovery(async () => {
+        // 待っている間に「ファイルの内容に戻す」が完了したら復元候補を作り直さない。
+        if (this.session === session) await this.writeSnapshot(session.path, session.text);
+      });
     } catch {
       if (this.session === session) {
         this.patchSession({
@@ -213,7 +224,7 @@ export class DocumentService {
       return false;
     }
     // 書いている間に入力されたら、その版はまだ snapshot に無い。
-    return this.session === session;
+    return this.session === session && this.canLeave;
   }
 
   private get canLeave(): boolean {
@@ -256,11 +267,18 @@ export class DocumentService {
    */
   private setAside(session: DocumentSession, commit: () => boolean): Promise<boolean> {
     return this.queueRecovery(async () => {
-      if (this.session !== session) return false;
-      await native.writeRecoverySnapshot(session.path, session.text);
-      if (this.session !== session) return false;
+      // conflict / recovered 中の IME 入力は、同期するまで session の参照が変わらない。
+      const unchanged = () => {
+        if (this.session !== session) return false;
+        this.syncPendingEdit(true);
+        return this.session === session;
+      };
+      if (!unchanged()) return false;
+      await this.writeSnapshot(session.path, session.text);
+      if (!unchanged()) return false;
       await native.discardRecoverySnapshot(session.path);
-      return this.session === session && commit();
+      this.snapshotMayExist = false;
+      return unchanged() && commit();
     });
   }
 
@@ -295,7 +313,7 @@ export class DocumentService {
   async undoDiscardRecovered(path: string, text: string): Promise<boolean> {
     const session = this.session;
     if (session?.path !== path || session.saveState !== "clean") return false;
-    await this.queueRecovery(() => native.writeRecoverySnapshot(path, text));
+    await this.queueRecovery(() => this.writeSnapshot(path, text));
     if (this.session !== session) return false;
     this.clearTimers();
     this.pendingEdit = null;
@@ -384,7 +402,7 @@ export class DocumentService {
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
         void this.queueRecovery(async () => {
-          if (this.session === session) await native.writeRecoverySnapshot(session.path, session.text);
+          if (this.session === session) await this.writeSnapshot(session.path, session.text);
         }).catch(() => {
           // recovery は補助機能。失敗しても本編集を止めない。
         });
@@ -449,9 +467,40 @@ export class DocumentService {
     // 保存する内容を先に固定する。保存中の入力は次の dirty として扱う。
     const snapshot = session.text;
 
+    // 退避や競合解消で文書・保存の基準版が替わったら旧結果は使わない。
+    const currentSave = () => {
+      const { loadId: id, session: latest } = this.store.get();
+      if (id !== loadId || latest?.path !== session.path || latest.revision !== session.revision) {
+        return null;
+      }
+      return latest;
+    };
+    // 先に退避や競合解消が済んだら復活させず、未解決なら最新の追記まで残す。
+    const protectLatest = () =>
+      this.queueRecovery(async () => {
+        const latest = currentSave();
+        if (latest) await this.writeSnapshot(latest.path, latest.text);
+      }).catch(() => {});
     this.patchSession({ saveState: "saving", problem: null });
 
     try {
+      // 原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
+      // 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+      await this.queueRecovery(async () => {
+        if (!this.snapshotMayExist) return;
+        const previous = await native.readRecoverySnapshot(session.path);
+        this.snapshotMayExist = previous != null;
+        if (previous && previous.content !== snapshot) {
+          await this.writeSnapshot(session.path, snapshot);
+        }
+      }).catch((error: unknown) => {
+        // App Data 側の失敗で原本を「削除済み」にせず、保存を再試行できるようにする。
+        if (error instanceof NativeError && error.code === "NOT_FOUND") throw new NativeError("IO_ERROR");
+        throw error;
+      });
+      const ready = currentSave();
+      if (!ready || ready.saveState === "missing") return;
+      if (ready.saveState === "conflict") return protectLatest();
       const revision = await native.saveDocument({
         path: session.path,
         content: snapshot,
@@ -460,8 +509,8 @@ export class DocumentService {
         expectedRevision: session.revision,
       });
 
-      const current = this.store.get().session;
-      if (!current || current.path !== session.path) return;
+      const current = currentSave();
+      if (!current) return;
       if (current.saveState === "conflict" || current.saveState === "missing") return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
@@ -490,14 +539,6 @@ export class DocumentService {
       const revision = error.code === "CONFLICT"
         ? await native.documentRevision(session.path).catch(() => null)
         : null;
-      // 照会中に再読込や「自分の変更を残す」で保存の基準版が替わったら旧結果は使わない。
-      const currentSave = () => {
-        const { loadId: id, session: latest } = this.store.get();
-        if (id !== loadId || latest?.path !== session.path || latest.revision !== session.revision) {
-          return null;
-        }
-        return latest;
-      };
       const current = currentSave();
       if (!current || current.saveState === "missing") return;
       // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
@@ -517,11 +558,7 @@ export class DocumentService {
         }));
       }
 
-      // 先に退避や競合解消が済んだら snapshot を復活させず、未解決なら最新の追記まで残す。
-      await this.queueRecovery(async () => {
-        const latest = currentSave();
-        if (latest) await native.writeRecoverySnapshot(latest.path, latest.text);
-      }).catch(() => {});
+      await protectLatest();
     }
   }
 
@@ -552,7 +589,7 @@ export class DocumentService {
       const current = this.session;
       if (current?.saveState === "recovered" && current.path !== session.path) {
         await this.queueRecovery(async () => {
-          await native.writeRecoverySnapshot(current.path, current.text);
+          await this.writeSnapshot(current.path, current.text);
           await native.clearRecoverySnapshot(session.path);
         }).catch(() => {
           // Rename は完了済み。旧名の snapshot を残し、新しい名前での書き込みを再試行する。

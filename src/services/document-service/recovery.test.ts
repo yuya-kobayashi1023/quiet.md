@@ -84,6 +84,78 @@ describe("Crash recovery", () => {
     expect(recoveryState().discarded).toEqual([]);
   });
 
+  it.each(["削除失敗", "削除前に停止"])(
+    "AC-O-2: 旧版の snapshot で再起動後の Ctrl+S が保存済みの新版を上書きしない（%s）",
+    async (phase) => {
+      const service = new DocumentService();
+      await service.open(A);
+      service.setAutosave(false);
+      service.edit("旧版 A");
+      await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+      expect(live()).toBe("旧版 A");
+      service.edit("新版 B");
+
+      if (phase === "削除失敗") {
+        // Rust の clear_recovery は remove_file の失敗を呼び出し元へ返さない。
+        vi.spyOn(native, "clearRecoverySnapshot").mockResolvedValueOnce(undefined);
+        await service.save();
+      } else {
+        // 原本を置き換えた直後、保存の応答が JS に届く前の状態で再起動する。
+        const save = native.saveDocument;
+        vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+          await save(input);
+          return new Promise<never>(() => {});
+        });
+        void service.save();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(await disk()).toBe("新版 B");
+      const next = new DocumentService();
+      await next.open(A);
+      await next.save();
+      expect(await disk()).toBe("新版 B");
+      expect(next.session).toMatchObject({ text: "新版 B", saveState: "clean" });
+      expect(live()).toBeUndefined();
+    },
+  );
+
+  it("AC-O-2: 旧版の snapshot を更新できなければ原本を変更せず再試行できる", async () => {
+    seedRecovery(A, "旧版 A");
+    const service = new DocumentService();
+    await service.open(A);
+    service.edit("新版 B");
+    // App Data 側の NOT_FOUND を原本の削除として扱うと再試行できない。
+    vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValue(new native.NativeError("NOT_FOUND"));
+    await service.save();
+    expect(await disk()).toBe("# A\n");
+    expect(live()).toBe("旧版 A");
+    expect(service.session).toMatchObject({ text: "新版 B", saveState: "save_error" });
+    vi.restoreAllMocks();
+    await service.retry();
+    expect(await disk()).toBe("新版 B");
+    expect(live()).toBeUndefined();
+  });
+
+  it("AC-O-1: 保存前の snapshot 確認中に競合したら最新の追記を即時に残す", async () => {
+    seedRecovery(A, "旧版 A");
+    const service = new DocumentService();
+    await service.open(A);
+    service.edit("新版 B");
+    const read = native.readRecoverySnapshot;
+    vi.spyOn(native, "readRecoverySnapshot").mockImplementationOnce(async (path) => {
+      externalWrite(path, "外部版");
+      await service.handleExternalChange(path, await native.documentRevision(path));
+      service.edit("競合中の追記");
+      return read(path);
+    });
+    const save = vi.spyOn(native, "saveDocument");
+    await service.save();
+    expect(save).not.toHaveBeenCalled();
+    expect(service.session?.saveState).toBe("conflict");
+    expect(await disk()).toBe("外部版");
+    expect(live()).toBe("競合中の追記");
+  });
+
   it("AC-O-1: 復元の確認中に Ctrl+S を押したら、復元した本文で続けて保存する", async () => {
     seedRecovery(A, "書きかけ");
     const service = new DocumentService();
@@ -141,6 +213,37 @@ describe("Crash recovery", () => {
     expect(service.session).toBeNull();
     expect(live()).toBe("書きかけ＋追記");
     expect(await disk()).toBe("# A\n");
+  });
+
+  it("AC-O-1: 復元確認中の終了時に snapshot 書込中の IME 入力を失わない", async () => {
+    seedRecovery(A, "書きかけ");
+    const service = new DocumentService();
+    await service.open(A);
+    const write = native.writeRecoverySnapshot;
+    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text) => {
+      service.markPendingEdit(path, service.store.get().loadId, () => "書きかけ＋変換中");
+      await write(path, text);
+    });
+    expect(await service.close()).toBe(false);
+    expect(await service.close()).toBe(true);
+    expect(live()).toBe("書きかけ＋変換中");
+  });
+
+  it("AC-O-1: 退避中の終了要求が破棄後の復元候補を再作成しない", async () => {
+    seedRecovery(A, "書きかけ");
+    const service = new DocumentService();
+    await service.open(A);
+    let closing!: Promise<boolean>;
+    const discard = native.discardRecoverySnapshot;
+    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      closing = service.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await discard(path);
+    });
+    await service.discardRecovered();
+    expect(await closing).toBe(false);
+    expect(discarded()).toEqual(["書きかけ"]);
+    expect(live()).toBeUndefined();
   });
 
   it("AC-O-1: snapshot を残せないときは文書を離れない", async () => {
@@ -474,6 +577,22 @@ describe("Crash recovery", () => {
       expect(next.session).toMatchObject({ text: "外部版", saveState: "clean" });
     },
   );
+
+  it.each(["終了", "再読込"])("AC-J-8 AC-O-1: 退避中に始まった IME 入力を失わない（%s）", async (action) => {
+    const { service, saving, finishLookup } = await closeDuringLookup();
+    finishLookup();
+    await saving;
+    const discard = native.discardRecoverySnapshot;
+    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      service.markPendingEdit(path, service.store.get().loadId, () => "変換中の入力");
+      await discard(path);
+    });
+    if (action === "終了") expect(await service.close(service.session!)).toBe(false);
+    else await service.reloadFromDisk();
+    await service.flush();
+    expect(service.session).toMatchObject({ text: "変換中の入力", saveState: "conflict" });
+    expect(await disk()).toBe("外部版");
+  });
 
   it("AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火しても復元候補に戻さない", async () => {
     const { service, saving, finishLookup } = await closeDuringLookup();
