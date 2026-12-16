@@ -108,8 +108,7 @@ MVP に含まれるが、まだ手を付けていないもの。
 
 | 項目 | 仕様 | 状態 |
 |---|---|---|
-| Drag & Drop で `.md` を開く | `ui/desktop-ux.md` §3 | 未実装 |
-| Crash recovery の復元 UI | U-014 | snapshot の書き込みだけ。起動時に提示していない |
+| Crash recovery の復元 UI | U-014 | snapshot の書き込みだけ。起動時に提示していない（AC-O-1、#46） |
 | Settings の Default location | `product/requirements.md` §3.7 | UI 未実装 |
 | macOS 対応 | U-009 | 仕様通り後回し。Rust 側は分岐済み |
 

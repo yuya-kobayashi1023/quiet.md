@@ -4,7 +4,7 @@
  */
 import { expect, test } from "./fixtures";
 
-test("AC-B-2 AC-B-25: Archive 区分は既定で閉じており、見出しで開閉する", async ({ app }) => {
+test("AC-B-2 AC-B-23: Archive 区分は既定で閉じており、見出しで開閉する", async ({ app }) => {
   await expect(app.archiveToggle).toHaveAttribute("aria-expanded", "false");
   await expect(app.archiveRow("2026-archive-sample.md")).toHaveCount(0);
 
@@ -16,7 +16,7 @@ test("AC-B-2 AC-B-25: Archive 区分は既定で閉じており、見出しで�
   await expect(app.archiveRow("2026-archive-sample.md")).toHaveCount(0);
 });
 
-test("AC-N-8 AC-N-9: Context menu から Archive すると行が移り、Toast の元に戻すで戻る", async ({ app, page }) => {
+test("AC-N-8 AC-N-9 AC-L-5: Context menu から Archive すると行が移り、Toast の元に戻すで戻る", async ({ app, page }) => {
   await app.noteRow("scratch.md").click({ button: "right" });
   await page.getByRole("menuitem", { name: "アーカイブ", exact: true }).click();
 
@@ -41,7 +41,7 @@ test("AC-N-10: Archive 区分から Restore できる", async ({ app, page }) =>
   await expect(app.archiveRow("2026-archive-sample.md")).toHaveCount(0);
 });
 
-test("AC-B-26: Archive 内のノートを開くと Archive 区分が開いたまま、その文書が表示される", async ({ app, page }) => {
+test("AC-B-24: Archive 内のノートを開くと Archive 区分が開いたまま、その文書が表示される", async ({ app, page }) => {
   await page.keyboard.press("Control+K");
   await app.palette.getByRole("textbox").fill("2026-archive");
   await app.palette.getByRole("option", { name: /2026-archive-sample/ }).click();

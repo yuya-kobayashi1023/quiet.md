@@ -235,6 +235,7 @@ AC-SPLIT-002
 
 → 採用した形は `AC-<節>-<番号>`（例 `AC-J-3`。定義は `acceptance-criteria.md` 冒頭）。
 AC に項目の無い ADR 由来の挙動は `ADR-011:` のように ADR 番号で始める。
+`acceptance-criteria.md` の `[x]` には根拠のテストを書き、`npm run check:drift` が実在と ID の一致を確かめる（`guards.md` G-003）。
 
 ## 12. E2E の実行（AUTO-056）
 

@@ -6,7 +6,7 @@
  */
 import { expect, QuietApp, test } from "./fixtures";
 
-test("AC-B-17 AC-A-11: 起動すると Workspace が開き、サブフォルダの .md まで一覧に出る", async ({ app }) => {
+test("AC-B-16 AC-A-11: 起動すると Workspace が開き、サブフォルダの .md まで一覧に出る", async ({ app }) => {
   await expect(app.tree.getByRole("button", { name: "notes", exact: true })).toBeVisible();
   for (const name of ["design.md", "scratch.md", "designing-quieter-software.md", "editor-principles.md"]) {
     await expect(app.noteRow(name)).toBeVisible();
@@ -34,7 +34,7 @@ test("AC-B-1 AC-N-3: + で新規ノートを作り、タイトル欄の編集で
   await expect(app.editor).toBeFocused();
 });
 
-test("AC-J-1 AC-J-2 AC-J-3 AC-B-9 AC-B-10: 編集すると Dirty dot が出て、自動保存で消える", async ({ app, page }) => {
+test("AC-J-1 AC-J-2 AC-J-3 AC-B-9 AC-B-10 AC-C-1: 編集すると Dirty dot が出て、自動保存で消える", async ({ app, page }) => {
   await app.openNote("scratch.md");
   await expect(app.dirtyDot).toHaveCount(0);
 
@@ -51,7 +51,7 @@ test("AC-J-1 AC-J-2 AC-J-3 AC-B-9 AC-B-10: 編集すると Dirty dot が出て�
   await expect(app.editor).toContainText("autosaved line");
 });
 
-test("AC-J-4: Ctrl+S で即時保存され、Status bar に Saved を出さない", async ({ app, page }) => {
+test("AC-J-4 AC-B-11: Ctrl+S で即時保存され、Status bar に Saved を出さない", async ({ app, page }) => {
   await app.openNote("scratch.md");
   await app.focusEditorEnd();
   await page.keyboard.type("x");
