@@ -386,8 +386,10 @@ export function App() {
 
   useEffect(() => {
     let dispose: (() => void) | undefined;
+    let disposed = false;
     void native
       .onOpenTarget((target) => {
+        if (disposed) return;
         void (async () => {
           if (target.kind === "workspace") {
             await openWorkspacePath(target.path).catch(() => {});
@@ -399,21 +401,33 @@ export function App() {
         })();
       })
       .then((fn) => {
-        dispose = fn;
+        if (disposed) fn();
+        else dispose = fn;
       });
-    return () => dispose?.();
+    return () => {
+      disposed = true;
+      dispose?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ドロップされたものが開けなかったときだけ Native が知らせてくる。開けたときは上の経路で届く。
   useEffect(() => {
     let dispose: (() => void) | undefined;
+    let disposed = false;
     void native
-      .onDropRejected(() => showToast("Markdown ファイルかフォルダをドロップしてください"))
+      .onDropRejected(() => {
+        if (disposed) return;
+        showToast("Markdown ファイルかフォルダをドロップしてください");
+      })
       .then((fn) => {
-        dispose = fn;
+        if (disposed) fn();
+        else dispose = fn;
       });
-    return () => dispose?.();
+    return () => {
+      disposed = true;
+      dispose?.();
+    };
   }, [showToast]);
 
   /* ---------------------------------------------------------------- *
@@ -430,8 +444,10 @@ export function App() {
 
   useEffect(() => {
     let dispose: (() => void) | undefined;
+    let disposed = false;
     void native
       .onFileChange((event) => {
+        if (disposed) return;
         if (event.type === "removed") {
           documentService.handleExternalDelete(event.path);
           void workspaceService.refresh();
@@ -446,9 +462,13 @@ export function App() {
         });
       })
       .then((fn) => {
-        dispose = fn;
+        if (disposed) fn();
+        else dispose = fn;
       });
-    return () => dispose?.();
+    return () => {
+      disposed = true;
+      dispose?.();
+    };
   }, []);
 
   /* ---------------------------------------------------------------- *
