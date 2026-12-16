@@ -105,6 +105,8 @@ export function useSyncScroll({
 }: Options): void {
   /** 今どちらが動かしているか。null なら誰でも掴める。 */
   const driver = useRef<"editor" | "preview" | null>(null);
+  /** 最後にスクロールを駆動した側。再計測後の追従同期で基準側を決めるために使う。 */
+  const lastDriver = useRef<"editor" | "preview">("editor");
   const release = useRef<ReturnType<typeof setTimeout> | null>(null);
   const frame = useRef<number | null>(null);
   const maps = useRef<{ editor: Anchor[]; preview: Anchor[] }>({
@@ -130,21 +132,18 @@ export function useSyncScroll({
       };
     };
 
-    // 採寸は getBoundingClientRect を並べるので layout を強制する。
-    // 編集のたびに同期呼びすると入力が重くなるため、1 フレームにまとめる。
-    let measureFrame: number | null = null;
-    const scheduleMeasure = () => {
-      if (measureFrame != null) return;
-      measureFrame = requestAnimationFrame(() => {
-        measureFrame = null;
-        measure();
-      });
+    const lockDriver = (who: "editor" | "preview") => {
+      driver.current = who;
+      if (release.current) clearTimeout(release.current);
+      release.current = setTimeout(() => {
+        driver.current = null;
+      }, RELEASE_MS);
     };
 
-    /** `from` の位置に合わせて `to` を動かす。 */
-    const sync = (who: "editor" | "preview") => {
+    /** `from` の位置に合わせて `to` を動かす。実際に動かしたら true。 */
+    const sync = (who: "editor" | "preview", lockOnMove = false): boolean => {
       const { editor: editorMap, preview: previewMap } = maps.current;
-      if (editorMap.length === 0 || previewMap.length === 0) return;
+      if (editorMap.length === 0 || previewMap.length === 0) return false;
 
       const [from, to, fromMap, toMap] =
         who === "editor"
@@ -156,18 +155,34 @@ export function useSyncScroll({
       const clamped = Math.max(0, Math.min(next, to.scrollHeight - to.clientHeight));
 
       // 1px 未満の差で動かさない。往復のがたつきになる。
-      if (Math.abs(to.scrollTop - clamped) < 1) return;
+      if (Math.abs(to.scrollTop - clamped) < 1) return false;
+      if (lockOnMove) lockDriver(who);
       to.scrollTop = clamped;
+      return true;
+    };
+
+    // 採寸は getBoundingClientRect を並べるので layout を強制する。
+    // 編集のたびに同期呼びすると入力が重くなるため、1 フレームにまとめる。
+    // 追記後に Preview が遅れて再描画された場合も、追加スクロールなしで再同期する。
+    let measureFrame: number | null = null;
+    const scheduleMeasure = () => {
+      if (measureFrame != null) return;
+      measureFrame = requestAnimationFrame(() => {
+        measureFrame = null;
+        measure();
+        if (editor.scrollTop === 0 && preview.scrollTop === 0) return;
+        const who =
+          driver.current ??
+          (editor.contains(document.activeElement) ? "editor" : lastDriver.current);
+        sync(who, true);
+      });
     };
 
     const onScroll = (who: "editor" | "preview") => () => {
       // 相手が動かしている最中の scroll は、こちらが起こした結果なので無視する。
       if (driver.current && driver.current !== who) return;
-      driver.current = who;
-      if (release.current) clearTimeout(release.current);
-      release.current = setTimeout(() => {
-        driver.current = null;
-      }, RELEASE_MS);
+      lastDriver.current = who;
+      lockDriver(who);
 
       // 1 フレームに 1 回だけ動かす。
       if (frame.current != null) return;

@@ -16,6 +16,8 @@ import { useActiveHeading } from "./use-active-heading";
 import "./toc.css";
 
 interface TocOutlineProps {
+  /** 文書切替・再読込の識別子（`${loadId}:${path}`）。変わったら遅延せず即時更新する。 */
+  documentKey?: string;
   body: string;
   mode: ViewMode;
   editorPane: RefObject<HTMLElement | null>;
@@ -29,18 +31,35 @@ interface TocOutlineProps {
  * 見出しの抽出と現在地の追跡をまとめた目次。App から遅延読み込みする単位
  * （見出し抽出の remark を初期バンドルに含めない）。
  */
-export function TocOutline({ body, mode, editorPane, previewPane, editorView, onSelect, onClose }: TocOutlineProps) {
-  const [debouncedBody, setDebouncedBody] = useState(body);
-  const lastBody = useRef(body);
+export function TocOutline({
+  documentKey = "",
+  body,
+  mode,
+  editorPane,
+  previewPane,
+  editorView,
+  onSelect,
+  onClose,
+}: TocOutlineProps) {
+  const [debounced, setDebounced] = useState(() => ({ key: documentKey, body }));
+  const lastRendered = useRef({ key: documentKey, body });
   const delay = previewDelayMs(body.length);
-  const effectiveBody = delay === 0 || debouncedBody === body ? body : lastBody.current;
-  lastBody.current = effectiveBody;
+
+  let effectiveBody: string;
+  if (delay === 0 || lastRendered.current.key !== documentKey) {
+    effectiveBody = body;
+  } else if (debounced.key === documentKey && debounced.body === body) {
+    effectiveBody = body;
+  } else {
+    effectiveBody = lastRendered.current.body;
+  }
+  lastRendered.current = { key: documentKey, body: effectiveBody };
 
   useEffect(() => {
     if (effectiveBody === body) return;
-    const timer = window.setTimeout(() => setDebouncedBody(body), delay);
+    const timer = window.setTimeout(() => setDebounced({ key: documentKey, body }), delay);
     return () => window.clearTimeout(timer);
-  }, [body, delay, effectiveBody]);
+  }, [body, delay, documentKey, effectiveBody]);
 
   const headings = useMemo(() => extractHeadings(effectiveBody), [effectiveBody]);
   const activeIndex = useActiveHeading({ headings, mode, editorPane, previewPane, editorView });

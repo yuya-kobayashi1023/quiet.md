@@ -17,14 +17,13 @@ export interface MarkdownSection {
   startOffset: number;
 }
 
-/** リンク参照定義（`[id]: url`）は文書全体から参照されうるため分割対象外にする。 */
-const LINK_REF_DEF = /^[ \t]{0,3}\[[^\]]+\]:/m;
+/** リンク参照定義（`[id]: url`、引用・リスト内を含む）は文書全体から参照されうるため分割対象外にする。 */
+const LINK_REF_DEF =
+  /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)*[ \t]*\[[^\]]+\]:/m;
 /** GFM 脚注（`[^1]` / `[^1]:`）も文書全体を参照しうるため分割対象外にする。 */
 const FOOTNOTE_SYNTAX = /\[\^/;
-/** 空行をまたぎうる CommonMark HTML ブロック（type 1 / 2）。 */
-const MULTILINE_HTML_BLOCK = /^[ \t]{0,3}(?:<!--|<(?:pre|script|style|textarea)(?:[\s>]|$))/im;
 
-/** 0〜3 個の半角空白を読み飛ばした開始位置を返す。4 個以上なら -1。 */
+/** 0〜3 個の半角空白を読み飛ばした開始位置を返す。4 個以上またはタブなら -1。 */
 function skipIndent3(text: string, start: number, end: number): number {
   let i = start;
   let spaces = 0;
@@ -36,19 +35,95 @@ function skipIndent3(text: string, start: number, end: number): number {
   return i;
 }
 
-/** 行 `[start, end)` がコードフェンスの開きなら `{ char, len }`、そうでなければ null。 */
-function detectFenceOpen(
+/** 行頭から空白・引用（`>`）・リストマーカーを読み飛ばした内側コンテンツの開始位置を返す。 */
+function skipContainerPrefixes(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end) {
+    while (i < end && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i++;
+    if (i >= end) break;
+    const ch = text.charCodeAt(i);
+    if (ch === 62 /* > */) {
+      i++;
+      if (i < end && text.charCodeAt(i) === 32) i++;
+      continue;
+    }
+    if ((ch === 45 || ch === 42 || ch === 43) && i + 1 < end) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 32 || next === 9) {
+        i += 2;
+        continue;
+      }
+    }
+    if (ch >= 48 && ch <= 57) {
+      let j = i;
+      while (j < end && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57 && j - i < 9) j++;
+      if (
+        j + 1 < end &&
+        (text.charCodeAt(j) === 46 || text.charCodeAt(j) === 41) &&
+        (text.charCodeAt(j + 1) === 32 || text.charCodeAt(j + 1) === 9)
+      ) {
+        i = j + 2;
+        continue;
+      }
+    }
+    break;
+  }
+  return i;
+}
+
+/**
+ * 位置 `pos` から CommonMark HTML ブロック（type 1〜7）の開始形が始まるか。
+ *
+ * `<https://...>` や `<user@example.com>` の autolink はタグ名の直後に `:` / `@` が来るため除外する。
+ */
+function startsHtmlBlock(text: string, pos: number, end: number): boolean {
+  if (pos >= end || text.charCodeAt(pos) !== 60 /* < */) return false;
+  if (pos + 1 >= end) return false;
+  const second = text.charCodeAt(pos + 1);
+  // <!-- / <? / <!DOCTYPE / <![CDATA[
+  if (second === 33 /* ! */ || second === 63 /* ? */) return true;
+  // <tag ...> / </tag>
+  let i = second === 47 /* / */ ? pos + 2 : pos + 1;
+  if (i >= end) return false;
+  const first = text.charCodeAt(i);
+  if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122))) return false;
+  i++;
+  while (i < end) {
+    const c = text.charCodeAt(i);
+    if (
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      c === 45 /* - */
+    ) {
+      i++;
+      continue;
+    }
+    return c === 32 || c === 9 || c === 47 /* / */ || c === 62 /* > */;
+  }
+  return true;
+}
+
+/** 位置 `pos` からコードフェンス（3 連続以上の `` ` `` または `~`）が始まるか。 */
+function startsFenceRun(text: string, pos: number, end: number): boolean {
+  if (pos + 2 >= end) return false;
+  const ch = text.charCodeAt(pos);
+  if (ch !== 96 && ch !== 126) return false;
+  return text.charCodeAt(pos + 1) === ch && text.charCodeAt(pos + 2) === ch;
+}
+
+/** 行 `[start, end)` が列 0 のトップレベルコードフェンス開きなら `{ char, len }`、そうでなければ null。 */
+function detectColumn0FenceOpen(
   text: string,
   start: number,
   end: number,
 ): { char: 96 | 126; len: number } | null {
-  const pos = skipIndent3(text, start, end);
-  if (pos === -1 || pos >= end) return null;
-  const ch = text.charCodeAt(pos);
+  if (start >= end) return null;
+  const ch = text.charCodeAt(start);
   if (ch !== 96 && ch !== 126) return null;
-  let i = pos;
+  let i = start;
   while (i < end && text.charCodeAt(i) === ch) i++;
-  const len = i - pos;
+  const len = i - start;
   if (len < 3) return null;
   // バッククォートフェンスの info string にバッククォートは含められない（CommonMark §4.5）。
   if (ch === 96) {
@@ -132,15 +207,11 @@ function isSafeBlankSplitStart(text: string, start: number, end: number): boolea
 /**
  * Markdown 本文を、単一パスで描画した結果と意味が一致する独立セクションへ分割する。
  *
- * リンク参照定義・脚注・空行をまたぐ HTML ブロックを含む文書では分割せず単一セクションを返す。
+ * リンク参照定義（引用・リスト内含む）・脚注・HTML ブロック・インデント/コンテナ内の
+ * フェンスなど、分割境界でフェンス開閉や参照解決の意味が変わりうる文書は安全に単一セクションへフォールバックする。
  */
 export function splitMarkdownSections(body: string): MarkdownSection[] {
-  if (
-    body.length === 0 ||
-    LINK_REF_DEF.test(body) ||
-    FOOTNOTE_SYNTAX.test(body) ||
-    MULTILINE_HTML_BLOCK.test(body)
-  ) {
+  if (body.length === 0 || LINK_REF_DEF.test(body) || FOOTNOTE_SYNTAX.test(body)) {
     return [{ text: body, startLine: 1, startOffset: 0 }];
   }
 
@@ -171,6 +242,19 @@ export function splitMarkdownSections(body: string): MarkdownSection[] {
       prevLineBlank = false;
     } else {
       const blank = isBlankLine(body, cursor, contentEnd);
+      if (!blank) {
+        const innerStart = skipContainerPrefixes(body, cursor, contentEnd);
+        // HTML ブロックは内部のフェンス・見出し解釈を抑止するため全文解析へフォールバックする。
+        if (startsHtmlBlock(body, innerStart, contentEnd)) {
+          return [{ text: body, startLine: 1, startOffset: 0 }];
+        }
+        // 列 0 以外のフェンス（インデント・リスト内・引用内）はコンテナ境界で開閉対応が
+        // ずれうるため、全文解析へフォールバックする。
+        if (innerStart > cursor && startsFenceRun(body, innerStart, contentEnd)) {
+          return [{ text: body, startLine: 1, startOffset: 0 }];
+        }
+      }
+
       const shouldSplit =
         sectionHasContent &&
         cursor > sectionStartOffset &&
@@ -194,7 +278,7 @@ export function splitMarkdownSections(body: string): MarkdownSection[] {
 
       if (!blank) {
         sectionHasContent = true;
-        const opened = detectFenceOpen(body, cursor, contentEnd);
+        const opened = detectColumn0FenceOpen(body, cursor, contentEnd);
         if (opened) {
           fenceChar = opened.char;
           fenceLen = opened.len;

@@ -43,6 +43,8 @@ interface EditorProps {
   /** 入力中の行を編集ペインの縦中央付近に保つ（ADR-034）。 */
   typewriterMode?: boolean;
   onChange: (text: string) => void;
+  /** IME 変換中などで未同期の編集が発生した最初の 1 回だけ通知する（全文は読まない）。 */
+  onPendingChange?: (readBody: () => string) => void;
   onCursorChange: (info: { line: number; column: number }) => void;
   onReady: (view: EditorView) => void;
   /**
@@ -69,6 +71,7 @@ export function Editor({
   focusMode = false,
   typewriterMode = false,
   onChange,
+  onPendingChange,
   onCursorChange,
   onReady,
   onDispose,
@@ -91,13 +94,22 @@ export function Editor({
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
   const callbacks = useRef({
     onChange,
+    onPendingChange,
     onCursorChange,
     onReady,
     onDispose,
     onPasteImage,
     onContextMenu,
   });
-  callbacks.current = { onChange, onCursorChange, onReady, onDispose, onPasteImage, onContextMenu };
+  callbacks.current = {
+    onChange,
+    onPendingChange,
+    onCursorChange,
+    onReady,
+    onDispose,
+    onPasteImage,
+    onContextMenu,
+  };
   const initial = useRef({
     initialText,
     fontSize,
@@ -129,6 +141,13 @@ export function Editor({
     let pendingComposeChange = false;
     let composeFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const clearComposeFlushTimer = () => {
+      if (composeFlushTimer != null) {
+        clearTimeout(composeFlushTimer);
+        composeFlushTimer = null;
+      }
+    };
+
     const emitCursor = (instance: EditorView) => {
       const head = instance.state.selection.main.head;
       const line = instance.state.doc.lineAt(head);
@@ -139,6 +158,7 @@ export function Editor({
     };
 
     const flushComposed = (instance: EditorView) => {
+      clearComposeFlushTimer();
       if (!pendingComposeChange) return;
       pendingComposeChange = false;
       callbacks.current.onChange(instance.state.doc.toString());
@@ -158,17 +178,15 @@ export function Editor({
       // アプリ側の saver が要るので coreExtensions には入れない。
       imagePaste(() => callbacks.current.onPasteImage),
       EditorView.domEventHandlers({
-        compositionstart: () => {
+        compositionstart: (_event, instance) => {
+          // 前の変換の確定分が 0ms 同期前に残っていれば、次の変換を始める前に必ず flush する。
+          flushComposed(instance);
           composing = true;
-          if (composeFlushTimer != null) {
-            clearTimeout(composeFlushTimer);
-            composeFlushTimer = null;
-          }
           return false;
         },
         compositionend: (_event, instance) => {
           composing = false;
-          if (composeFlushTimer != null) clearTimeout(composeFlushTimer);
+          clearComposeFlushTimer();
           // CodeMirror が確定文字列を microtask で flush した直後に同期する。
           composeFlushTimer = setTimeout(() => {
             composeFlushTimer = null;
@@ -231,10 +249,14 @@ export function Editor({
           update.view.composing ||
           update.transactions.some((tr) => tr.isUserEvent("input.type.compose"));
         if (isComposing) {
-          if (update.docChanged) pendingComposeChange = true;
+          if (update.docChanged && !pendingComposeChange) {
+            pendingComposeChange = true;
+            callbacks.current.onPendingChange?.(() => update.view.state.doc.toString());
+          }
           return;
         }
         if (update.docChanged || pendingComposeChange) {
+          clearComposeFlushTimer();
           pendingComposeChange = false;
           callbacks.current.onChange(update.state.doc.toString());
         }
@@ -252,10 +274,9 @@ export function Editor({
     callbacks.current.onReady(instance);
 
     return () => {
-      if (composeFlushTimer != null) {
-        clearTimeout(composeFlushTimer);
-        composeFlushTimer = null;
-      }
+      clearComposeFlushTimer();
+      pendingComposeChange = false;
+      composing = false;
       callbacks.current.onDispose?.(instance);
       instance.destroy();
       view.current = null;

@@ -54,7 +54,10 @@ interface RawHeading {
 
 const MAX_HEADING_CACHE = 512;
 const MAX_CACHEABLE_SECTION_LENGTH = 60_000;
+const MAX_DOC_HEADING_CACHE = 4096;
+const MAX_DOC_HEADING_CHARS = 4_000_000;
 const sectionHeadingCache = new Map<string, RawHeading[]>();
+let lastDocumentHeadings = new Map<string, RawHeading[]>();
 
 let headingParseCount = 0;
 let headingCacheHitCount = 0;
@@ -67,7 +70,17 @@ function getHeadingParser() {
   return (cachedHeadingParser ??= createHeadingParser());
 }
 
-function parseSectionHeadings(text: string): RawHeading[] {
+function parseSectionHeadings(
+  text: string,
+  nextDocHeadings: Map<string, RawHeading[]>,
+  scanExceedsLru: boolean,
+): RawHeading[] {
+  const fromDoc = nextDocHeadings.get(text) ?? lastDocumentHeadings.get(text);
+  if (fromDoc) {
+    headingCacheHitCount++;
+    return fromDoc;
+  }
+
   const cached = sectionHeadingCache.get(text);
   if (cached) {
     headingCacheHitCount++;
@@ -90,7 +103,10 @@ function parseSectionHeadings(text: string): RawHeading[] {
     });
   });
 
-  if (text.length <= MAX_CACHEABLE_SECTION_LENGTH) {
+  if (
+    text.length <= MAX_CACHEABLE_SECTION_LENGTH &&
+    (!scanExceedsLru || sectionHeadingCache.size < MAX_HEADING_CACHE)
+  ) {
     if (sectionHeadingCache.size >= MAX_HEADING_CACHE) {
       const oldest = sectionHeadingCache.keys().next().value;
       if (oldest !== undefined) sectionHeadingCache.delete(oldest);
@@ -108,6 +124,7 @@ export function getHeadingsRenderStats(): { parses: number; cacheHits: number } 
 /** テスト・回帰ガード用: 見出しキャッシュと統計を初期化する。 */
 export function resetHeadingsCache(): void {
   sectionHeadingCache.clear();
+  lastDocumentHeadings.clear();
   headingParseCount = 0;
   headingCacheHitCount = 0;
 }
@@ -117,9 +134,21 @@ export function extractHeadings(body: string): Heading[] {
   const sections = splitMarkdownSections(body);
   const slug = slugger();
   const headings: Heading[] = [];
+  const nextDocHeadings = new Map<string, RawHeading[]>();
+  let nextDocChars = 0;
+  const scanExceedsLru = sections.length > MAX_HEADING_CACHE;
 
   for (const section of sections) {
-    const raw = parseSectionHeadings(section.text);
+    const raw = parseSectionHeadings(section.text, nextDocHeadings, scanExceedsLru);
+    if (
+      section.text.length <= MAX_CACHEABLE_SECTION_LENGTH &&
+      !nextDocHeadings.has(section.text) &&
+      nextDocHeadings.size < MAX_DOC_HEADING_CACHE &&
+      nextDocChars + section.text.length <= MAX_DOC_HEADING_CHARS
+    ) {
+      nextDocHeadings.set(section.text, raw);
+      nextDocChars += section.text.length;
+    }
     for (const item of raw) {
       headings.push({
         level: item.level,
@@ -130,6 +159,7 @@ export function extractHeadings(body: string): Heading[] {
     }
   }
 
+  lastDocumentHeadings = nextDocHeadings;
   return headings;
 }
 

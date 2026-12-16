@@ -123,3 +123,52 @@ test("AC-K-4 AC-K-7: 競合を「ディスクから再読込」で解いても�
   await expect(statusBar(page)).toContainText("Ln 3, Col 6");
   await expect(app.dirtyDot).toHaveCount(0);
 });
+
+for (const mode of ["Live", "Source"] as const) {
+  test(`AC-K-3 AC-K-4: IME 変換中（未確定）に外部変更が届いても黙って再読込せず競合バナーで入力を保つ（${mode}）`, async ({
+    app,
+    page,
+  }) => {
+    if (mode === "Source") await app.useSourceEditing();
+    await openWith(app, "alpha\n", 1);
+
+    const cdp = await page.context().newCDPSession(page);
+    for (const text of ["に", "にほ", "にほん", "にほんご", "にほんごのぶんしょう"]) {
+      await cdp.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    }
+    await expect(app.editor).toContainText("にほんごのぶんしょう");
+    await expect(app.dirtyDot).toHaveCount(1);
+
+    await externalChange(page, "alpha\nexternal\n");
+    const banner = page.getByRole("alert");
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText("このファイルはエディタの外で変更されました");
+    await expect(app.editor).toContainText("にほんごのぶんしょう");
+  });
+
+  test(`AC-J-16: IME 変換中（未確定）のまま別ノートへ切り替えて戻っても入力が失われない（${mode}）`, async ({
+    app,
+    page,
+  }) => {
+    if (mode === "Source") await app.useSourceEditing();
+    await openWith(app, "alpha\n", 1);
+
+    const cdp = await page.context().newCDPSession(page);
+    for (const text of ["に", "にほ", "にほんご"]) {
+      await cdp.send("Input.imeSetComposition", {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      });
+    }
+    await expect(app.editor).toContainText("にほんご");
+
+    await app.openNote("editor-principles.md");
+    await app.openNote("scratch.md");
+    await expect(app.editor).toContainText("にほんご");
+  });
+}

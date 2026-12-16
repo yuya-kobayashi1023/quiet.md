@@ -58,9 +58,83 @@ export class DocumentService {
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
+  /**
+   * Editor が IME 変換中や確定直後の同期待ちで未送信の変更を持っている状態。
+   * 変換中の毎打鍵で全文シリアライズせずに dirty 保護（外部変更時の自動再読込抑止・
+   * 切替/保存/競合時の取り込み）を行うために使う。
+   */
+  private pendingEdit: {
+    path: string;
+    loadId: number;
+    readText: () => string;
+    wasClean: boolean;
+  } | null = null;
 
   get session(): DocumentSession | null {
     return this.store.get().session;
+  }
+
+  private hasPendingEditFor(path: string): boolean {
+    return (
+      this.pendingEdit != null &&
+      this.pendingEdit.path === path &&
+      this.pendingEdit.loadId === this.store.get().loadId
+    );
+  }
+
+  /**
+   * Editor に未同期の入力（IME 変換中・確定直後の同期待ち）があることを知らせる。
+   * 全文の `doc.toString()` は呼ばず dirty だけ立て、外部変更での自動再読込を防ぐ。
+   */
+  markPendingEdit(path: string, loadId: number, readText: () => string): void {
+    const state = this.store.get();
+    if (!state.session || state.session.path !== path || state.loadId !== loadId) return;
+    if (this.pendingEdit && this.pendingEdit.path === path && this.pendingEdit.loadId === loadId) {
+      this.pendingEdit.readText = readText;
+      return;
+    }
+    const wasClean = state.session.saveState === "clean";
+    this.pendingEdit = { path, loadId, readText, wasClean };
+    if (wasClean) {
+      this.patchSession({ saveState: "dirty" });
+    }
+  }
+
+  /** 未同期の Editor 本文があれば現在のセッションへ取り込む。 */
+  private syncPendingEdit(scheduleSave: boolean): void {
+    const pending = this.pendingEdit;
+    if (!pending) return;
+    const state = this.store.get();
+    this.pendingEdit = null;
+    if (!state.session || state.session.path !== pending.path || state.loadId !== pending.loadId) {
+      return;
+    }
+    const text = pending.readText();
+    if (state.session.text === text) {
+      if (pending.wasClean && state.session.saveState === "dirty") {
+        this.patchSession({ saveState: "clean" });
+      }
+      return;
+    }
+    this.store.set((prev) => ({
+      ...prev,
+      session: prev.session
+        ? {
+            ...prev.session,
+            text,
+            saveState:
+              prev.session.saveState === "conflict" ||
+              prev.session.saveState === "missing" ||
+              prev.session.saveState === "recovered"
+                ? prev.session.saveState
+                : "dirty",
+          }
+        : null,
+    }));
+    if (scheduleSave) {
+      this.scheduleAutosave();
+      this.scheduleRecovery();
+    }
   }
 
   /* ---------------------------------------------------------------- *
@@ -78,6 +152,7 @@ export class DocumentService {
     if (request !== this.openRequest || !this.canLeave) return false;
     if (!(await this.park()) || request !== this.openRequest) return false;
     this.clearTimers();
+    this.pendingEdit = null;
     this.store.set({
       loadId: ++this.loads,
       session: {
@@ -141,11 +216,12 @@ export class DocumentService {
   }
 
   private get canLeave(): boolean {
+    const path = this.session?.path;
     return (
       !this.renaming &&
       (!this.session ||
-        this.session.saveState === "clean" ||
-        this.session.saveState === "recovered")
+        ((this.session.saveState === "clean" || this.session.saveState === "recovered") &&
+          !this.hasPendingEditFor(path!)))
     );
   }
 
@@ -160,6 +236,7 @@ export class DocumentService {
     }
     ++this.openRequest;
     this.clearTimers();
+    this.pendingEdit = null;
     this.store.set(EMPTY);
     return true;
   }
@@ -184,6 +261,7 @@ export class DocumentService {
 
   /** 復元した本文で続ける。ここで初めて通常の未保存（dirty）になり、autosave が書く。 */
   acceptRecovered(): void {
+    this.syncPendingEdit(false);
     if (this.session?.saveState !== "recovered") return;
     this.patchSession({ saveState: "dirty", problem: null });
     this.scheduleAutosave();
@@ -195,6 +273,7 @@ export class DocumentService {
    * 戻した本文を返す（Toast の「元に戻す」で使う）。
    */
   async discardRecovered(): Promise<string | null> {
+    this.syncPendingEdit(false);
     const session = this.session;
     if (session?.saveState !== "recovered") return null;
     await this.reloadFromDisk();
@@ -210,6 +289,7 @@ export class DocumentService {
     await this.queueRecovery(() => native.writeRecoverySnapshot(path, text));
     if (this.session !== session) return false;
     this.clearTimers();
+    this.pendingEdit = null;
     this.store.set((prev) => ({
       ...prev,
       loadId: ++this.loads,
@@ -227,8 +307,23 @@ export class DocumentService {
    * （file-lifecycle.md §3: 別々の dirty flag を持たない）。
    */
   edit(text: string): void {
-    const { session } = this.store.get();
-    if (!session || session.text === text) return;
+    const state = this.store.get();
+    const { session } = state;
+    const pending =
+      this.pendingEdit &&
+      session &&
+      this.pendingEdit.path === session.path &&
+      this.pendingEdit.loadId === state.loadId
+        ? this.pendingEdit
+        : null;
+    this.pendingEdit = null;
+    if (!session) return;
+    if (session.text === text) {
+      if (pending?.wasClean && session.saveState === "dirty") {
+        this.patchSession({ saveState: "clean" });
+      }
+      return;
+    }
 
     this.store.set((prev) => ({
       ...prev,
@@ -268,7 +363,7 @@ export class DocumentService {
     if (!this.autosave || session?.saveState !== "dirty") return;
     this.cancelAutosave();
     this.autosaveTimer = setTimeout(() => {
-      void this.save();
+      void this.enqueueSave();
     }, AUTOSAVE_DELAY);
   }
 
@@ -299,12 +394,14 @@ export class DocumentService {
 
   /** 保留中の autosave があれば即座に走らせる。Window blur / 切替 / close で呼ぶ。 */
   async flush(): Promise<boolean> {
-    // 保存中の追加入力は次の版として書く。失敗後は再試行の明示操作を待つ。
+    // 保存中の追加入力や IME 変換中の未同期入力も次の版として書く。失敗後は再試行の明示操作を待つ。
+    this.syncPendingEdit(false);
     while (!this.canLeave) {
       if (this.renaming) await this.renaming.catch(() => {});
       else if (this.session?.saveState === "saving") await this.saveChain;
       else if (this.session?.saveState === "dirty") await this.save();
       else return false;
+      this.syncPendingEdit(false);
     }
     return true;
   }
@@ -315,10 +412,15 @@ export class DocumentService {
    * 直列化して、autosave と Ctrl+S が同時に走らないようにする。
    */
   save(): Promise<void> {
+    this.syncPendingEdit(false);
     // 復元の確認中に Ctrl+S を押したら、復元した本文で続けると選んだものとみなす。
     if (this.session?.saveState === "recovered") {
       this.patchSession({ saveState: "dirty", problem: null });
     }
+    return this.enqueueSave();
+  }
+
+  private enqueueSave(): Promise<void> {
     this.saveChain = this.saveChain.then(
       () => this.performSave(),
       () => this.performSave(),
@@ -353,16 +455,17 @@ export class DocumentService {
       if (current.saveState === "conflict" || current.saveState === "missing") return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
-      const stillDirty = current.text !== snapshot;
+      const textChanged = current.text !== snapshot;
+      const stillDirty = textChanged || this.hasPendingEditFor(current.path);
       this.patchSession({
         revision,
         saveState: stillDirty ? "dirty" : "clean",
         problem: null,
       });
 
-      if (stillDirty) {
+      if (textChanged) {
         this.scheduleAutosave();
-      } else {
+      } else if (!stillDirty) {
         await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
@@ -449,17 +552,19 @@ export class DocumentService {
     if (!session || session.path !== path) return;
     if (session.revision?.contentHash === revision.contentHash) return;
 
-    if (session.saveState === "clean") {
+    if (session.saveState === "clean" && !this.hasPendingEditFor(session.path)) {
       await this.reloadFromDisk();
       // 読込中に編集された場合だけ競合へ。別ファイルや新しい版には触れない。
       if (
         this.session?.path !== path ||
         this.session.revision !== session.revision ||
-        this.session.saveState !== "dirty"
+        (this.session.saveState !== "dirty" && !this.hasPendingEditFor(path))
       )
         return;
     }
 
+    // 競合時に未同期の変換中・確定直後テキストを取り込み、退避や上書き保存で失われないようにする。
+    this.syncPendingEdit(false);
     this.cancelAutosave();
     this.store.set((prev) => ({
       ...prev,
@@ -480,6 +585,7 @@ export class DocumentService {
   handleExternalDelete(path: string): void {
     const { session } = this.store.get();
     if (!session || session.path !== path) return;
+    this.syncPendingEdit(false);
     this.cancelAutosave();
     this.patchSession({
       saveState: "missing",
@@ -492,6 +598,7 @@ export class DocumentService {
 
   /** conflict の解決: 自分の変更を残す。 */
   async keepMine(): Promise<void> {
+    this.syncPendingEdit(false);
     const { session } = this.store.get();
     if (session?.saveState !== "conflict") return;
     const revision = await native.documentRevision(session.path);
@@ -517,6 +624,7 @@ export class DocumentService {
       if (request !== this.reloadRequest || this.session !== session) return;
     }
     this.clearTimers();
+    this.pendingEdit = null;
     this.store.set({
       loadId: ++this.loads,
       incoming: null,

@@ -37,8 +37,8 @@ interface PreviewProps {
   /** コードブロックにコピーボタンを出す。画面の Preview だけ true。紙面（PrintSheet）は渡さない。 */
   copyButtons?: boolean;
   onOpenDocument: (relativeHref: string) => void;
-  /** タスクのチェックボックスがクリックされた。line は本文の行番号（1 始まり）。 */
-  onToggleTask: (line: number) => void;
+  /** タスクのチェックボックスがクリックされた。line は本文の行番号（1 始まり）、expectedBody は描画時の本文。 */
+  onToggleTask: (line: number, expectedBody: string) => void;
   /** 遅延読み込み後の初回描画完了を知らせる（Read モードでのスクロール復元用）。 */
   onRendered?: () => void;
 }
@@ -94,11 +94,21 @@ export const Preview = memo(function Preview({
 
   const [debounced, setDebounced] = useState(() => ({ key: documentKey, body }));
   const lastRendered = useRef({ key: documentKey, body });
+  const latestBodyRef = useRef(body);
+  const latestKeyRef = useRef(documentKey);
+  const immediateFromBodyRef = useRef<string | null>(null);
+  latestBodyRef.current = body;
+  latestKeyRef.current = documentKey;
   const delay = previewDelayMs(body.length);
 
   let effectiveBody: string;
-  if (delay === 0 || lastRendered.current.key !== documentKey) {
+  if (
+    delay === 0 ||
+    lastRendered.current.key !== documentKey ||
+    (immediateFromBodyRef.current !== null && body !== immediateFromBodyRef.current)
+  ) {
     effectiveBody = body;
+    immediateFromBodyRef.current = null;
   } else if (debounced.key === documentKey && debounced.body === body) {
     effectiveBody = body;
   } else {
@@ -165,8 +175,8 @@ export const Preview = memo(function Preview({
   /**
    * クリックを捌く。
    *
-   * - タスクのチェックボックスは本文の `[ ]` を反転させる。preventDefault はしない。
-   *   本文が変わると Preview が描き直されるので、DOM の checked は本文と一致する
+   * - タスクのチェックボックスは本文の `[ ]` を反転させる。dangerouslySetInnerHTML の DOM と
+   *   本文がずれないよう preventDefault し、描画時と最新の本文の版を照合したうえで反映する
    * - コードブロックのコピーボタンは本文をクリップボードへ写す
    * - リンクは WebView 内で遷移させない（U-023）
    */
@@ -174,13 +184,22 @@ export const Preview = memo(function Preview({
     (event: React.MouseEvent<HTMLElement>) => {
       const target = event.target as HTMLElement;
       if (target instanceof HTMLInputElement && target.type === "checkbox") {
+        event.preventDefault();
+        const renderedBody = lastRendered.current.body;
+        const latestBody = latestBodyRef.current;
+        // デバウンス待ちで描画が古い間は古い行番号での誤反転を防ぎ、最新本文で即時再描画する。
+        if (renderedBody !== latestBody) {
+          setDebounced({ key: latestKeyRef.current, body: latestBody });
+          return;
+        }
         const line = target.getAttribute(TASK_LINE_ATTR);
         if (line) {
           const offset = Number(
             target.closest<HTMLElement>("[data-section-line-offset]")?.dataset.sectionLineOffset ??
               0,
           );
-          onToggleTask(Number(line) + offset);
+          immediateFromBodyRef.current = renderedBody;
+          onToggleTask(Number(line) + offset, renderedBody);
         }
         return;
       }

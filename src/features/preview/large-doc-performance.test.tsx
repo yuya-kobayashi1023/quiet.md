@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,7 @@ import {
   getMarkdownRenderStats,
   resetMarkdownRenderCache,
 } from "@/domain/document/markdown";
+import { toggleTaskLine } from "@/domain/document/task-list";
 import { Editor } from "@/features/editor/Editor";
 import { coreExtensions } from "@/features/editor/extensions";
 import { handleFullWidth } from "@/features/editor/fullwidth-input";
@@ -18,6 +20,10 @@ import {
   liveMarkdown,
   resetLiveDecorateCount,
 } from "@/features/editor/live-markdown";
+import { applyReloadCarry, captureReloadCarry, type ReloadCarry } from "@/features/editor/reload-carry";
+import { AUTOSAVE_DELAY, DocumentService } from "@/services/document-service";
+import * as native from "@/services/native-bridge";
+import { externalWrite, resetFallback, setFallbackDelay } from "@/services/native-bridge/browser-fallback";
 import { Preview } from "./Preview";
 
 describe("長文 Markdown 編集の決定論的回帰ガード", () => {
@@ -26,6 +32,12 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    if (!Range.prototype.getClientRects) {
+      Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: function* () {} }) as unknown as DOMRectList;
+    }
+    if (!Range.prototype.getBoundingClientRect) {
+      Range.prototype.getBoundingClientRect = () => new DOMRect();
+    }
     host = document.createElement("div");
     document.body.appendChild(host);
     resetMarkdownRenderCache();
@@ -68,82 +80,87 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
     expect(host.textContent).toContain("即時反映");
   });
 
-  it("1万行文書での連続入力中は Preview の再パースが 0 回に抑えられ、確定後に 1 セクションだけ更新される", () => {
-    vi.useFakeTimers();
-    const doc = generateLargeMarkdown();
-    const slice = detectFrontmatter(doc);
-    const onToggleTask = vi.fn();
-    root = createRoot(host);
+  it(
+    "1万行文書での連続入力中は Preview の再パースが 0 回に抑えられ、確定後に 1 セクションだけ更新される",
+    () => {
+      vi.useFakeTimers();
+      const doc = generateLargeMarkdown();
+      const slice = detectFrontmatter(doc);
+      const onToggleTask = vi.fn();
+      root = createRoot(host);
 
-    const renderPreview = (body: string, documentKey = "1:/notes/bench.md") => {
-      act(() => {
-        root!.render(
-          <Preview
-            documentKey={documentKey}
-            title="bench"
-            body={body}
-            frontmatterRaw={slice.raw}
-            baseDir="/notes"
-            typeface="sans"
-            copyButtons
-            onOpenDocument={vi.fn()}
-            onToggleTask={onToggleTask}
-          />,
-        );
-      });
-    };
+      const renderPreview = (body: string, documentKey = "1:/notes/bench.md") => {
+        act(() => {
+          root!.render(
+            <Preview
+              documentKey={documentKey}
+              title="bench"
+              body={body}
+              frontmatterRaw={slice.raw}
+              baseDir="/notes"
+              typeface="sans"
+              copyButtons
+              onOpenDocument={vi.fn()}
+              onToggleTask={onToggleTask}
+            />,
+          );
+        });
+      };
 
-    let body = slice.body;
-    renderPreview(body);
-    const afterMount = getMarkdownRenderStats();
-    const sectionsBefore = host.querySelectorAll<HTMLElement>(".preview-section");
-    expect(sectionsBefore.length).toBeGreaterThan(100);
-    // 未編集セクション（セクション 50）の既存 DOM 要素を控えておく。
-    const untouchedHeading = sectionsBefore[50]!.querySelector("h2");
-    expect(untouchedHeading).not.toBeNull();
-
-    // 10 回連続編集してもデバウンス時間内なら remark パースは 0 回。
-    const editPos = body.indexOf("静かなエディタ");
-    for (let i = 0; i < 10; i++) {
-      body = body.slice(0, editPos + i) + "あ" + body.slice(editPos + i);
+      let body = slice.body;
       renderPreview(body);
-    }
-    const duringTyping = getMarkdownRenderStats();
-    expect(duringTyping.parses - afterMount.parses).toBe(0);
+      const afterMount = getMarkdownRenderStats();
+      const sectionsBefore = host.querySelectorAll<HTMLElement>(".preview-section");
+      expect(sectionsBefore.length).toBeGreaterThan(100);
+      // 未編集セクション（セクション 50）の既存 DOM 要素を控えておく。
+      const untouchedHeading = sectionsBefore[50]!.querySelector("h2");
+      expect(untouchedHeading).not.toBeNull();
 
-    // 適応デバウンス（450ms）経過後に 1 セクションだけ再パースされ、未編集 DOM は保たれる。
-    act(() => {
-      vi.advanceTimersByTime(450);
-    });
-    const afterSettle = getMarkdownRenderStats();
-    expect(afterSettle.parses - duringTyping.parses).toBe(1);
-    expect(afterSettle.cacheHits - duringTyping.cacheHits).toBe(sectionsBefore.length - 1);
-    expect(host.querySelectorAll<HTMLElement>(".preview-section")[50]!.querySelector("h2")).toBe(
-      untouchedHeading,
-    );
+      // 10 回連続編集してもデバウンス時間内なら remark パースは 0 回。
+      const editPos = body.indexOf("静かなエディタ");
+      for (let i = 0; i < 10; i++) {
+        body = body.slice(0, editPos + i) + "あ" + body.slice(editPos + i);
+        renderPreview(body);
+      }
+      const duringTyping = getMarkdownRenderStats();
+      expect(duringTyping.parses - afterMount.parses).toBe(0);
 
-    // 後続セクションのタスクリスト・コードブロック行番号が絶対行番号へ正しく解決される。
-    const section50 = host.querySelectorAll<HTMLElement>(".preview-section")[50]!;
-    const section50Offset = Number(section50.dataset.sectionLineOffset);
-    const checkbox = section50.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(checkbox).not.toBeNull();
-    act(() => {
-      checkbox!.click();
-    });
-    const expectedTaskLine =
-      slice.body.split("\n").findIndex((l) => l.includes("セクション 50 の前提条件を確認する")) + 1;
-    expect(onToggleTask).toHaveBeenCalledWith(expectedTaskLine);
+      // 適応デバウンス（450ms）経過後に 1 セクションだけ再パースされ、未編集 DOM は保たれる。
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      const afterSettle = getMarkdownRenderStats();
+      expect(afterSettle.parses - duringTyping.parses).toBe(1);
+      expect(afterSettle.cacheHits - duringTyping.cacheHits).toBe(sectionsBefore.length - 1);
+      expect(host.querySelectorAll<HTMLElement>(".preview-section")[50]!.querySelector("h2")).toBe(
+        untouchedHeading,
+      );
 
-    // コードブロック（.code-block > pre[data-source-line]）もセクションオフセットを足すと実本文の行に一致する。
-    const pre = section50.querySelector<HTMLElement>("pre[data-source-line]");
-    expect(pre).not.toBeNull();
-    const resolvedPreLine = Number(pre!.dataset.sourceLine) + section50Offset;
-    expect(body.split("\n")[resolvedPreLine - 1]).toMatch(/^```/);
+      // 後続セクションのタスクリスト・コードブロック行番号が絶対行番号へ正しく解決される。
+      const section50 = host.querySelectorAll<HTMLElement>(".preview-section")[50]!;
+      const section50Offset = Number(section50.dataset.sectionLineOffset);
+      const checkbox = section50.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(checkbox).not.toBeNull();
+      act(() => {
+        checkbox!.click();
+      });
+      const expectedTaskLine =
+        slice.body.split("\n").findIndex((l) => l.includes("セクション 50 の前提条件を確認する")) +
+        1;
+      expect(onToggleTask).toHaveBeenCalledWith(expectedTaskLine, body);
 
-    // 文書切替（documentKey 変更）時はデバウンスを待たず即時描画される。
-    renderPreview("# 別ノートへ切替\n\n" + body, "2:/notes/other.md");
-    expect(host.textContent).toContain("別ノートへ切替");
-  });
+      // コードブロック（.code-block > pre[data-source-line]）もセクションオフセットを足すと実本文の行に一致する。
+      const pre = section50.querySelector<HTMLElement>("pre[data-source-line]");
+      expect(pre).not.toBeNull();
+      const resolvedPreLine = Number(pre!.dataset.sourceLine) + section50Offset;
+      expect(body.split("\n")[resolvedPreLine - 1]).toMatch(/^```/);
+
+      // 文書切替（documentKey 変更）時はデバウンス対象の長文でも待たずに即時描画される。
+      renderPreview("# 別ノートへ切替\n\n" + "あ".repeat(20_000), "2:/notes/other.md");
+      expect(host.textContent).toContain("別ノートへ切替");
+    },
+    20_000,
+  );
 
   it("IME 変換中の連続更新で Editor.onChange は 0 回に抑えられ、compositionend で 1 回だけ確定同期される", () => {
     vi.useFakeTimers();
@@ -216,6 +233,9 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
   });
 
   it("Mist Live は IME 変換中に装飾を再構築せず、ブロック再表示もキャッシュで 0 パースにする", () => {
+    // CodeMirror の 20ms 構文解析予算が実時間（Date.now）で揺れないよう時計を固定する。
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T00:00:00Z"));
     const body = detectFrontmatter(generateLargeMarkdown({ sections: 20 })).body;
     const view = new EditorView({
       state: EditorState.create({
@@ -259,5 +279,290 @@ describe("長文 Markdown 編集の決定論的回帰ガード", () => {
     expect(statsAfterToggle.cacheHits - statsBeforeToggle.cacheHits).toBe(20);
 
     view.destroy();
+  });
+
+  it("IME 確定直後に次の compositionstart が来ても確定文字が即座に同期・保存され、通常確定は保存 1 回に保たれる", async () => {
+    vi.useFakeTimers();
+    setFallbackDelay(0);
+    resetFallback();
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const saveSpy = vi.spyOn(native, "saveDocument");
+    let editorView: EditorView | null = null;
+    root = createRoot(host);
+
+    const renderEditor = () => {
+      const state = service.store.get();
+      act(() => {
+        root!.render(
+          <Editor
+            documentKey={`${state.loadId}:${state.session!.path}`}
+            initialText={state.session!.text}
+            fontSize={15}
+            tabWidth={2}
+            lineWrap
+            spellCheck={false}
+            halfWidthAscii
+            halfWidthSeparators={false}
+            onChange={(text) => service.edit(text)}
+            onPendingChange={(readBody) =>
+              service.markPendingEdit(state.session!.path, state.loadId, readBody)
+            }
+            onCursorChange={vi.fn()}
+            onReady={(v) => {
+              editorView = v;
+            }}
+          />,
+        );
+      });
+    };
+
+    renderEditor();
+    expect(editorView).not.toBeNull();
+
+    // 1. 通常の確定では保存がちょうど 1 回だけ走る。
+    const endPos = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: endPos, to: endPos, insert: "通常確定" },
+      selection: { anchor: endPos + 4 },
+      userEvent: "input.type.compose",
+    });
+    editorView!.contentDOM.dispatchEvent(new Event("compositionend"));
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY + 100);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(service.session?.saveState).toBe("clean");
+    expect((await native.readDocument("/notes/a.md")).content).toContain("通常確定");
+
+    saveSpy.mockClear();
+
+    // 2. 変換確定の直後（0ms タイマー発火前）に次の compositionstart が来ても、
+    //    確定済み文字が先へサービスに渡り、800ms 後に保存される。
+    const pos2 = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: pos2, to: pos2, insert: "確定分" },
+      selection: { anchor: pos2 + 3 },
+      userEvent: "input.type.compose",
+    });
+    editorView!.contentDOM.dispatchEvent(new Event("compositionend"));
+    // 0ms タイマーが走る前に次の変換が開始される。
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+
+    expect(service.session?.text).toContain("確定分");
+    expect(service.session?.saveState).toBe("dirty");
+
+    await vi.advanceTimersByTimeAsync(800);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect((await native.readDocument("/notes/a.md")).content).toContain("確定分");
+  });
+
+  it("IME 変換中（未確定）および確定直後の同期待ち中に外部変更が来ても自動再読込せず conflict で保護し、切替でも失わない", async () => {
+    vi.useFakeTimers();
+    setFallbackDelay(0);
+    resetFallback();
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    let editorView: EditorView | null = null;
+    let carry: ReloadCarry | null = null;
+    root = createRoot(host);
+
+    const renderWithReload = () => {
+      const state = service.store.get();
+      act(() => {
+        root!.render(
+          <Editor
+            documentKey={`${state.loadId}:${state.session!.path}`}
+            initialText={state.session!.text}
+            fontSize={15}
+            tabWidth={2}
+            lineWrap
+            spellCheck={false}
+            halfWidthAscii
+            halfWidthSeparators={false}
+            onChange={(text) => service.edit(text)}
+            onPendingChange={(readBody) =>
+              service.markPendingEdit(state.session!.path, state.loadId, readBody)
+            }
+            onCursorChange={vi.fn()}
+            onReady={(v) => {
+              editorView = v;
+              if (carry && carry.loadId === state.loadId) {
+                applyReloadCarry(v, carry, null);
+                carry = null;
+              }
+            }}
+            onDispose={(v) => {
+              const next = service.store.get();
+              if (next.session?.path === "/notes/a.md" && next.loadId !== state.loadId) {
+                carry = captureReloadCarry(v, {
+                  path: "/notes/a.md",
+                  loadId: next.loadId,
+                  scrollTop: 0,
+                });
+              }
+            }}
+          />,
+        );
+      });
+    };
+
+    renderWithReload();
+    const loadIdBefore = service.store.get().loadId;
+
+    // 1. 変換中（未確定）に外部変更が届いても黙って再読込されず conflict になる。
+    const pos = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: pos, to: pos, insert: "未確定テキスト" },
+      selection: { anchor: pos + 7 },
+      userEvent: "input.type.compose",
+    });
+
+    externalWrite("/notes/a.md", "外部からの変更1\n");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(loadIdBefore);
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toContain("未確定テキスト");
+
+    // 競合をディスク再読込（PR #39 の位置復元）で解消したとき、旧本文で上書きされない。
+    await service.reloadFromDisk();
+    renderWithReload();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(service.session?.saveState).toBe("clean");
+    expect(service.session?.text).toBe("外部からの変更1\n");
+    expect(editorView!.state.doc.toString()).toBe("外部からの変更1\n");
+
+    // 2. compositionend 直後の 0ms 同期待ち中に外部変更が届いても自動再読込されない。
+    const loadId2 = service.store.get().loadId;
+    const pos2 = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: pos2, to: pos2, insert: "確定直後" },
+      selection: { anchor: pos2 + 4 },
+      userEvent: "input.type.compose",
+    });
+    editorView!.contentDOM.dispatchEvent(new Event("compositionend"));
+
+    externalWrite("/notes/a.md", "外部からの変更2\n");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(loadId2);
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toContain("確定直後");
+
+    // 3. 変換中（未確定）のまま別ノートへ切り替えても未確定文字が保存されて残る。
+    await service.reloadFromDisk();
+    renderWithReload();
+    const pos3 = editorView!.state.doc.length;
+    editorView!.contentDOM.dispatchEvent(new Event("compositionstart"));
+    editorView!.dispatch({
+      changes: { from: pos3, to: pos3, insert: "切替前未確定" },
+      selection: { anchor: pos3 + 6 },
+      userEvent: "input.type.compose",
+    });
+    await service.open("/notes/b.md");
+    expect((await native.readDocument("/notes/a.md")).content).toContain("切替前未確定");
+  });
+
+  it("長文で先頭改行から 150ms 以内にタスク B をクリックしてもタスク A を誤反転せず再描画し、チェック直後の Undo でも表示が同期する", () => {
+    vi.useFakeTimers();
+    const padding = "あ".repeat(16_000);
+    const initialBody = `# タスク試験\n\n- [ ] タスクA\n- [ ] タスクB\n\n${padding}\n`;
+    const editorHost = document.createElement("div");
+    const previewHost = document.createElement("div");
+    host.append(editorHost, previewHost);
+
+    let currentBody = initialBody;
+    const previewRoot = createRoot(previewHost);
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: initialBody,
+        extensions: [
+          ...coreExtensions(),
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) {
+              currentBody = update.state.doc.toString();
+              renderPreview();
+            }
+          }),
+        ],
+      }),
+      parent: editorHost,
+    });
+
+    const toggleTask = (line: number, expectedBody?: string) => {
+      const doc = view.state.doc;
+      if (expectedBody !== undefined && doc.toString() !== expectedBody) return;
+      const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
+      const toggled = toggleTaskLine(target.text);
+      if (toggled == null) return;
+      let at = 0;
+      while (at < toggled.length && toggled[at] === target.text[at]) at++;
+      if (at === toggled.length) return;
+      view.dispatch({
+        changes: { from: target.from + at, to: target.from + at + 1, insert: toggled[at] },
+      });
+    };
+
+    const renderPreview = () => {
+      act(() => {
+        previewRoot.render(
+          <Preview
+            documentKey="1:/notes/tasks.md"
+            title="tasks"
+            body={currentBody}
+            frontmatterRaw={null}
+            baseDir="/notes"
+            typeface="sans"
+            copyButtons
+            onOpenDocument={vi.fn()}
+            onToggleTask={toggleTask}
+          />,
+        );
+      });
+    };
+
+    try {
+      renderPreview();
+      const boxesBefore = previewHost.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(boxesBefore).toHaveLength(2);
+
+      // 1. 先頭に改行を足し、デバウンス（150ms）未満で旧描画のタスク B をクリックする。
+      view.dispatch({ changes: { from: 0, to: 0, insert: "\n" } });
+      const staleTaskB = previewHost.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1]!;
+      act(() => {
+        staleTaskB.click();
+      });
+
+      // 古い行番号でタスク A が反転してはならない。かつ最新本文で再描画されていること。
+      expect(view.state.doc.toString()).toContain("- [ ] タスクA");
+      expect(view.state.doc.toString()).toContain("- [ ] タスクB");
+      const boxesAfterReject = previewHost.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(boxesAfterReject[0]!.checked).toBe(false);
+      expect(boxesAfterReject[1]!.checked).toBe(false);
+      // 再描画されたタスク B の行番号が最新（5 行目）へ更新されている。
+      expect(boxesAfterReject[1]!.getAttribute("data-task-line")).toBe("5");
+
+      // 2. 最新状態のタスク B をクリックしてチェックし、直後に Undo する。
+      act(() => {
+        boxesAfterReject[1]!.click();
+      });
+      expect(view.state.doc.toString()).toContain("- [x] タスクB");
+
+      // チェック直後（デバウンス完了前）に Undo する。
+      act(() => {
+        undo(view);
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(view.state.doc.toString()).toContain("- [ ] タスクB");
+      const boxesAfterUndo = previewHost.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      expect(boxesAfterUndo[1]!.checked).toBe(false);
+    } finally {
+      act(() => previewRoot.unmount());
+      view.destroy();
+    }
   });
 });

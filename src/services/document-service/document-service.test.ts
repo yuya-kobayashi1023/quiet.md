@@ -363,4 +363,44 @@ describe("DocumentService", () => {
     expect((await native.readDocument("/notes/a.md")).content).toBe("edited a");
     expect(service.session?.path).toBe("/notes/b.md");
   });
+
+  it("AC-K: IME 未同期入力（markPendingEdit）中は外部変更で自動再読込せず競合にし、取消時は clean に戻る", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const original = service.session!.text;
+    const loadId = service.store.get().loadId;
+
+    // 1. 変換を Escape 等で取り消して元本文へ戻ったときは dirty を戻し保存しない。
+    const saveSpy = vi.spyOn(native, "saveDocument");
+    service.markPendingEdit("/notes/a.md", loadId, () => original);
+    expect(service.session?.saveState).toBe("dirty");
+    service.edit(original);
+    expect(service.session?.saveState).toBe("clean");
+    await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY * 2);
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // 2. 未同期入力中に外部変更が届いた場合は自動再読込せず conflict にし、未同期本文を取り込む。
+    service.markPendingEdit("/notes/a.md", loadId, () => "未確定の入力");
+    externalWrite("/notes/a.md", "外部版");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    expect(service.store.get().loadId).toBe(loadId);
+    expect(service.session).toMatchObject({ text: "未確定の入力", saveState: "conflict" });
+
+    // 3. 外部変更の読込（reloadFromDisk）進行中に markPendingEdit が入ったら競合にする。
+    await service.reloadFromDisk();
+    const loadId2 = service.store.get().loadId;
+    externalWrite("/notes/a.md", "外部版2");
+    const rev2 = await native.documentRevision("/notes/a.md");
+    setFallbackDelay(50);
+    const reading = service.handleExternalChange("/notes/a.md", rev2);
+    service.markPendingEdit("/notes/a.md", loadId2, () => "読込中に入力した変換中文字");
+    await vi.advanceTimersByTimeAsync(50);
+    await reading;
+    setFallbackDelay(0);
+    expect(service.store.get().loadId).toBe(loadId2);
+    expect(service.session).toMatchObject({
+      text: "読込中に入力した変換中文字",
+      saveState: "conflict",
+    });
+  });
 });

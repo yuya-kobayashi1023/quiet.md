@@ -426,7 +426,14 @@ function getProcessor() {
 
 const MAX_RENDER_CACHE = 512;
 const MAX_CACHEABLE_LENGTH = 60_000;
+/**
+ * 512 件の LRU 境界を超える文書（例: 513 見出し）で 1 件編集時に全件再解析（スラッシング）
+ * しないための、直前文書 1 件ぶんの作業集合キャッシュ上限。呼び出しごとに丸ごと差し替える。
+ */
+const MAX_DOC_SECTION_CACHE = 4096;
+const MAX_DOC_CACHE_CHARS = 4_000_000;
 const renderCache = new Map<string, RenderResult>();
+let lastDocumentSections = new Map<string, RenderResult>();
 const resolverIds = new WeakMap<NonNullable<RenderOptions["resolveAsset"]>, number>();
 let nextResolverId = 1;
 
@@ -481,6 +488,7 @@ export function getMarkdownRenderStats(): { parses: number; cacheHits: number } 
 /** テスト・回帰ガード用: 描画キャッシュと統計を初期化する。 */
 export function resetMarkdownRenderCache(): void {
   renderCache.clear();
+  lastDocumentSections.clear();
   renderParseCount = 0;
   renderCacheHitCount = 0;
 }
@@ -513,13 +521,33 @@ export function renderMarkdownSections(
 
   const globalSlug = slugger();
   const rendered: RenderedSection[] = [];
+  const nextDocSections = new Map<string, RenderResult>();
+  let nextDocChars = 0;
+  // LRU 容量を超える文書では同パス内で先頭エントリを追い出さない（スキャン耐性）。
+  const scanExceedsLru = sections.length > MAX_RENDER_CACHE;
 
   for (const section of sections) {
     const key = cacheKeyOf(section.text, options);
-    let standalone = getCached(key);
+    let standalone = nextDocSections.get(key) ?? lastDocumentSections.get(key);
+    if (standalone) {
+      renderCacheHitCount++;
+    } else {
+      standalone = getCached(key);
+    }
     if (!standalone) {
       standalone = processChunk(section.text, options, slugger());
-      setCached(key, section.text.length, standalone);
+      if (!scanExceedsLru || renderCache.size < MAX_RENDER_CACHE) {
+        setCached(key, section.text.length, standalone);
+      }
+    }
+    if (
+      section.text.length <= MAX_CACHEABLE_LENGTH &&
+      !nextDocSections.has(key) &&
+      nextDocSections.size < MAX_DOC_SECTION_CACHE &&
+      nextDocChars + section.text.length <= MAX_DOC_CACHE_CHARS
+    ) {
+      nextDocSections.set(key, standalone);
+      nextDocChars += section.text.length;
     }
 
     if (standalone.headings.length === 0) {
@@ -542,5 +570,6 @@ export function renderMarkdownSections(
     }
   }
 
+  lastDocumentSections = nextDocSections;
   return rendered;
 }

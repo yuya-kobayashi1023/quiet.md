@@ -167,3 +167,16 @@ export function generateLargeMarkdown(options: LargeMarkdownOptions = {}): strin
 
   return parts.join("\n\n") + "\n";
 }
+
+/**
+ * キャッシュ容量境界（既定 513 見出し > グローバル LRU 512）の決定論的ベンチマーク文書。
+ *
+ * 1 セクション編集時に LRU スラッシング（全件再解析）が起きないことを検証する。
+ */
+export function generateManyHeadingsMarkdown(headings = 513): string {
+  const sections = Array.from(
+    { length: headings },
+    (_, i) => `## 見出し ${i + 1}\n\n本文段落 ${i + 1} の内容です。`,
+  );
+  return sections.join("\n\n") + "\n";
+}

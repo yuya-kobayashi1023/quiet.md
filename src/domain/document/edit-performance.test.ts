@@ -10,7 +10,7 @@ import {
 } from "./edit-performance";
 import { detectFrontmatter } from "./frontmatter-slice";
 import { extractHeadings, getHeadingsRenderStats, resetHeadingsCache } from "./headings";
-import { generateLargeMarkdown } from "./large-doc-fixture";
+import { generateLargeMarkdown, generateManyHeadingsMarkdown } from "./large-doc-fixture";
 import {
   getMarkdownRenderStats,
   HEADING_ID_PREFIX,
@@ -119,6 +119,98 @@ describe("セクション分割レンダリングの意味等価性とキャッ�
 
     const withFootnote = "# Title\n\nText[^1]\n\n## Footnotes\n\n[^1]: Note\n";
     expect(splitMarkdownSections(withFootnote)).toHaveLength(1);
+  });
+
+  it("div 内やリスト内のフェンスに続くコードフェンス内の # や引用内の定義参照でも全文解析へフォールバックする", () => {
+    const htmlFenceDoc = [
+      "## 先頭",
+      "",
+      "<div>",
+      "```",
+      "</div>",
+      "",
+      "```",
+      "# 見出しではないコメント",
+      "```",
+    ].join("\n");
+    expect(splitMarkdownSections(htmlFenceDoc)).toHaveLength(1);
+    const htmlFenceSingle = renderMarkdown(htmlFenceDoc).html;
+    const htmlFenceSections = renderMarkdownSections(htmlFenceDoc).map((s) => s.html).join("\n");
+    expect(htmlFenceSections).toBe(htmlFenceSingle);
+    expect(htmlFenceSections).not.toContain("<h1");
+    expect(htmlFenceSections).toContain("# 見出しではないコメント");
+
+    const listFenceDoc = [
+      "## 先頭",
+      "",
+      "- item",
+      "  ```",
+      "  in list",
+      "",
+      "```",
+      "# リスト後フェンス内のコメント",
+      "```",
+    ].join("\n");
+    expect(splitMarkdownSections(listFenceDoc)).toHaveLength(1);
+    const listFenceSingle = renderMarkdown(listFenceDoc).html;
+    const listFenceSections = renderMarkdownSections(listFenceDoc).map((s) => s.html).join("\n");
+    expect(listFenceSections).toBe(listFenceSingle);
+    expect(listFenceSections).not.toContain("<h1");
+    expect(listFenceSections).toContain("# リスト後フェンス内のコメント");
+
+    const quotedRefDoc = [
+      "> [q]: https://example.com",
+      "",
+      "## Next",
+      "",
+      "See [Quiet][q].",
+    ].join("\n");
+    expect(splitMarkdownSections(quotedRefDoc)).toHaveLength(1);
+    const quotedRefSingle = renderMarkdown(quotedRefDoc).html;
+    const quotedRefSections = renderMarkdownSections(quotedRefDoc).map((s) => s.html).join("\n");
+    expect(quotedRefSections).toBe(quotedRefSingle);
+    expect(quotedRefSections).toContain('href="https://example.com"');
+
+    const listRefDoc = [
+      "- [q]: https://example.org",
+      "",
+      "## Next",
+      "",
+      "See [Quiet][q].",
+    ].join("\n");
+    expect(splitMarkdownSections(listRefDoc)).toHaveLength(1);
+    const listRefSections = renderMarkdownSections(listRefDoc).map((s) => s.html).join("\n");
+    expect(listRefSections).toContain('href="https://example.org"');
+  });
+
+  it("513 見出しの文書（LRU 容量 512 境界超過）で 1 セクション編集してもキャッシュスラッシングせず再パースは 1 回だけ", () => {
+    const doc = generateManyHeadingsMarkdown(513);
+    expect(splitMarkdownSections(doc)).toHaveLength(513);
+
+    resetMarkdownRenderCache();
+    const initial = renderMarkdownSections(doc, { sourceLines: true, copyButtons: true });
+    expect(initial).toHaveLength(513);
+    const afterInitial = getMarkdownRenderStats();
+    expect(afterInitial.parses).toBe(513);
+
+    // 1 セクションだけ変更しても、残り 512 セクションがキャッシュヒットする（全件再解析しない）。
+    const edited = doc.replace("本文段落 250 の内容です。", "本文段落 250 を更新しました。");
+    const next = renderMarkdownSections(edited, { sourceLines: true, copyButtons: true });
+    const afterEdit = getMarkdownRenderStats();
+    expect(next).toHaveLength(513);
+    expect(afterEdit.parses - afterInitial.parses).toBe(1);
+    expect(afterEdit.cacheHits - afterInitial.cacheHits).toBe(512);
+
+    // extractHeadings でも同様に 513 見出し境界で全件再解析しない。
+    resetHeadingsCache();
+    const firstHeadings = extractHeadings(doc);
+    expect(firstHeadings).toHaveLength(513);
+    const afterFirstHeadings = getHeadingsRenderStats();
+    const secondHeadings = extractHeadings(edited);
+    const afterSecondHeadings = getHeadingsRenderStats();
+    expect(secondHeadings).toHaveLength(513);
+    expect(afterSecondHeadings.parses - afterFirstHeadings.parses).toBe(1);
+    expect(afterSecondHeadings.cacheHits - afterFirstHeadings.cacheHits).toBe(512);
   });
 
   it("1万行ベンチ文書で 1 セクション編集時は未編集セクションがキャッシュヒットし再パースは 1 回だけ", () => {

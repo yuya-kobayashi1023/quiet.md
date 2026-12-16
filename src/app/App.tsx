@@ -877,8 +877,8 @@ export function App() {
     editorView,
     // 片方しか見えていないときに同期しても意味がない。
     enabled: settings.syncScroll && settings.viewMode === "split" && session != null,
-    // 文書が変わると Editor が作り直される。対応表も作り直す。
-    revision: session?.path ?? null,
+    // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
+    revision: documentKey,
   });
 
   /* ---------------------------------------------------------------- *
@@ -1113,10 +1113,13 @@ export function App() {
    * 行番号はそのまま Editor の行に対応する。エディタの view に dispatch することで、
    * 通常の入力と同じ経路（updateListener → documentService.edit）を通り、Undo も効く。
    */
-  const toggleTask = useCallback((line: number) => {
+  const toggleTask = useCallback((line: number, expectedBody?: string) => {
     const view = editorView.current;
     if (!view) return;
     const doc = view.state.doc;
+    // Preview が描画した本文と現在の Editor 本文の版が一致しない場合（デバウンス中・IME 未同期等）は
+    // 古い行番号で別のタスクを反転させないよう拒否する。
+    if (expectedBody !== undefined && doc.toString() !== expectedBody) return;
     const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
     const toggled = toggleTaskLine(target.text);
     if (toggled == null) return;
@@ -1445,6 +1448,7 @@ export function App() {
             {tocOpen ? (
               <Suspense fallback={null}>
                 <TocOutline
+                  documentKey={documentKey}
                   body={slice.body}
                   mode={settings.viewMode}
                   editorPane={editorPane}
@@ -1544,6 +1548,15 @@ export function App() {
                       onChange={(body) =>
                         documentService.edit(frontmatterPrefix.current + body)
                       }
+                      onPendingChange={(readBody) => {
+                        const origin = editorOrigin.current;
+                        if (!origin) return;
+                        documentService.markPendingEdit(
+                          origin.path,
+                          origin.loadId,
+                          () => frontmatterPrefix.current + readBody(),
+                        );
+                      }}
                       onCursorChange={(info) => {
                         cursorRef.current = info;
                         setCursor(info);
