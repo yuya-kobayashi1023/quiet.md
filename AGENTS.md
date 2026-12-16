@@ -27,6 +27,16 @@ src-tauri/src/   commands / filesystem / watcher / settings / launch / shell_int
 
 ---
 
+## 開発原則
+
+**機能が増えても、画面は静かなまま。** 新機能を入れるか迷ったら、次の3つで判断する（詳細: `.specs/product/principles.md` §11）。
+
+- (a) ふだんの画面に要素を増やさずに実現できるか（§4 の順で検討する）
+- (b) ユーザーの Markdown ファイルの互換性を保てるか
+- (c) その機能が壊れても、書いた文章を失わないか
+
+---
+
 ## 1. 実装前に読むもの
 
 全部を読まない。**変更対象に対応する行だけ**を開く。迷ったら `product/principles.md` に戻る。
