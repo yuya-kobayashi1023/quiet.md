@@ -31,7 +31,8 @@
 ├─ domain/                document-model / frontmatter / file-lifecycle
 ├─ architecture/          architecture / interfaces
 ├─ quality/               acceptance-criteria / non-functional-requirements / test-strategy / guards
-├─ org/                   issues（組織課題台帳。運用の事故と対策の PDCA）
+├─ org/                   issues（組織課題台帳。運用の事故と対策の PDCA）/ growth（育成台帳）
+├─ ideas/                 ideas（アイデア台帳。持ち寄ったエッセンスと採否）
 ├─ decisions/             ADR-001〜（新しい決定はここへ足す）
 └─ history/               決定に至るまでの検討記録。参照は任意
 ```
