@@ -1,6 +1,9 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "identifier": "com.quiet-md.e2e",
+  "build": {
+    "beforeBuildCommand": "npm run typecheck && npx vite build --sourcemap false"
+  },
   "app": {
     "windows": [
       {

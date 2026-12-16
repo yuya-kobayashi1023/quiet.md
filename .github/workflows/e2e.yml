@@ -81,10 +81,28 @@ jobs:
 
       # rustc の版をキーに含め、依存クレートの成果物だけをキャッシュする（target/ 丸ごとの肥大化を防ぐ）。
       - name: Cargo のキャッシュ
+        id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           key: e2e-native-debug0-v1
+
+      # Swatinem/rust-cache は registry/index を掃除するため、sparse index だけ別保存して毎回の取得を省く。
+      - name: Cargo registry index のキャッシュ
+        id: cargo-index
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry/index
+          key: cargo-index-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: オフライン実行と高速リンカ（lld-link）の設定
+        run: |
+          if [ "${{ steps.rust-cache.outputs.cache-hit }}" = "true" ] && [ "${{ steps.cargo-index.outputs.cache-hit }}" = "true" ]; then
+            echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+          fi
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
 
       - run: npm ci
 
