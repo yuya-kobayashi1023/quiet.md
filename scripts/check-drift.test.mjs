@@ -12,13 +12,13 @@ const check = () => spawnSync(process.execPath, ['scripts/check-drift.mjs', root
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'quiet-drift-'));
-  for (const dir of ['.specs/decisions', '.specs/quality', '.github/workflows', 'scripts', 'src', 'src-tauri/src', 'e2e', 'e2e-native']) {
+  for (const dir of ['.specs/decisions', '.specs/org', '.specs/quality', '.github/workflows', 'scripts', 'src', 'src-tauri/src', 'e2e', 'e2e-native']) {
     mkdirSync(join(root, dir), { recursive: true });
   }
   for (const file of ['.nvmrc', 'README.md', 'package.json', 'package-lock.json', 'src-tauri/tauri.conf.json',
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
     '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
-    'scripts/check-drift.test.mjs']) {
+    'scripts/check-drift.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md']) {
     copyFileSync(file, join(root, file));
   }
   write('.specs/quality/guards.md', '## ガードではないもの\n' +
