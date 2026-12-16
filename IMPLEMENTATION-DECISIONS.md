@@ -100,6 +100,7 @@ CodeMirror へ渡すのは Front Matter を除いた本文。Front Matter は Me
 | AUTO-063 | テーブルの初期値は見出しを含む3列3行。本文を分断せず現在行の下か空行へ挿入する。GUI は4,000セルまでとし、変更した表だけを標準のパイプ区切りに整える。Alt + クリックで原文にも移れる（ADR-031）。 | Low |
 | AUTO-064 | 設定の外観に実際の配色による8色の見本を並べ、明暗の選択とは独立して記憶する。既存設定と未知の配色は Mist に戻す。印刷は Mist の Light に固定する（ADR-032）。 | Low |
 | AUTO-065 | ADR-029〜032 を #35 の遅延読み込みと #36 の `loadId` に合わせて統合した。ディスクからの読み直しは `loadId` を Editor の key に含めて作り直す方式に一本化し、Editor 内で原文を差し替える別経路（`reload`）は持たない。Live の装飾（`live-markdown`）・テーブル編集画面・目次（見出し抽出と現在地の追跡をまとめた `TocOutline`）は遅延読み込みにし、本文リンクの解決は描画系を含まない `note-path.ts` に置く。初期バンドルに remark / highlight.js を含めないため | Medium |
+| AUTO-066 | 外部変更の読み直しでは `loadId` による Editor の作り直しを残し、破棄直前の本文・選択・フォーカス・`.editor-pane` の scrollTop を新しい Editor へ引き継ぐ（ADR-033）。引き継ぐのは同じ文書で `loadId` だけが変わったときに限り、開く・Rename・切替では従来どおり `cursorPositions` へ戻す。位置は前後の共通の先頭・末尾を除いた差分で写し、はみ出す位置は変わった範囲の終わり（短くなれば文末）へ丸める。ブラウザ版 E2E のため、フォールバックに外部変更の模擬（`simulateExternalChange`、開発サーバーでは `window.__quietFallback.externalChange`）と watcher の代わり（`onFileChange` がフォールバックを購読）を足した | Medium |
 
 ## 未実装リスト
 

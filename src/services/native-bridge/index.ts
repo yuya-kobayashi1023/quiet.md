@@ -95,7 +95,11 @@ export type FileWatchEvent =
 export async function onFileChange(
   handler: (event: FileWatchEvent) => void,
 ): Promise<() => void> {
-  if (!isNative()) return () => {};
+  if (!isNative()) {
+    // ブラウザでは外部変更は起きない。テストが模した変更だけを受け取る。
+    const fallback = await import("./browser-fallback");
+    return fallback.onFallbackFileChange(handler);
+  }
   return (await listen())(FILE_CHANGE_EVENT, (e) => handler(e.payload as FileWatchEvent));
 }
 

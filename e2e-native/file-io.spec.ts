@@ -53,6 +53,27 @@ test.describe("LF の文書", () => {
     await expect(app.page.getByRole("alert")).toHaveCount(0);
   });
 
+  test("AC-K-2 AC-K-7: 外で書き換わって読み直しても、カーソルは同じ文字の上に残り、次の入力で外部変更を消さない", async ({ app, workspace }) => {
+    const file = path.join(workspace, "note.md");
+    await app.openNote("note.md");
+    await app.editor.click();
+    await app.page.keyboard.press("Control+End");
+    await app.page.keyboard.press("ArrowUp");
+    await app.page.keyboard.press("End");
+    const status = app.page.getByRole("contentinfo");
+    await expect(status).toContainText("Ln 3, Col 11");
+
+    await writeFile(file, "# Note\n\ninserted outside\nfirst line\n");
+    await expect(app.editor).toContainText("inserted outside");
+    // "first line" の行末のまま、行番号だけずれる。
+    await expect(status).toContainText("Ln 4, Col 11");
+    await expect(app.editor).toBeFocused();
+
+    await app.page.keyboard.type("!");
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect.poll(() => read(file)).toBe("# Note\n\ninserted outside\nfirst line!\n");
+  });
+
   test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す", async ({ app, workspace }) => {
     const file = path.join(workspace, "note.md");
     await app.openNote("note.md");
