@@ -222,6 +222,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。番�
 - [ ] Conflict stateになる
 - [ ] External deleteを検知
 - [ ] Dirty contentのSave a copy導線
+- [ ] 外部変更の読み直し・「ディスクから再読込」の前後で、カーソル位置・選択範囲・スクロール位置を保つ。本文が短くなってはみ出す位置は文末へ丸める（ADR-033）
 
 ---
 

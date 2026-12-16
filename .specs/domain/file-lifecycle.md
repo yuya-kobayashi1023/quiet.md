@@ -74,9 +74,9 @@ Editor / Title / Metadataの編集は同じDocument dirty stateへ統合。
 
 - 保存はmemoryの内容をディスクへ書く一方通行にする。保存処理からEditorのstateへ書き戻さない
 - 自分のsaveによるwatch eventはcontent hashで抑制する（U-028）
-- やむを得ずreloadする場合も、Editorのdocumentを差し替えるのではなく
-  transactionで差分を適用し、selectionを明示的に引き継ぐ
-- Editorコンポーネントを再mountさせない
+- 保存ではEditorコンポーネントを再mountさせない
+- ディスクから読み直す場合（外部変更・「ディスクから再読込」）はEditorを作り直し、
+  カーソル位置・選択範囲・スクロール位置を明示的に引き継ぐ（ADR-033）
 
 ---
 

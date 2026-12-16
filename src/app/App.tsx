@@ -19,6 +19,11 @@ import { useSyncScroll } from "@/features/shell/use-sync-scroll";
 import { saveCopy, useDocumentClose } from "@/features/shell/use-document-close";
 import { Editor } from "@/features/editor/Editor";
 import type { EditorContextTarget } from "@/features/editor/EditorContextMenu";
+import {
+  applyReloadCarry,
+  captureReloadCarry,
+  type ReloadCarry,
+} from "@/features/editor/reload-carry";
 import type { Command } from "@/features/command-palette/CommandPalette";
 import type { SearchHit } from "@/features/search/SearchAllPanel";
 import type { TableTarget } from "@/features/editor/table-edit";
@@ -202,6 +207,10 @@ export function App() {
   const [table, setTable] = useState<TableTarget | null>(null);
 
   const editorView = useRef<EditorView | null>(null);
+  // いまの Editor がどの文書のどの読込から作られたか。外部変更の読み直しで
+  // カーソル・選択・scroll を新しい Editor へ引き継ぐのに使う（ADR-033）。
+  const editorOrigin = useRef<{ path: string; loadId: number } | null>(null);
+  const reloadCarry = useRef<ReloadCarry | null>(null);
   const titleInput = useRef<HTMLTextAreaElement | null>(null);
   const editorPane = useRef<HTMLDivElement>(null);
   const previewPane = useRef<HTMLDivElement>(null);
@@ -1384,7 +1393,30 @@ export function App() {
                       }}
                       onReady={(view) => {
                         editorView.current = view;
-                        restoreCursor(view, session.path);
+                        const carry = reloadCarry.current;
+                        reloadCarry.current = null;
+                        editorOrigin.current = { path: session.path, loadId: docState.loadId };
+                        if (carry?.path === session.path && carry.loadId === docState.loadId) {
+                          applyReloadCarry(view, carry, editorPane.current);
+                        } else {
+                          restoreCursor(view, session.path);
+                        }
+                      }}
+                      onDispose={(view) => {
+                        // 同じ文書をディスクから読み直したとき（loadId だけが変わった）に限り、
+                        // 破棄する Editor の位置を写し取る。開き直し・Rename・閉じるでは使わない。
+                        const origin = editorOrigin.current;
+                        const next = documentService.store.get();
+                        reloadCarry.current =
+                          origin &&
+                          next.session?.path === origin.path &&
+                          next.loadId !== origin.loadId
+                            ? captureReloadCarry(view, {
+                                path: origin.path,
+                                loadId: next.loadId,
+                                scrollTop: editorPane.current?.scrollTop ?? 0,
+                              })
+                            : null;
                       }}
                       onPasteImage={savePastedImage}
                       onContextMenu={setEditorMenu}

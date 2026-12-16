@@ -41,6 +41,11 @@ interface EditorProps {
   onChange: (text: string) => void;
   onCursorChange: (info: { line: number; column: number }) => void;
   onReady: (view: EditorView) => void;
+  /**
+   * 作り直し・unmount で破棄する直前。選択や scroll はまだ読める。
+   * 外部変更の読み直しで位置を引き継ぐために使う（ADR-033）。
+   */
+  onDispose?: (view: EditorView) => void;
   /** クリップボードの画像を保存して相対パスを返す。無ければ画像の貼り付けは既定のまま。 */
   onPasteImage?: ImageSaver;
   /** 本文の右クリック（ADR-025）。無ければ WebView の既定メニューのまま。 */
@@ -60,6 +65,7 @@ export function Editor({
   onChange,
   onCursorChange,
   onReady,
+  onDispose,
   onPasteImage,
   onContextMenu,
 }: EditorProps) {
@@ -75,8 +81,15 @@ export function Editor({
 
   // 最新の callback を ref 経由で参照する。
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
-  const callbacks = useRef({ onChange, onCursorChange, onReady, onPasteImage, onContextMenu });
-  callbacks.current = { onChange, onCursorChange, onReady, onPasteImage, onContextMenu };
+  const callbacks = useRef({
+    onChange,
+    onCursorChange,
+    onReady,
+    onDispose,
+    onPasteImage,
+    onContextMenu,
+  });
+  callbacks.current = { onChange, onCursorChange, onReady, onDispose, onPasteImage, onContextMenu };
   const initial = useRef({
     initialText,
     fontSize,
@@ -178,6 +191,7 @@ export function Editor({
     callbacks.current.onReady(instance);
 
     return () => {
+      callbacks.current.onDispose?.(instance);
       instance.destroy();
       view.current = null;
     };

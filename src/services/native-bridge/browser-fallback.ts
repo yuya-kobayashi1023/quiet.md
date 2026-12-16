@@ -426,3 +426,29 @@ export function externalWrite(path: string, content: string): void {
     createdAt: files.get(path)?.createdAt ?? Date.now(),
   });
 }
+
+/** フォールバックの file watcher。ブラウザでは外部変更が起きないので、下の模擬からだけ届く。 */
+type FallbackWatchEvent = { type: "changed"; path: string; revision: DiskRevision };
+const watchers = new Set<(event: FallbackWatchEvent) => void>();
+
+export function onFallbackFileChange(handler: (event: FallbackWatchEvent) => void): () => void {
+  watchers.add(handler);
+  return () => watchers.delete(handler);
+}
+
+/**
+ * テスト用。外部プロセスが書き換え、watcher が気付いたところまでを模す。
+ * ブラウザ版の E2E から外部変更の読み直しを確かめるため、開発サーバーでは
+ * `window.__quietFallback` からも呼べる（本番の Tauri では読み込まれない）。
+ */
+export function simulateExternalChange(path: string, content: string): void {
+  externalWrite(path, content);
+  const file = files.get(path)!;
+  for (const watcher of watchers) watcher({ type: "changed", path, revision: revisionOf(file) });
+}
+
+if (import.meta.env.DEV && typeof window !== "undefined") {
+  (window as unknown as { __quietFallback?: unknown }).__quietFallback = {
+    externalChange: simulateExternalChange,
+  };
+}
