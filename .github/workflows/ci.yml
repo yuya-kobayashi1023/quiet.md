@@ -31,6 +31,9 @@ jobs:
 
       - run: npm run check
 
+      # ADR 番号の重複・バージョン表記・Node 指定のずれを検出する。
+      - run: npm run check:drift
+
   rust:
     name: Rust のテスト
     # Windows first のアプリなので、Rust 側は Windows で確かめる。
