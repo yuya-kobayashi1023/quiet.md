@@ -4,8 +4,10 @@
  * 複数 Window の生成と同一ファイル 1 Window の制約は実アプリでしか動かないため、
  * WebView2 の CDP 経由で Window 数・開いた内容・フォーカスを確かめる。
  */
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { QuietApp } from "../e2e/fixtures";
-import { expect, test } from "./fixtures";
+import { expect, test, type NativeFixtures } from "./fixtures";
 
 async function ensureSidebarOpen(app: QuietApp): Promise<void> {
   const expand = app.page.getByRole("button", { name: "サイドバーを開く" });
@@ -66,10 +68,7 @@ test.describe("Workspace 履歴の新しいウィンドウで開く", () => {
     },
   });
 
-  test("AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」で Window が 1 つ増え、その Workspace が開く", async ({
-    app,
-    windows,
-  }) => {
+  async function openSecondWorkspace(app: QuietApp, windows: NativeFixtures["windows"]) {
     expect(windows()).toHaveLength(1);
 
     await app.tree.getByRole("button", { name: "Workspace を切り替える" }).click();
@@ -83,5 +82,53 @@ test.describe("Workspace 履歴の新しいウィンドウで開く", () => {
     await ensureSidebarOpen(secondApp);
     await expect(secondApp.noteRow("other-note.md")).toBeVisible({ timeout: 20_000 });
     await expect(secondApp.tree.getByRole("button", { name: "second-ws", exact: true })).toBeVisible();
+    return secondApp;
+  }
+
+  test("AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」で Window が 1 つ増え、その Workspace が開く", async ({
+    app,
+    windows,
+  }) => {
+    await openSecondWorkspace(app, windows);
+  });
+
+  test("AC-K-1 AC-K-2: 別フォルダを別窓で開いても両窓で外部変更を読み直す", async ({
+    app, windows, workspace, extraWorkspacePaths,
+  }) => {
+    await app.openNote("main-note.md");
+    const second = await openSecondWorkspace(app, windows);
+    await second.openNote("other-note.md");
+
+    await writeFile(path.join(extraWorkspacePaths["second-ws"]!, "other-note.md"), "external B");
+    await expect(second.editor).toHaveText("external B");
+    await expect(app.editor).toContainText("Main");
+    await writeFile(path.join(workspace, "main-note.md"), "external A");
+    await expect(app.editor).toHaveText("external A");
+    await expect(second.editor).toHaveText("external B");
+    for (const win of [app, second]) {
+      await expect(win.dirtyDot).toHaveCount(0);
+      await expect(win.page.getByRole("alert")).toHaveCount(0);
+    }
+  });
+
+  test("AC-J-3 AC-J-15: 別フォルダを別窓で開いても両窓からそれぞれのファイルへ保存できる", async ({
+    app, windows, workspace, extraWorkspacePaths,
+  }) => {
+    await app.openNote("main-note.md");
+    const second = await openSecondWorkspace(app, windows);
+    await second.openNote("other-note.md");
+
+    const fileA = path.join(workspace, "main-note.md");
+    const fileB = path.join(extraWorkspacePaths["second-ws"]!, "other-note.md");
+    for (const [win, file, text] of [[second, fileB, "saved B"], [app, fileA, "saved A"]] as const) {
+      await win.page.bringToFront();
+      await win.replaceBody(text);
+      await expect(win.editor).toHaveText(text);
+      await expect(win.dirtyDot).toHaveCount(0);
+      await expect.soft(win.page.getByRole("alert")).toHaveCount(0);
+      await expect.poll(() => readFile(file, "utf8")).toBe(text);
+    }
+    // A の保存が B に書き込まれていないことも確かめる。
+    expect(await readFile(fileB, "utf8")).toBe("saved B");
   });
 });
