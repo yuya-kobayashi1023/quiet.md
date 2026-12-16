@@ -57,12 +57,19 @@ jobs:
         with:
           components: clippy
 
+      # Swatinem/rust-cache は CARGO_* を環境ハッシュに含めるため、キャッシュ前に高速リンカ（lld-link）を設定する。
+      - name: 高速リンカ（lld-link）の設定
+        run: |
+          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
       - id: rust-cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           # Clippy 導入前の旧キャッシュと分離し、test・clippy・debug=0 の依存成果物をまとめて保存する。
-          key: clippy-debug0-v1
+          key: clippy-debug0-v2
 
       # Swatinem/rust-cache は registry/index を掃除するため、sparse index だけ別保存して毎回の 15〜20 秒の取得を省く。
       - name: Cargo registry index のキャッシュ
@@ -72,13 +79,10 @@ jobs:
           path: ~/.cargo/registry/index
           key: cargo-index-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
 
-      - name: オフライン実行と高速リンカ（lld-link）の設定
+      - name: キャッシュヒット時のオフライン設定
         run: |
           if ('${{ steps.rust-cache.outputs.cache-hit }}' -eq 'true' -and '${{ steps.cargo-index.outputs.cache-hit }}' -eq 'true') {
             "CARGO_NET_OFFLINE=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
 
       # custom-protocol を有効にしないので dev 扱いになり、frontendDist（dist/）がなくてもビルドできる。
