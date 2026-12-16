@@ -45,6 +45,8 @@ const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
 export const RECOVERED_MESSAGE =
   "前回保存されなかった変更を復元しました。選ぶまでファイルには書き込みません。";
 const RECOVERED: DocumentProblem = { kind: "recovered", message: RECOVERED_MESSAGE };
+/** 保存前に復元用の snapshot を更新できなかったときの警告。保存そのものは続ける。 */
+export const RECOVERY_WARNING = "復元用の控えを更新できませんでした。ファイルへの保存は続けます";
 
 export class DocumentService {
   readonly store = new Store<DocumentState>(EMPTY);
@@ -61,6 +63,7 @@ export class DocumentService {
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
+  private recoveryWarning: ((message: string) => void) | null = null;
   /**
    * Editor が IME 変換中や確定直後の同期待ちで未送信の変更を持っている状態。
    * 変換中の毎打鍵で全文シリアライズせずに dirty 保護（外部変更時の自動再読込抑止・
@@ -72,6 +75,14 @@ export class DocumentService {
     readText: () => string;
     wasClean: boolean;
   } | null = null;
+
+  /** 補助機能（crash recovery）の失敗を、保存を止めずに知らせる先。App が Toast に出す。 */
+  onRecoveryWarning(listener: (message: string) => void): () => void {
+    this.recoveryWarning = listener;
+    return () => {
+      if (this.recoveryWarning === listener) this.recoveryWarning = null;
+    };
+  }
 
   get session(): DocumentSession | null {
     return this.store.get().session;
@@ -248,8 +259,14 @@ export class DocumentService {
         return false;
       }
     }
-    if (!(await this.flush()) || !this.canLeave || !(await this.park())) return false;
-    return this.finishClose();
+    for (;;) {
+      if (!(await this.flush()) || !this.canLeave) return false;
+      const session = this.session;
+      if (await this.park()) return this.finishClose();
+      // 「ファイルの内容に戻す」の退避や追記で文書の状態が替わっただけなら、終了要求を捨てずに
+      // 新しい状態で続ける（もう一度閉じる操作を求めない）。同じ版のまま離れられないなら止まる。
+      if (this.session === session) return false;
+    }
   }
 
   private finishClose(): boolean {
@@ -278,7 +295,15 @@ export class DocumentService {
       if (!unchanged()) return false;
       await native.discardRecoverySnapshot(session.path);
       this.snapshotMayExist = false;
-      return unchanged() && commit();
+      if (unchanged()) return commit();
+      // 退避後に追記や IME 入力が見つかって中止した。live の snapshot は空なので、定期書込を待たずに残す。
+      const latest = this.session;
+      if (latest?.path === session.path && latest.saveState !== "clean") {
+        await this.writeSnapshot(latest.path, latest.text).catch(() => {
+          // 書けなくても定期書込が再試行する。退避した本文は discarded に残っている。
+        });
+      }
+      return false;
     });
   }
 
@@ -486,6 +511,8 @@ export class DocumentService {
     try {
       // 原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
       // 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+      // recovery は補助機能（file-lifecycle.md §14）。App Data 側の失敗では原本の保存を止めず、警告だけ出す。
+      // 保存後の削除は通常どおり試み、snapshotMayExist は立てたままにして次の保存でも確かめる。
       await this.queueRecovery(async () => {
         if (!this.snapshotMayExist) return;
         const previous = await native.readRecoverySnapshot(session.path);
@@ -493,10 +520,9 @@ export class DocumentService {
         if (previous && previous.content !== snapshot) {
           await this.writeSnapshot(session.path, snapshot);
         }
-      }).catch((error: unknown) => {
-        // App Data 側の失敗で原本を「削除済み」にせず、保存を再試行できるようにする。
-        if (error instanceof NativeError && error.code === "NOT_FOUND") throw new NativeError("IO_ERROR");
-        throw error;
+      }).catch(() => {
+        this.snapshotMayExist = true;
+        this.recoveryWarning?.(RECOVERY_WARNING);
       });
       const ready = currentSave();
       if (!ready || ready.saveState === "missing") return;
