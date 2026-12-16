@@ -62,19 +62,7 @@ impl SelfWrites {
     }
 }
 
-pub struct WatcherState {
-    debouncer: Mutex<Option<Debouncer<notify::RecommendedWatcher, RecommendedCache>>>,
-    pub self_writes: Arc<SelfWrites>,
-}
-
-impl Default for WatcherState {
-    fn default() -> Self {
-        Self {
-            debouncer: Mutex::new(None),
-            self_writes: Arc::new(SelfWrites::default()),
-        }
-    }
-}
+pub type WorkspaceWatcher = Debouncer<notify::RecommendedWatcher, RecommendedCache>;
 
 fn is_markdown(path: &Path) -> bool {
     path.extension()
@@ -93,7 +81,11 @@ fn is_ignored(path: &Path) -> bool {
     })
 }
 
-fn handle_events(app: &AppHandle, self_writes: &SelfWrites, events: Vec<DebouncedEvent>) {
+fn handle_events(
+    self_writes: &SelfWrites,
+    events: Vec<DebouncedEvent>,
+    mut emit: impl FnMut(FileWatchEvent),
+) {
     for event in events {
         for path in &event.paths {
             // 一時ファイルと ignore 対象は無視する。atomic save の .tmp を拾わない。
@@ -128,20 +120,26 @@ fn handle_events(app: &AppHandle, self_writes: &SelfWrites, events: Vec<Debounce
                 }
             };
 
-            if let Err(e) = app.emit(EVENT_NAME, payload) {
-                log::warn!("failed to emit watch event: {e}");
-            }
+            emit(payload);
         }
     }
 }
 
-/// root を監視し直す。既存の監視は止める。
-pub fn watch(app: &AppHandle, state: &WatcherState, root: &Path) -> Result<(), String> {
+/// この Workspace を開いた Window だけに変更を送る。
+pub fn watch(
+    app: &AppHandle,
+    label: String,
+    self_writes: Arc<SelfWrites>,
+    root: &Path,
+) -> Result<WorkspaceWatcher, String> {
     let app = app.clone();
-    let self_writes = Arc::clone(&state.self_writes);
 
     let mut debouncer = new_debouncer(DEBOUNCE, None, move |result| match result {
-        Ok(events) => handle_events(&app, &self_writes, events),
+        Ok(events) => handle_events(&self_writes, events, |payload| {
+            if let Err(e) = app.emit_to(label.as_str(), EVENT_NAME, payload) {
+                log::warn!("failed to emit watch event: {e}");
+            }
+        }),
         Err(errors) => {
             for e in errors {
                 log::warn!("watch error: {e}");
@@ -154,14 +152,5 @@ pub fn watch(app: &AppHandle, state: &WatcherState, root: &Path) -> Result<(), S
         .watch(root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
 
-    if let Ok(mut slot) = state.debouncer.lock() {
-        *slot = Some(debouncer);
-    }
-    Ok(())
-}
-
-pub fn unwatch(state: &WatcherState) {
-    if let Ok(mut slot) = state.debouncer.lock() {
-        *slot = None;
-    }
+    Ok(debouncer)
 }

@@ -18,7 +18,7 @@ ADR-013 §3 で定めた対象の割り当て順は以下のとおりである�
 
 - **不要な Window の増加**: 文書を開いた状態でエクスプローラーから2つ目の `.md` をダブルクリックすると、条件2を満たす Window が存在しないため、必ず条件3が実行されて Window が新規作成される。エクスプローラーからのダブルクリックは別ファイルを参照する操作であり、複数 Window の並列表示にはアプリ内の `Open in New Window` を用いるため、不要な Window が生成される挙動は望ましくない。
 - **ファイル所属情報の無視**: 現在の Workspace 外のファイルは単体ファイルとして開き、Recent に追加される（ADR-013 §5）。そのため、過去に開いた別の Workspace 内にあるファイルであっても所属が無視されて単体ファイル扱いとなり、Sidebar に同 Workspace 内のノートが表示されず、Workspace 内検索も機能しない。
-- **Native 実装の制約による上書き**: Workspace root と watcher はプロセスごとに1つしか存在しない。そのため、異なる Workspace を開いた Window が複数存在すると、後から開いた Window が先行する Window の書き込みスコープおよび監視設定を上書きする。
+- **Native 実装の制約による上書き**: Workspace root と watcher はプロセスごとに1つしか存在しない。そのため、異なる Workspace を開いた Window が複数存在すると、後から開いた Window が先行する Window の書き込みスコープおよび監視設定を上書きする。（この制約は AUTO-073 で解消し、Workspace root と watcher は Window ごとに持つ）
 
 ## Decision
 
