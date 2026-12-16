@@ -40,7 +40,7 @@ async function connect(port: number, exited: () => string | null): Promise<Brows
           return false;
         }
       },
-      { timeout: 30_000, message: "WebView2 の DevTools Protocol に接続できない" },
+      { timeout: 30_000, intervals: [50, 100, 150, 250], message: "WebView2 の DevTools Protocol に接続できない" },
     )
     .toBe(true);
   return chromium.connectOverCDP(endpoint);
@@ -60,7 +60,11 @@ async function cdpAlive(port: number): Promise<boolean> {
  */
 async function waitForPortClosed(port: number): Promise<void> {
   await expect
-    .poll(() => cdpAlive(port), { timeout: 30_000, message: "前のテストの WebView2 が残っている" })
+    .poll(() => cdpAlive(port), {
+      timeout: 30_000,
+      intervals: [50, 100, 150, 250],
+      message: "前のテストの WebView2 が残っている",
+    })
     .toBe(false);
 }
 
@@ -81,7 +85,7 @@ async function appPage(browser: Browser): Promise<Page> {
         found = appPages(browser)[0];
         return found !== undefined;
       },
-      { timeout: 30_000, message: "Quiet の Window が見つからない" },
+      { timeout: 30_000, intervals: [50, 100, 150, 250], message: "Quiet の Window が見つからない" },
     )
     .toBe(true);
   return found!;

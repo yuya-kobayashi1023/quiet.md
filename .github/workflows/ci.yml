@@ -46,6 +46,9 @@ jobs:
     # windows-latest には MSVC と WebView2 が入っているので、Tauri のための追加の準備は要らない。
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # CI では巨大な MSVC PDB の生成を省き、リンク時間とキャッシュ容量を縮める（panic のファイル名・行番号は残る）。
+      CARGO_PROFILE_DEV_DEBUG: "0"
 
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +60,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Clippy 導入前の旧キャッシュと分離し、test・clippy・debug=0 の依存成果物をまとめて保存する。
+          key: clippy-debug0-v1
 
       # custom-protocol を有効にしないので dev 扱いになり、frontendDist（dist/）がなくてもビルドできる。
       - name: cargo test
