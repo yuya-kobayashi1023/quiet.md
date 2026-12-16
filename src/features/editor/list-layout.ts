@@ -37,6 +37,8 @@ export function hangingIndents(
   to = state.doc.length,
 ): Map<number, number> {
   const hangs = new Map<number, number>();
+  const minLine = state.doc.lineAt(Math.max(0, from)).number;
+  const maxLine = state.doc.lineAt(Math.min(state.doc.length, to)).number;
   syntaxTree(state).iterate({
     from,
     to,
@@ -46,9 +48,13 @@ export function hangingIndents(
       if (!mark) return;
       const first = state.doc.lineAt(node.from).number;
       const last = state.doc.lineAt(node.to).number;
-      hangs.set(first, contentColumn(state, mark));
+      if (first >= minLine && first <= maxLine) {
+        hangs.set(first, contentColumn(state, mark));
+      }
       // 継続行は、その行自身の字下げ位置へそろえる。子リストの marker 行は子の ListItem が上書きする。
-      for (let n = first + 1; n <= last; n++) {
+      const start = Math.max(first + 1, minLine);
+      const end = Math.min(last, maxLine);
+      for (let n = start; n <= end; n++) {
         const line = state.doc.line(n);
         const indent = /^[ \t]*/.exec(line.text)?.[0].length ?? 0;
         if (indent < line.length) hangs.set(n, countColumn(line.text, state.tabSize, indent));
@@ -66,7 +72,11 @@ export interface ListMarks {
 }
 
 /** `cursor` のある項目を基準に、marker を兄弟とそれ以外に分ける。リストの外なら両方とも空。 */
-export function listMarks(state: EditorState, cursor: number): ListMarks {
+export function listMarks(
+  state: EditorState,
+  cursor: number,
+  ranges?: readonly { from: number; to: number }[],
+): ListMarks {
   // 行頭のカーソルは -1 側だと前の行の項目に入るので、その行の最初の文字から探す。
   const line = state.doc.lineAt(cursor);
   const indent = /^[ \t]*/.exec(line.text)?.[0].length ?? 0;
@@ -85,15 +95,22 @@ export function listMarks(state: EditorState, cursor: number): ListMarks {
   if (!list || !outermost) return marks;
 
   const scope = outermost;
-  syntaxTree(state).iterate({
-    from: scope.from,
-    to: scope.to,
-    enter(ref) {
-      if (ref.name !== "ListMark" || ref.from < scope.from || ref.to > scope.to) return;
-      const isSibling = ref.node.parent?.parent?.from === list.from && ref.node.parent.parent.to === list.to;
-      (isSibling ? marks.siblings : marks.others).push(ref.node);
-    },
-  });
+  const scanRanges = ranges ?? [{ from: scope.from, to: scope.to }];
+  for (const range of scanRanges) {
+    const scanFrom = Math.max(scope.from, range.from);
+    const scanTo = Math.min(scope.to, range.to);
+    if (scanFrom >= scanTo) continue;
+    syntaxTree(state).iterate({
+      from: scanFrom,
+      to: scanTo,
+      enter(ref) {
+        if (ref.name !== "ListMark" || ref.from < scope.from || ref.to > scope.to) return;
+        const isSibling =
+          ref.node.parent?.parent?.from === list.from && ref.node.parent.parent.to === list.to;
+        (isSibling ? marks.siblings : marks.others).push(ref.node);
+      },
+    });
+  }
   return marks;
 }
 
@@ -111,7 +128,7 @@ function build(view: EditorView): DecorationSet {
     const style = `padding-left: ${hang}ch; text-indent: -${hang}ch`;
     decorations.push(Decoration.line({ attributes: { style } }).range(state.doc.line(number).from));
   }
-  const { siblings, others } = listMarks(state, state.selection.main.head);
+  const { siblings, others } = listMarks(state, state.selection.main.head, view.visibleRanges);
   for (const mark of siblings) decorations.push(siblingMark.range(mark.from, mark.to));
   for (const mark of others) decorations.push(otherMark.range(mark.from, mark.to));
   return Decoration.set(decorations, true);
@@ -125,13 +142,17 @@ export const listLayout: Extension = [
         this.decorations = build(view);
       }
       update(update: ViewUpdate) {
-        if (
-          update.docChanged ||
-          update.selectionSet ||
-          update.viewportChanged ||
-          syntaxTree(update.startState) !== syntaxTree(update.state)
-        ) {
+        const treeChanged = syntaxTree(update.startState) !== syntaxTree(update.state);
+        if (update.docChanged || update.viewportChanged || treeChanged) {
           this.decorations = build(update.view);
+          return;
+        }
+        if (update.selectionSet) {
+          const oldLine = update.startState.doc.lineAt(update.startState.selection.main.head).from;
+          const newLine = update.state.doc.lineAt(update.state.selection.main.head).from;
+          if (oldLine !== newLine) {
+            this.decorations = build(update.view);
+          }
         }
       }
     },

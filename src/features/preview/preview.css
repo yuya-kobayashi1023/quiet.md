@@ -54,7 +54,8 @@
   font-weight: 600;
   letter-spacing: .045em;
 }
-.workspace .preview-body > :first-child { margin-top: 0; }
+.workspace .preview-body > :first-child,
+.workspace .preview-body > .preview-section:first-child > :first-child { margin-top: 0; }
 .workspace .preview-body li:has(> input[type=checkbox]) { list-style: none; }
 .workspace .preview-body blockquote { border-left: 2px solid var(--accent); }
 .workspace .preview-body img { border-radius: 10px; }

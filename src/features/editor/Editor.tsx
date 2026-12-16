@@ -43,6 +43,8 @@ interface EditorProps {
   /** 入力中の行を編集ペインの縦中央付近に保つ（ADR-034）。 */
   typewriterMode?: boolean;
   onChange: (text: string) => void;
+  /** IME 変換中などで未同期の編集が発生した最初の 1 回だけ通知する（全文は読まない）。 */
+  onPendingChange?: (readBody: () => string) => void;
   onCursorChange: (info: { line: number; column: number }) => void;
   onReady: (view: EditorView) => void;
   /**
@@ -69,6 +71,7 @@ export function Editor({
   focusMode = false,
   typewriterMode = false,
   onChange,
+  onPendingChange,
   onCursorChange,
   onReady,
   onDispose,
@@ -91,13 +94,22 @@ export function Editor({
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
   const callbacks = useRef({
     onChange,
+    onPendingChange,
     onCursorChange,
     onReady,
     onDispose,
     onPasteImage,
     onContextMenu,
   });
-  callbacks.current = { onChange, onCursorChange, onReady, onDispose, onPasteImage, onContextMenu };
+  callbacks.current = {
+    onChange,
+    onPendingChange,
+    onCursorChange,
+    onReady,
+    onDispose,
+    onPasteImage,
+    onContextMenu,
+  };
   const initial = useRef({
     initialText,
     fontSize,
@@ -122,6 +134,39 @@ export function Editor({
     if (!parent) return;
     const settings = initial.current;
 
+    // IME 変換中（compositionstart〜compositionend）の中間更新では
+    // 毎回 doc.toString() や React 再描画・Preview 更新を走らせない。
+    // 確定時（compositionend / 非変換トランザクション / blur）に 1 回だけ同期する。
+    let composing = false;
+    let pendingComposeChange = false;
+    let composeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearComposeFlushTimer = () => {
+      if (composeFlushTimer != null) {
+        clearTimeout(composeFlushTimer);
+        composeFlushTimer = null;
+      }
+    };
+
+    const emitCursor = (instance: EditorView) => {
+      const head = instance.state.selection.main.head;
+      const line = instance.state.doc.lineAt(head);
+      callbacks.current.onCursorChange({
+        line: line.number,
+        column: head - line.from + 1,
+      });
+    };
+
+    const flushComposed = (instance: EditorView) => {
+      clearComposeFlushTimer();
+      if (!pendingComposeChange) return;
+      pendingComposeChange = false;
+      callbacks.current.onChange(instance.state.doc.toString());
+      emitCursor(instance);
+    };
+
+    const readBody = () => instance.state.doc.toString();
+
     const extensions: Extension[] = [
       ...coreExtensions(),
       liveCompartment.current.of([]),
@@ -135,6 +180,27 @@ export function Editor({
       // アプリ側の saver が要るので coreExtensions には入れない。
       imagePaste(() => callbacks.current.onPasteImage),
       EditorView.domEventHandlers({
+        compositionstart: (_event, instance) => {
+          // 前の変換の確定分が 0ms 同期前に残っていれば、次の変換を始める前に必ず flush する。
+          flushComposed(instance);
+          composing = true;
+          return false;
+        },
+        compositionend: (_event, instance) => {
+          composing = false;
+          clearComposeFlushTimer();
+          // CodeMirror が確定文字列を microtask で flush した直後に同期する。
+          composeFlushTimer = setTimeout(() => {
+            composeFlushTimer = null;
+            if (instance.dom.isConnected) flushComposed(instance);
+          }, 0);
+          return false;
+        },
+        blur: (_event, instance) => {
+          composing = false;
+          flushComposed(instance);
+          return false;
+        },
         contextmenu: (event, view) => {
           const handler = callbacks.current.onContextMenu;
           if (!handler) return false;
@@ -180,16 +246,26 @@ export function Editor({
         "aria-label": "Markdown エディタ",
       }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        const isComposing =
+          composing ||
+          update.view.composing ||
+          update.transactions.some((tr) => tr.isUserEvent("input.type.compose"));
+        if (isComposing) {
+          if (update.docChanged) {
+            pendingComposeChange = true;
+            // 変換途中の blur/flush 保存でサービス側が pendingEdit を消費したあとも、
+            // 同じ変換の後続更新で再登録して dirty 保護を戻せるよう毎回通知する（既登録なら O(1) no-op）。
+            callbacks.current.onPendingChange?.(readBody);
+          }
+          return;
+        }
+        if (update.docChanged || pendingComposeChange) {
+          clearComposeFlushTimer();
+          pendingComposeChange = false;
           callbacks.current.onChange(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
-          const head = update.state.selection.main.head;
-          const line = update.state.doc.lineAt(head);
-          callbacks.current.onCursorChange({
-            line: line.number,
-            column: head - line.from + 1,
-          });
+          emitCursor(update.view);
         }
       }),
     ];
@@ -202,6 +278,9 @@ export function Editor({
     callbacks.current.onReady(instance);
 
     return () => {
+      clearComposeFlushTimer();
+      pendingComposeChange = false;
+      composing = false;
       callbacks.current.onDispose?.(instance);
       instance.destroy();
       view.current = null;

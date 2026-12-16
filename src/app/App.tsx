@@ -4,7 +4,17 @@
  * 状態の持ち主は service 側。ここは組み立てとキーボード操作だけを担う。
  */
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import {
@@ -35,7 +45,16 @@ import {
   type ToastState,
 } from "@/ui/components/Banner";
 import { whenNotComposing } from "@/ui/ime";
-import { addFrontmatter, detectFrontmatter } from "@/domain/document/frontmatter-slice";
+import {
+  addFrontmatter,
+  detectFrontmatter,
+  replaceFrontmatter,
+} from "@/domain/document/frontmatter-slice";
+import {
+  countCharacters,
+  countWords,
+  derivedStatsDelayMs,
+} from "@/domain/document/edit-performance";
 import { relativeNoteTarget } from "@/domain/document/note-path";
 import { pastedImageFilename } from "@/domain/document/pasted-image";
 import { toggleTaskLine } from "@/domain/document/task-list";
@@ -149,8 +168,14 @@ function scrollTopFor(pane: HTMLElement, target: HTMLElement, margin: number): n
 function previewElementAtLine(pane: HTMLElement, line: number): HTMLElement | null {
   let found: { line: number; el: HTMLElement } | null = null;
   for (const el of pane.querySelectorAll<HTMLElement>("[data-source-line]")) {
-    const at = Number(el.dataset.sourceLine);
-    if (!Number.isFinite(at) || at > line) continue;
+    const rawLine = Number(el.dataset.sourceLine);
+    if (!Number.isFinite(rawLine)) continue;
+    const section = el.parentElement?.hasAttribute("data-section-line-offset")
+      ? el.parentElement
+      : el.closest<HTMLElement>("[data-section-line-offset]");
+    const offset = Number(section?.dataset.sectionLineOffset ?? 0);
+    const at = rawLine + (Number.isFinite(offset) ? offset : 0);
+    if (at > line) continue;
     if (!found || at >= found.line) found = { line: at, el };
   }
   return found?.el ?? null;
@@ -570,26 +595,67 @@ export function App() {
   const frontmatterPrefix = useRef("");
   frontmatterPrefix.current = (session?.text ?? "").slice(0, slice.bodyOffset);
 
+  const sessionPath = session?.path ?? null;
+  const sessionFilename = session?.filename ?? null;
+  const documentKey = session ? `${docState.loadId}:${session.path}` : "";
+
   const breadcrumb = useMemo(() => {
-    if (!session) return [workspace.snapshot?.name ?? "Quiet"];
+    if (!sessionPath || !sessionFilename) return [workspace.snapshot?.name ?? "Quiet"];
     // Workspace の外のファイルに Workspace 名を出すと、所属を偽ることになる（ADR-013）。
     // 代わりに実際の親フォルダ名を見せる。
-    if (!isInsideWorkspace(workspace.snapshot?.rootPath ?? null, session.path)) {
-      return [filenameOf(parentOf(session.path)), session.filename].filter(Boolean);
+    if (!isInsideWorkspace(workspace.snapshot?.rootPath ?? null, sessionPath)) {
+      return [filenameOf(parentOf(sessionPath)), sessionFilename].filter(Boolean);
     }
-    const doc = workspace.snapshot?.documents.find((d) => d.path === session.path);
-    const segments = doc?.relativePath.split("/") ?? [session.filename];
+    const doc = workspace.snapshot?.documents.find((d) => d.path === sessionPath);
+    const segments = doc?.relativePath.split("/") ?? [sessionFilename];
     return [workspace.snapshot?.name ?? "", ...segments].filter(Boolean);
-  }, [session, workspace.snapshot]);
+  }, [sessionPath, sessionFilename, workspace.snapshot]);
+
+  // 通常サイズは即時集計、長文は連続入力中の不要な再走査を適応デバウンスで抑える。
+  const [settledCountTarget, setSettledCountTarget] = useState(() => ({
+    key: documentKey,
+    mode: settings.countMode,
+    body: slice.body,
+  }));
+  const lastCountTarget = useRef({
+    key: documentKey,
+    mode: settings.countMode,
+    body: slice.body,
+  });
+  const statsDelay = derivedStatsDelayMs(slice.body.length);
+  let countBody: string;
+  if (
+    statsDelay === 0 ||
+    lastCountTarget.current.key !== documentKey ||
+    lastCountTarget.current.mode !== settings.countMode
+  ) {
+    countBody = slice.body;
+  } else if (
+    settledCountTarget.key === documentKey &&
+    settledCountTarget.mode === settings.countMode &&
+    settledCountTarget.body === slice.body
+  ) {
+    countBody = slice.body;
+  } else {
+    countBody = lastCountTarget.current.body;
+  }
+  lastCountTarget.current = { key: documentKey, mode: settings.countMode, body: countBody };
+
+  useEffect(() => {
+    if (countBody === slice.body) return;
+    const timer = window.setTimeout(() => {
+      setSettledCountTarget({ key: documentKey, mode: settings.countMode, body: slice.body });
+    }, statsDelay);
+    return () => window.clearTimeout(timer);
+  }, [countBody, documentKey, settings.countMode, slice.body, statsDelay]);
 
   const count = useMemo(() => {
-    const body = slice.body;
     if (settings.countMode === "characters") {
       // 空白と改行を除いた文字数。日本語ではこちらが実用的（U-030）。
-      return body.replace(/\s/g, "").length;
+      return countCharacters(countBody);
     }
-    return (body.trim().match(/[A-Za-z0-9_'-]+|[぀-ヿ㐀-鿿]/g) ?? []).length;
-  }, [slice.body, settings.countMode]);
+    return countWords(countBody);
+  }, [countBody, settings.countMode]);
 
   // Workspace の中にあるものは Notes 側に出ているので、Recent には出さない（ADR-013）。
   // 何件見せるかは Sidebar 側の畳み状態が決めるので、ここでは履歴ぶんすべて渡す。
@@ -600,10 +666,15 @@ export function App() {
   );
 
   const baseDir = useMemo(() => {
-    if (!session) return "";
-    const sep = session.path.includes("\\") ? "\\" : "/";
-    return session.path.slice(0, session.path.lastIndexOf(sep));
-  }, [session]);
+    if (!sessionPath) return "";
+    const sep = sessionPath.includes("\\") ? "\\" : "/";
+    return sessionPath.slice(0, sessionPath.lastIndexOf(sep));
+  }, [sessionPath]);
+
+  const handleFrontmatterChange = useCallback((nextRaw: string) => {
+    const current = documentService.session?.text;
+    if (current != null) documentService.edit(replaceFrontmatter(current, nextRaw));
+  }, []);
 
   /* ---------------------------------------------------------------- *
    * 操作
@@ -788,6 +859,14 @@ export function App() {
     titleInput.current?.select();
   }, [titleFocusToken]);
 
+  // タイトル欄の高さ調整。inline ref だと本文入力のたびに同期 layout が走るため effect に絞る。
+  useLayoutEffect(() => {
+    const el = titleInput.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [titleDraft, session?.title, sessionPath]);
+
   /* ---------------------------------------------------------------- *
    * Split の scroll 同期（ADR-012）
    * ---------------------------------------------------------------- */
@@ -798,8 +877,8 @@ export function App() {
     editorView,
     // 片方しか見えていないときに同期しても意味がない。
     enabled: settings.syncScroll && settings.viewMode === "split" && session != null,
-    // 文書が変わると Editor が作り直される。対応表も作り直す。
-    revision: session?.path ?? null,
+    // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
+    revision: documentKey,
   });
 
   /* ---------------------------------------------------------------- *
@@ -1034,10 +1113,13 @@ export function App() {
    * 行番号はそのまま Editor の行に対応する。エディタの view に dispatch することで、
    * 通常の入力と同じ経路（updateListener → documentService.edit）を通り、Undo も効く。
    */
-  const toggleTask = useCallback((line: number) => {
+  const toggleTask = useCallback((line: number, expectedBody?: string) => {
     const view = editorView.current;
     if (!view) return;
     const doc = view.state.doc;
+    // Preview が描画した本文と現在の Editor 本文の版が一致しない場合（デバウンス中・IME 未同期等）は
+    // 古い行番号で別のタスクを反転させないよう拒否する。
+    if (expectedBody !== undefined && doc.toString() !== expectedBody) return;
     const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
     const toggled = toggleTaskLine(target.text);
     if (toggled == null) return;
@@ -1256,13 +1338,16 @@ export function App() {
     [showToast],
   );
 
+  const problem = session?.problem ?? null;
   const problemActions = useMemo(() => {
-    if (!session?.problem) return [];
-    const copy = () => void handleProblem(async () => {
-      if (await saveCopy(session)) showToast("コピーを保存しました");
-    });
+    if (!problem || !sessionPath) return [];
+    const copy = () =>
+      void handleProblem(async () => {
+        const current = documentService.session;
+        if (current && (await saveCopy(current))) showToast("コピーを保存しました");
+      });
     const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
-    switch (session.problem.kind) {
+    switch (problem.kind) {
       case "conflict":
         return [
           { label: "自分の変更を残す", onClick: () => void handleProblem(() => documentService.keepMine()) },
@@ -1282,7 +1367,7 @@ export function App() {
         ];
       // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
       case "recovered": {
-        const path = session.path;
+        const path = sessionPath;
         const discard = () => void handleProblem(async () => {
           const text = await documentService.discardRecovered();
           if (text == null) return;
@@ -1299,7 +1384,7 @@ export function App() {
         ];
       }
     }
-  }, [session, closeDocument, handleProblem, showToast]);
+  }, [problem, sessionPath, closeDocument, handleProblem, showToast]);
 
   return (
     <>
@@ -1363,6 +1448,7 @@ export function App() {
             {tocOpen ? (
               <Suspense fallback={null}>
                 <TocOutline
+                  documentKey={documentKey}
                   body={slice.body}
                   mode={settings.viewMode}
                   editorPane={editorPane}
@@ -1428,12 +1514,7 @@ export function App() {
                             e.currentTarget.blur();
                           }
                         })}
-                        ref={(el) => {
-                          titleInput.current = el;
-                          if (!el) return;
-                          el.style.height = "auto";
-                          el.style.height = `${el.scrollHeight}px`;
-                        }}
+                        ref={titleInput}
                       />
                       {titleError ? <p className="title-error">{titleError}</p> : null}
                       {slice.raw != null ? (
@@ -1444,8 +1525,8 @@ export function App() {
                         >
                           <Metadata
                             compact={live}
-                            text={session.text}
-                            onChange={(next) => documentService.edit(next)}
+                            raw={slice.raw}
+                            onChangeRaw={handleFrontmatterChange}
                           />
                         </Suspense>
                       ) : null}
@@ -1454,7 +1535,7 @@ export function App() {
                     <Editor
                       live={liveOptions}
                       // 外部変更などでディスクから読み直したときも作り直す（loadId）。
-                      documentKey={`${docState.loadId}:${session.path}`}
+                      documentKey={documentKey}
                       initialText={slice.body}
                       fontSize={settings.fontSize}
                       tabWidth={settings.tabWidth}
@@ -1467,6 +1548,15 @@ export function App() {
                       onChange={(body) =>
                         documentService.edit(frontmatterPrefix.current + body)
                       }
+                      onPendingChange={(readBody) => {
+                        const origin = editorOrigin.current;
+                        if (!origin) return;
+                        documentService.markPendingEdit(
+                          origin.path,
+                          origin.loadId,
+                          () => frontmatterPrefix.current + readBody(),
+                        );
+                      }}
                       onCursorChange={(info) => {
                         cursorRef.current = info;
                         setCursor(info);
@@ -1511,6 +1601,7 @@ export function App() {
                   {settings.viewMode !== "write" ? (
                     <Suspense fallback={null}>
                       <Preview
+                        documentKey={documentKey}
                         title={session.title}
                         body={slice.body}
                         frontmatterRaw={slice.raw}

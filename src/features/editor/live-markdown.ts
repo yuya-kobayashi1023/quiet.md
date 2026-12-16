@@ -22,10 +22,24 @@ export interface LiveOptions {
 
 const focus = StateEffect.define<boolean>();
 const windowChanged = StateEffect.define<Span>();
+const composingChanged = StateEffect.define<boolean>();
 const BUFFER = 10000;
 const hidden = Decoration.replace({});
 
+let liveDecorateCount = 0;
+
+/** テスト・回帰ガード用: Mist Live の装飾再構築回数を返す。 */
+export function getLiveDecorateCount(): number {
+  return liveDecorateCount;
+}
+
+/** テスト・回帰ガード用: Mist Live の装飾再構築カウンタを初期化する。 */
+export function resetLiveDecorateCount(): void {
+  liveDecorateCount = 0;
+}
+
 function decorate(state: EditorState, area: Span, focused: boolean, options: LiveOptions) {
+  liveDecorateCount++;
   const { doc, selection } = state;
   const tree = syntaxTree(state);
   const ranges = editingRanges(
@@ -154,6 +168,7 @@ function decorate(state: EditorState, area: Span, focused: boolean, options: Liv
 interface LiveState {
   area: Span;
   focused: boolean;
+  composing: boolean;
   showingResult: boolean;
   decorations: DecorationSet;
 }
@@ -169,20 +184,43 @@ export function liveMarkdown(options: LiveOptions): Extension {
       return {
         area,
         focused: false,
+        composing: false,
         showingResult: false,
         decorations: decorate(state, area, false, options),
       };
     },
     update(prev, tr) {
-      let { area, focused } = prev;
+      let { area, focused, composing } = prev;
       let showingResult = prev.showingResult && !tr.docChanged && !tr.selection;
       for (const effect of tr.effects) {
         if (effect.is(showTableResult)) showingResult = true;
         if (effect.is(focus)) focused = effect.value;
         if (effect.is(windowChanged)) area = effect.value;
+        if (effect.is(composingChanged)) composing = effect.value;
       }
+
+      if (tr.docChanged) {
+        area = {
+          from: Math.min(area.from, tr.newDoc.length),
+          to: Math.min(tr.newDoc.length, Math.max(area.to, area.from + BUFFER * 2)),
+        };
+      }
+
+      // IME 変換中は既存装飾を位置写像するだけで留め、変換確定時にまとめて再構築する。
+      // 変換中の段落はすでに editingRanges で原文展開されているため、表示が崩れない。
+      if (composing || (tr.docChanged && tr.isUserEvent("input.type.compose"))) {
+        return {
+          area,
+          focused,
+          composing,
+          showingResult,
+          decorations: tr.docChanged ? prev.decorations.map(tr.changes) : prev.decorations,
+        };
+      }
+
       if (
         focused === prev.focused &&
+        composing === prev.composing &&
         showingResult === prev.showingResult &&
         area === prev.area &&
         !tr.docChanged &&
@@ -201,15 +239,10 @@ export function liveMarkdown(options: LiveOptions): Extension {
           return prev;
         }
       }
-      if (tr.docChanged) {
-        area = {
-          from: Math.min(area.from, tr.newDoc.length),
-          to: Math.min(tr.newDoc.length, Math.max(area.to, area.from + BUFFER * 2)),
-        };
-      }
       return {
         area,
         focused,
+        composing,
         showingResult,
         decorations: decorate(tr.state, area, focused && !showingResult, options),
       };
@@ -239,6 +272,14 @@ export function liveMarkdown(options: LiveOptions): Extension {
         });
     }),
     EditorView.domEventHandlers({
+      compositionstart(_event, view) {
+        view.dispatch({ effects: composingChanged.of(true) });
+        return false;
+      },
+      compositionend(_event, view) {
+        view.dispatch({ effects: composingChanged.of(false) });
+        return false;
+      },
       mousedown(event) {
         if (!(event.ctrlKey || event.metaKey) || !(event.target instanceof Element)) return false;
         const link = event.target.closest<HTMLElement>(".live-link")?.dataset.liveLink;
