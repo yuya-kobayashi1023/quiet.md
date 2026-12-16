@@ -122,6 +122,29 @@ export function Editor({
     if (!parent) return;
     const settings = initial.current;
 
+    // IME 変換中（compositionstart〜compositionend）の中間更新では
+    // 毎回 doc.toString() や React 再描画・Preview 更新を走らせない。
+    // 確定時（compositionend / 非変換トランザクション / blur）に 1 回だけ同期する。
+    let composing = false;
+    let pendingComposeChange = false;
+    let composeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const emitCursor = (instance: EditorView) => {
+      const head = instance.state.selection.main.head;
+      const line = instance.state.doc.lineAt(head);
+      callbacks.current.onCursorChange({
+        line: line.number,
+        column: head - line.from + 1,
+      });
+    };
+
+    const flushComposed = (instance: EditorView) => {
+      if (!pendingComposeChange) return;
+      pendingComposeChange = false;
+      callbacks.current.onChange(instance.state.doc.toString());
+      emitCursor(instance);
+    };
+
     const extensions: Extension[] = [
       ...coreExtensions(),
       liveCompartment.current.of([]),
@@ -135,6 +158,29 @@ export function Editor({
       // アプリ側の saver が要るので coreExtensions には入れない。
       imagePaste(() => callbacks.current.onPasteImage),
       EditorView.domEventHandlers({
+        compositionstart: () => {
+          composing = true;
+          if (composeFlushTimer != null) {
+            clearTimeout(composeFlushTimer);
+            composeFlushTimer = null;
+          }
+          return false;
+        },
+        compositionend: (_event, instance) => {
+          composing = false;
+          if (composeFlushTimer != null) clearTimeout(composeFlushTimer);
+          // CodeMirror が確定文字列を microtask で flush した直後に同期する。
+          composeFlushTimer = setTimeout(() => {
+            composeFlushTimer = null;
+            if (instance.dom.isConnected) flushComposed(instance);
+          }, 0);
+          return false;
+        },
+        blur: (_event, instance) => {
+          composing = false;
+          flushComposed(instance);
+          return false;
+        },
         contextmenu: (event, view) => {
           const handler = callbacks.current.onContextMenu;
           if (!handler) return false;
@@ -180,16 +226,20 @@ export function Editor({
         "aria-label": "Markdown エディタ",
       }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) {
+        const isComposing =
+          composing ||
+          update.view.composing ||
+          update.transactions.some((tr) => tr.isUserEvent("input.type.compose"));
+        if (isComposing) {
+          if (update.docChanged) pendingComposeChange = true;
+          return;
+        }
+        if (update.docChanged || pendingComposeChange) {
+          pendingComposeChange = false;
           callbacks.current.onChange(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
-          const head = update.state.selection.main.head;
-          const line = update.state.doc.lineAt(head);
-          callbacks.current.onCursorChange({
-            line: line.number,
-            column: head - line.from + 1,
-          });
+          emitCursor(update.view);
         }
       }),
     ];
@@ -202,6 +252,10 @@ export function Editor({
     callbacks.current.onReady(instance);
 
     return () => {
+      if (composeFlushTimer != null) {
+        clearTimeout(composeFlushTimer);
+        composeFlushTimer = null;
+      }
       callbacks.current.onDispose?.(instance);
       instance.destroy();
       view.current = null;

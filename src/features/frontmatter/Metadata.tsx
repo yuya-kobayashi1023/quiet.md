@@ -11,32 +11,26 @@
  * `title` は Metadata の 1 項目にすぎない。画面上部の Title UI とは連動しない（U-020）。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  detectFrontmatter,
-  parseFrontmatter,
-  patchField,
-  replaceFrontmatter,
-} from "@/domain/document/frontmatter";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { parseFrontmatter, patchField } from "@/domain/document/frontmatter";
 import { ChevronDownIcon } from "@/ui/components/icons";
 import "./metadata.css";
 
 interface MetadataProps {
   compact?: boolean;
-  /** 文書全文。 */
-  text: string;
-  onChange: (nextText: string) => void;
+  /** Front Matter のフェンス内 YAML。無ければ null。 */
+  raw: string | null;
+  onChangeRaw: (nextRaw: string) => void;
 }
 
 type Mode = "fields" | "raw";
 
-export function Metadata({ text, onChange, compact }: MetadataProps) {
+export const Metadata = memo(function Metadata({ raw, onChangeRaw, compact }: MetadataProps) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("fields");
   const rawRef = useRef<HTMLTextAreaElement>(null);
 
-  const slice = useMemo(() => detectFrontmatter(text), [text]);
-  const parsed = useMemo(() => parseFrontmatter(slice.raw), [slice.raw]);
+  const parsed = useMemo(() => parseFrontmatter(raw), [raw]);
 
   // Fields は最後に valid だった値を出す（frontmatter.md §8）。
   const lastValid = useRef(parsed);
@@ -49,19 +43,19 @@ export function Metadata({ text, onChange, compact }: MetadataProps) {
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
-  }, [mode, slice.raw]);
+  }, [mode, raw]);
 
   // Front Matter がない文書では何も描かない（U-018）。
-  if (slice.raw == null) return null;
+  if (raw == null) return null;
 
   const setField = (key: string, value: string | string[]) => {
-    const nextRaw = patchField(slice.raw, key, value);
-    if (nextRaw === slice.raw) return;
-    onChange(replaceFrontmatter(text, nextRaw));
+    const nextRaw = patchField(raw, key, value);
+    if (nextRaw === raw) return;
+    onChangeRaw(nextRaw);
   };
 
   const setRaw = (nextRaw: string) => {
-    onChange(replaceFrontmatter(text, nextRaw));
+    onChangeRaw(nextRaw);
   };
 
   return (
@@ -169,7 +163,7 @@ export function Metadata({ text, onChange, compact }: MetadataProps) {
                 className="metadata-raw-input"
                 spellCheck={false}
                 aria-label="YAML front matter"
-                value={slice.raw}
+                value={raw}
                 onChange={(e) => setRaw(e.target.value)}
               />
               {parsed.error ? (
@@ -181,4 +175,4 @@ export function Metadata({ text, onChange, compact }: MetadataProps) {
       ) : null}
     </section>
   );
-}
+});

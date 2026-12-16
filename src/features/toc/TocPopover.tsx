@@ -7,8 +7,9 @@
  * - Desktop では選択後に閉じる（interactions.md §7）
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { EditorView } from "@codemirror/view";
+import { previewDelayMs } from "@/domain/document/edit-performance";
 import { extractHeadings, type Heading } from "@/domain/document/headings";
 import type { ViewMode } from "@/services/settings-service";
 import { useActiveHeading } from "./use-active-heading";
@@ -29,7 +30,19 @@ interface TocOutlineProps {
  * （見出し抽出の remark を初期バンドルに含めない）。
  */
 export function TocOutline({ body, mode, editorPane, previewPane, editorView, onSelect, onClose }: TocOutlineProps) {
-  const headings = useMemo(() => extractHeadings(body), [body]);
+  const [debouncedBody, setDebouncedBody] = useState(body);
+  const lastBody = useRef(body);
+  const delay = previewDelayMs(body.length);
+  const effectiveBody = delay === 0 || debouncedBody === body ? body : lastBody.current;
+  lastBody.current = effectiveBody;
+
+  useEffect(() => {
+    if (effectiveBody === body) return;
+    const timer = window.setTimeout(() => setDebouncedBody(body), delay);
+    return () => window.clearTimeout(timer);
+  }, [body, delay, effectiveBody]);
+
+  const headings = useMemo(() => extractHeadings(effectiveBody), [effectiveBody]);
   const activeIndex = useActiveHeading({ headings, mode, editorPane, previewPane, editorView });
   return (
     <TocPopover headings={headings} activeIndex={activeIndex} onSelect={onSelect} onClose={onClose} />

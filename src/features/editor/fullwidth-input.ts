@@ -52,10 +52,29 @@ export function handleFullWidth(
   // 確定したものは compositionEnded 側が受け持つ。
   if (view.composing) return false;
 
-  const marker = handleFullWidthInput(view.state.doc.toString(), from, to, text);
-  if (marker) {
-    apply(view, marker);
-    return true;
+  // 通常文字の入力で毎回 doc.toString() を作らない。
+  // 行頭記号・表の縦線は現在行だけ切り出し、全角バッククォート時のみ全文を読む。
+  if (from === to) {
+    if (text === " " || text === "　" || text === "｜") {
+      const line = view.state.doc.lineAt(from);
+      const rel = from - line.from;
+      const marker = handleFullWidthInput(line.text.slice(0, rel), rel, rel, text);
+      if (marker) {
+        apply(view, {
+          from: marker.from + line.from,
+          to: marker.to + line.from,
+          insert: marker.insert,
+          cursor: marker.cursor + line.from,
+        });
+        return true;
+      }
+    } else if (text === "｀") {
+      const marker = handleFullWidthInput(view.state.doc.toString(), from, to, text);
+      if (marker) {
+        apply(view, marker);
+        return true;
+      }
+    }
   }
 
   const half = toHalfWidth(text, 0, text.length, options);
@@ -86,18 +105,30 @@ export function handleCompositionEnded(
   // 範囲選択中は触らない。何を直したいのかが決められない。
   if (!selection.empty) return false;
 
-  const text = view.state.doc.toString();
-  const marker = handleCommittedMarker(text, selection.head);
+  const line = view.state.doc.lineAt(selection.head);
+  const relHead = selection.head - line.from;
+  const marker = handleCommittedMarker(line.text.slice(0, relHead), relHead);
   if (marker) {
-    apply(view, marker);
+    apply(view, {
+      from: marker.from + line.from,
+      to: marker.to + line.from,
+      insert: marker.insert,
+      cursor: marker.cursor + line.from,
+    });
     return true;
   }
 
   if (compositionFrom === null || compositionFrom >= selection.head) return false;
-  const half = toHalfWidth(text, compositionFrom, selection.head, options);
+  const committed = view.state.sliceDoc(compositionFrom, selection.head);
+  const half = toHalfWidth(committed, 0, committed.length, options);
   if (!half) return false;
 
-  apply(view, half);
+  apply(view, {
+    from: half.from + compositionFrom,
+    to: half.to + compositionFrom,
+    insert: half.insert,
+    cursor: half.cursor + compositionFrom,
+  });
   return true;
 }
 

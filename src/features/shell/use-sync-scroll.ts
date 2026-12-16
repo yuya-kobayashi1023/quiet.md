@@ -46,8 +46,13 @@ function previewAnchors(pane: HTMLElement, lastLine: number): Anchor[] {
   let lastBottom: number | null = null;
 
   for (const el of pane.querySelectorAll<HTMLElement>("[data-source-line]")) {
-    const line = Number(el.dataset.sourceLine);
-    if (!Number.isFinite(line)) continue;
+    const rawLine = Number(el.dataset.sourceLine);
+    if (!Number.isFinite(rawLine)) continue;
+    const section = el.parentElement?.hasAttribute("data-section-line-offset")
+      ? el.parentElement
+      : el.closest<HTMLElement>("[data-section-line-offset]");
+    const offset = Number(section?.dataset.sectionLineOffset ?? 0);
+    const line = rawLine + (Number.isFinite(offset) ? offset : 0);
     const rect = el.getBoundingClientRect();
     anchors.push({ line, top: rect.top - paneTop });
     lastBottom = rect.bottom - paneTop;
@@ -180,7 +185,13 @@ export function useSyncScroll({
     observer.observe(editor);
     observer.observe(preview);
     const mutation = new MutationObserver(scheduleMeasure);
-    mutation.observe(preview, { childList: true, subtree: true, characterData: true });
+    mutation.observe(preview, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["data-section-line-offset"],
+    });
 
     // 画像は遅れて読み込まれ、そのぶん Preview の高さが変わる。
     const onLoad = (e: Event) => {

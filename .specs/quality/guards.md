@@ -283,6 +283,16 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-023 長文 Markdown 編集の性能退行を防ぐ決定論的ガード
+- 種類: テスト
+- 状態: 有効
+- 場所: `src/domain/document/large-doc-fixture.ts`, `src/domain/document/edit-performance.test.ts::1万行ベンチ文書で 1 セクション編集時は未編集セクションがキャッシュヒットし再パースは 1 回だけ`, `src/domain/document/edit-performance.test.ts::1万行ベンチ文書で extractHeadings も編集された 1 セクションだけを再パースする`, `src/features/preview/large-doc-performance.test.tsx::短い文書では Preview がデバウンスなしで即時更新される`, `src/features/preview/large-doc-performance.test.tsx::1万行文書での連続入力中は Preview の再パースが 0 回に抑えられ、確定後に 1 セクションだけ更新される`, `src/features/preview/large-doc-performance.test.tsx::IME 変換中の連続更新で Editor.onChange は 0 回に抑えられ、compositionend で 1 回だけ確定同期される`, `src/features/preview/large-doc-performance.test.tsx::通常文字入力時に fullwidth-input が全文の doc.toString() を生成しない`, `src/features/preview/large-doc-performance.test.tsx::Mist Live は IME 変換中に装飾を再構築せず、ブロック再表示もキャッシュで 0 パースにする`
+- 防ぐもの: 数千〜1万行級の長文 Markdown 編集で、連続入力・IME 変換中の同期フル再パース・DOM 全面差替・Mist Live 装飾の不要な再構築・未編集セクション/ブロックの再 highlight・通常入力での `doc.toString()` 呼び出しが再発すること、および最適化の副作用で通常サイズ文書の即時性・Split 行対応・IME 確定内容が壊れること
+- きっかけ: PR #58（v0.2.0 長文 Markdown 編集の入力遅延最適化）
+- 意図: 時間計測（ms）は CI 環境で揺れるため、決定論的なベンチ文書ジェネレータに対する remark パース回数・キャッシュヒット回数・Mist Live 装飾再構築回数・IME 中の onChange 回数・適応デバウンス動作を単体/結合テストで固定する。G-001 の `npm run check` が毎回実行する。消してよい条件は無い
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
 ---
 
 ## ガードではないもの
