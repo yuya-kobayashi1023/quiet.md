@@ -65,9 +65,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-003 ドリフト検出（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`
-- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）
-- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）。台帳との照合は本台帳の導入 PR
+- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`
+- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
+- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR
 - 意図: 人が手で揃えていてずれやすい表記を機械で揃える。新しい「手で揃える表記」はここへ足し、別スクリプトを増やさない
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
@@ -213,7 +213,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 `scripts/` の直下と `.github/workflows/` の job のうち、再発防止の検証ではないもの。check-drift が「台帳に載っていない」と
 誤検出しないよう、ここへ理由つきで置く（形式: `` `場所` — 理由 ``。`#` つきは job）。
 
-- `scripts/bump-version.mjs` — バージョンを上げるリリース用の道具（検証ではない。結果の一致は G-003 が見る）
+- `scripts/bump-version.mjs` — バージョンを上げるリリース用の道具。bump 後に G-003 の check-drift を呼ぶが、検証の本体は G-003 に登録している
 - `scripts/agent-bench` — AI エージェントのトークン消費を測る再測定キット（docs/reports）。品質のガードではない
 - `.github/workflows/release.yml#release` — リリースの実行そのもの。中の検証は G-011〜G-013 として登録している
 

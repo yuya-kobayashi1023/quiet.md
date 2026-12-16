@@ -100,9 +100,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add README.md package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-          git diff --cached --quiet || git commit -m "chore(release): v$version"
-          git tag -a "v$version" -m "v$version"
-          git push origin "HEAD:${{ github.ref_name }}" --follow-tags
+          # PR で先にバージョンを上げていれば commit は無い。そのときは tag だけ push する
+          # （実行中にブランチが進んでいても push が拒否されないように）。
+          if git diff --cached --quiet; then
+            git tag -a "v$version" -m "v$version"
+            git push origin "v$version"
+          else
+            git commit -m "chore(release): v$version"
+            git tag -a "v$version" -m "v$version"
+            git push origin "HEAD:${{ github.ref_name }}" --follow-tags
+          fi
 
       - name: Release を作る
         if: ${{ !inputs.dry_run }}
