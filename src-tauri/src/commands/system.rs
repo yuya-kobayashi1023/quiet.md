@@ -1,6 +1,6 @@
 //! OS 連携。Reveal / 外部リンク / Window。
 
-use crate::commands::AppState;
+use crate::commands::{AppState, WindowState};
 use crate::errors::{NativeError, Result};
 use crate::filesystem::paths;
 use crate::launch::OpenTarget;
@@ -11,12 +11,12 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 /// Explorer / Finder で表示する。
 #[tauri::command]
-pub fn reveal_in_file_manager(state: State<'_, AppState>, path: String) -> Result<()> {
+pub fn reveal_in_file_manager(state: WindowState, path: String) -> Result<()> {
     reveal_checked(&state, &path, reveal)
 }
 
 fn reveal_checked(
-    state: &AppState,
+    state: &WindowState,
     path: &str,
     opener: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
@@ -317,8 +317,8 @@ mod tests {
         std::fs::write(&inside_file, "# inside\n").unwrap();
         std::fs::write(&outside_file, "# outside\n").unwrap();
 
-        let state = AppState::default();
-        *state.workspace_root.lock().unwrap() = Some(paths::canonicalize(&workspace).unwrap());
+        let state = WindowState::default();
+        state.set_workspace(paths::canonicalize(&workspace).unwrap(), None).unwrap();
 
         let rejected = reveal_checked(&state, outside_file.to_str().unwrap(), |_| {
             panic!("Workspace 外のパスでは reveal を呼ばない")

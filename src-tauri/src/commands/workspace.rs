@@ -1,6 +1,6 @@
 //! Workspace 系コマンド。
 
-use crate::commands::AppState;
+use crate::commands::WindowState;
 use crate::errors::{NativeError, Result};
 use crate::filesystem::paths;
 use crate::filesystem::scan::{self, WorkspaceSnapshot};
@@ -9,7 +9,7 @@ use crate::settings::{self, WorkspaceMetadata};
 use crate::watcher;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,8 +21,8 @@ pub struct OpenWorkspaceResult {
 
 #[tauri::command]
 pub fn open_workspace(
-    app: AppHandle,
-    state: State<'_, AppState>,
+    window: tauri::Window,
+    state: WindowState,
     path: String,
 ) -> Result<OpenWorkspaceResult> {
     let root = paths::canonicalize(Path::new(&path))?;
@@ -35,24 +35,28 @@ pub fn open_workspace(
     let snapshot = scan::scan_workspace(&root)?;
     let metadata = settings::load_workspace_metadata(&root);
 
-    if let Ok(mut slot) = state.workspace_root.lock() {
-        *slot = Some(root.clone());
-    }
-
     // 画像を Preview で表示できるようにする（U-023）。Workspace 内に限る。
-    app.asset_protocol_scope().allow_directory(&root, true).ok();
+    window.asset_protocol_scope().allow_directory(&root, true).ok();
 
-    watcher::unwatch(&state.watcher);
-    if let Err(e) = watcher::watch(&app, &state.watcher, &root) {
-        // 監視に失敗しても Workspace は開ける。監視だけ諦める。
-        log::warn!("failed to start watcher: {e}");
-    }
+    // 監視はこの Window に結びつける。差し替えた旧 Workspace の監視は drop で止まる。
+    // 別 Window の Workspace と監視には触れない（監査 4）。
+    let label = window.label().to_owned();
+    let self_writes = state.self_writes.clone();
+    let watcher = match watcher::watch(window.app_handle(), label, self_writes, &root) {
+        Ok(watcher) => Some(watcher),
+        Err(e) => {
+            // 監視に失敗しても Workspace は開ける。旧 Workspace の監視は残さない。
+            log::warn!("failed to start watcher: {e}");
+            None
+        }
+    };
+    state.set_workspace(root, watcher)?;
 
     Ok(OpenWorkspaceResult { snapshot, metadata })
 }
 
 #[tauri::command]
-pub fn list_documents(state: State<'_, AppState>) -> Result<WorkspaceSnapshot> {
+pub fn list_documents(state: WindowState) -> Result<WorkspaceSnapshot> {
     let root = state.root().ok_or_else(|| NativeError::NotFound {
         path: "<no workspace>".to_string(),
     })?;
@@ -61,7 +65,7 @@ pub fn list_documents(state: State<'_, AppState>) -> Result<WorkspaceSnapshot> {
 
 /// Workspace 外の単体ファイルを開く（U-001）。
 #[tauri::command]
-pub fn allow_single_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<String> {
+pub fn allow_single_file(app: AppHandle, state: WindowState, path: String) -> Result<String> {
     let path = paths::canonicalize(Path::new(&path))?;
     if !path.is_file() {
         return Err(NativeError::NotFound {
@@ -76,7 +80,7 @@ pub fn allow_single_file(app: AppHandle, state: State<'_, AppState>, path: Strin
 }
 
 #[tauri::command]
-pub fn load_workspace_metadata(state: State<'_, AppState>) -> Result<WorkspaceMetadata> {
+pub fn load_workspace_metadata(state: WindowState) -> Result<WorkspaceMetadata> {
     let root = state.root().ok_or_else(|| NativeError::NotFound {
         path: "<no workspace>".to_string(),
     })?;
@@ -85,7 +89,7 @@ pub fn load_workspace_metadata(state: State<'_, AppState>) -> Result<WorkspaceMe
 
 #[tauri::command]
 pub fn save_workspace_metadata(
-    state: State<'_, AppState>,
+    state: WindowState,
     metadata: WorkspaceMetadata,
 ) -> Result<()> {
     let root = state.root().ok_or_else(|| NativeError::NotFound {
@@ -100,7 +104,7 @@ pub fn save_workspace_metadata(
 /// `include_archived` に従って絞るだけ。
 #[tauri::command]
 pub fn search_workspace(
-    state: State<'_, AppState>,
+    state: WindowState,
     query: search::SearchQuery,
 ) -> Result<search::SearchResults> {
     let root = state.root().ok_or_else(|| NativeError::NotFound {
@@ -115,7 +119,7 @@ pub fn search_workspace(
 /// 相対パスは一覧で受け取り、`workspace.json` の書き込みは 1 回にまとめる（ADR-024 §10）。
 #[tauri::command]
 pub fn set_archived(
-    state: State<'_, AppState>,
+    state: WindowState,
     relative_paths: Vec<String>,
     archived: bool,
 ) -> Result<WorkspaceMetadata> {
@@ -134,7 +138,7 @@ pub fn set_archived(
 /// ピン止め（ADR-020）。Archive とは独立した flag。
 #[tauri::command]
 pub fn set_pinned(
-    state: State<'_, AppState>,
+    state: WindowState,
     relative_paths: Vec<String>,
     pinned: bool,
 ) -> Result<WorkspaceMetadata> {

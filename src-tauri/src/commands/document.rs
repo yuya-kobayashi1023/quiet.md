@@ -3,7 +3,7 @@
 //! save の所有権は Document service 側（Frontend）にあるが、
 //! 実際の書込み・競合判定・self-write の記録はここで完結させる。
 
-use crate::commands::AppState;
+use crate::commands::WindowState;
 use crate::errors::{NativeError, Result};
 use crate::filesystem::{
     self, assets, atomic, paths, scan, DiskRevision, DocumentContent, LineEnding,
@@ -12,11 +12,11 @@ use crate::settings;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
-pub fn read_document(state: State<'_, AppState>, path: String) -> Result<DocumentContent> {
+pub fn read_document(state: WindowState, path: String) -> Result<DocumentContent> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
     filesystem::read_document(&path)
@@ -34,11 +34,11 @@ pub struct SaveInput {
 }
 
 #[tauri::command]
-pub fn save_document(state: State<'_, AppState>, input: SaveInput) -> Result<DiskRevision> {
+pub fn save_document(state: WindowState, input: SaveInput) -> Result<DiskRevision> {
     save_checked(&state, input)
 }
 
-fn save_checked(state: &AppState, input: SaveInput) -> Result<DiskRevision> {
+fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&input.path))?;
     state.ensure_allowed(&path)?;
 
@@ -55,10 +55,7 @@ fn save_checked(state: &AppState, input: SaveInput) -> Result<DiskRevision> {
     let revision = atomic::write_atomic(&path, &bytes)?;
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
-    state
-        .watcher
-        .self_writes
-        .record(&path, &revision.content_hash);
+    state.self_writes.record(&path, &revision.content_hash);
 
     Ok(revision)
 }
@@ -142,7 +139,7 @@ mod tests {
         let file = dir.join("原本.md");
         std::fs::write(&file, "外部版1\r\n").unwrap();
         let path = paths::canonicalize(&file).unwrap();
-        let state = AppState::default();
+        let state = WindowState::default();
         state.allow_file(&path);
         let mut expected = filesystem::current_revision(&path).unwrap();
         std::fs::write(&path, "外部版2\r\n").unwrap();
@@ -166,7 +163,7 @@ mod tests {
     #[test]
     fn saving_a_known_revision_does_not_recreate_a_removed_file() {
         let path = std::env::temp_dir().join(format!("quiet-removed-{}.md", std::process::id()));
-        let state = AppState::default();
+        let state = WindowState::default();
         let path = paths::canonicalize(&path).unwrap();
         state.allow_file(&path);
         let input = SaveInput {
@@ -203,8 +200,8 @@ mod tests {
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
-        let state = AppState::default();
-        *state.workspace_root.lock().unwrap() = Some(paths::canonicalize(&workspace).unwrap());
+        let state = WindowState::default();
+        state.set_workspace(paths::canonicalize(&workspace).unwrap(), None).unwrap();
 
         // CRLF + UTF-8 BOM
         let crlf_bytes: &[u8] = b"\xef\xbb\xbf# Title\r\n\r\nline 1\r\nline 2\r\n";
@@ -259,7 +256,7 @@ pub struct CreateInput {
 ///
 /// Archive してもファイル名は解放されないため、ここでの衝突回避は必須（U-005）。
 #[tauri::command]
-pub fn create_document(state: State<'_, AppState>, input: CreateInput) -> Result<scan::DocumentSummary> {
+pub fn create_document(state: WindowState, input: CreateInput) -> Result<scan::DocumentSummary> {
     let root = state.root().ok_or_else(|| NativeError::NotFound {
         path: "<no workspace>".to_string(),
     })?;
@@ -295,10 +292,7 @@ pub fn create_document(state: State<'_, AppState>, input: CreateInput) -> Result
 
     // 空ファイルを作る。開いた時点で本文を書き込まない（principles §5）。
     let revision = atomic::write_atomic(&candidate, b"")?;
-    state
-        .watcher
-        .self_writes
-        .record(&candidate, &revision.content_hash);
+    state.self_writes.record(&candidate, &revision.content_hash);
 
     let filename = candidate
         .file_name()
@@ -334,7 +328,7 @@ pub struct RenameResult {
 /// Rename。Title UI の編集もここを通る（U-006 / U-020）。
 #[tauri::command]
 pub fn rename_document(
-    state: State<'_, AppState>,
+    state: WindowState,
     from: String,
     to_filename: String,
 ) -> Result<RenameResult> {
@@ -357,7 +351,7 @@ pub fn rename_document(
     }
 
     std::fs::rename(&from, &to).map_err(|e| NativeError::from_io(&e, &to))?;
-    state.watcher.self_writes.forget(&from);
+    state.self_writes.forget(&from);
 
     let root = state.root();
     let relative_path = match &root {
@@ -389,11 +383,11 @@ pub fn rename_document(
 }
 
 #[tauri::command]
-pub fn duplicate_document(state: State<'_, AppState>, path: String) -> Result<String> {
+pub fn duplicate_document(state: WindowState, path: String) -> Result<String> {
     duplicate_checked(&state, &path)
 }
 
-fn duplicate_checked(state: &AppState, path: &str) -> Result<String> {
+fn duplicate_checked(state: &WindowState, path: &str) -> Result<String> {
     let path = paths::canonicalize(Path::new(path))?;
     state.ensure_allowed(&path)?;
 
@@ -421,7 +415,7 @@ fn duplicate_checked(state: &AppState, path: &str) -> Result<String> {
 }
 
 #[tauri::command]
-pub fn document_revision(state: State<'_, AppState>, path: String) -> Result<DiskRevision> {
+pub fn document_revision(state: WindowState, path: String) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
     filesystem::current_revision(&path)
@@ -442,7 +436,7 @@ pub struct SavedImage {
 #[tauri::command]
 pub fn save_pasted_image(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: WindowState,
     note_path: String,
     filename: String,
     data_base64: String,

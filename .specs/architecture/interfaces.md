@@ -234,6 +234,10 @@ Tabsを実装しないため、Multi-windowの責任はNative window layerへ置
 どのWindowがどの文書を開いているかはNative側が持つ（`AppState.document_windows`）。
 Frontendは開く・閉じるたびに `registerDocumentWindow` で通知する。
 
+Workspace root・明示的に開いた単体ファイル（書込みスコープ）・watcher は Window ごとに持つ（`WindowState`、AUTO-073）。
+コマンドは呼び出し元の Window の状態だけを使い、外部変更の通知もその Workspace を開いた Window へだけ送る
+（`emit_to`／`getCurrentWindow().listen`）。別の Window で別の Workspace を開いても、既存の Window の保存と監視は変わらない。
+
 [DECIDED: ADR-018] 外部から渡された対象の配り先も Native 側が決定する。Native が Window の
 focus 順を保持し、「同一ファイルのWindow」→「最後にfocusしたWindow」→「Windowが無ければ新規作成」
 の順で配る。Frontend への新しい IPC は追加されない。

@@ -100,7 +100,9 @@ export async function onFileChange(
     const fallback = await import("./browser-fallback");
     return fallback.onFallbackFileChange(handler);
   }
-  return (await listen())(FILE_CHANGE_EVENT, (e) => handler(e.payload as FileWatchEvent));
+  // グローバルな listen は他の Window 宛の emit_to も受け取る。
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  return getCurrentWindow().listen<FileWatchEvent>(FILE_CHANGE_EVENT, (e) => handler(e.payload));
 }
 
 /* ------------------------------------------------------------------ *

@@ -7,18 +7,40 @@ pub mod system;
 pub mod workspace;
 
 use crate::launch::OpenTarget;
-use crate::watcher::WatcherState;
+use crate::watcher::{SelfWrites, WorkspaceWatcher};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tauri::ipc::{CommandArg, CommandItem, InvokeError};
+use tauri::Manager;
 
-/// 現在の Workspace root。書込みスコープの判定に使う。
-///
-/// 単体 `.md` を開いた場合は None になり、その 1 ファイルだけが許可される（U-001）。
+struct Workspace {
+    root: PathBuf,
+    // Workspace の切替・Window の破棄で drop して監視を止める。
+    _watcher: Option<WorkspaceWatcher>,
+}
+
+#[derive(Clone, Default)]
+pub struct WindowState {
+    workspace: Arc<Mutex<Option<Workspace>>>,
+    allowed_files: Arc<Mutex<Vec<PathBuf>>>,
+    self_writes: Arc<SelfWrites>,
+}
+
+/// IPC の引数で他の Window を指定できないよう、呼び出し元から解決する。
+impl<'a, R: tauri::Runtime> CommandArg<'a, R> for WindowState {
+    fn from_command(command: CommandItem<'a, R>) -> Result<Self, InvokeError> {
+        let webview = command.message.webview_ref();
+        let app = webview.state::<AppState>();
+        Ok(app.for_window(webview.window().label())?)
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
-    pub workspace_root: Mutex<Option<PathBuf>>,
-    /// Workspace 外で明示的に開いたファイル。ユーザーが選んだものだけが入る。
-    pub allowed_files: Mutex<Vec<PathBuf>>,
+    windows: Mutex<HashMap<String, WindowState>>,
+    // 同じ Workspace を複数窓で開けるため、自己保存はプロセス単位で抑制する（U-021）。
+    self_writes: Arc<SelfWrites>,
     /// 起動時に渡された対象。Frontend が初期化時に 1 度だけ引き取る（ADR-013）。
     pub pending_open: Mutex<Option<OpenTarget>>,
     /// どの Window がどの文書を開いているか。同一ファイル 1 Window の判定に使う（U-021）。
@@ -26,12 +48,23 @@ pub struct AppState {
     /// Window label を focus した順（新しい順）に並べたもの。
     /// 外から渡された対象の配り先を決めるのに使う（ADR-018）。
     pub focus_order: Mutex<Vec<String>>,
-    pub watcher: WatcherState,
 }
 
 impl AppState {
-    pub fn root(&self) -> Option<PathBuf> {
-        self.workspace_root.lock().ok().and_then(|r| r.clone())
+    fn for_window(&self, label: &str) -> crate::errors::Result<WindowState> {
+        let mut windows = self
+            .windows
+            .lock()
+            .map_err(|_| crate::errors::NativeError::IoError {
+                message: "Window state unavailable".into(),
+            })?;
+        Ok(windows
+            .entry(label.to_owned())
+            .or_insert_with(|| WindowState {
+                self_writes: Arc::clone(&self.self_writes),
+                ..WindowState::default()
+            })
+            .clone())
     }
 
     /* ------------------------------------------------------------ *
@@ -46,7 +79,10 @@ impl AppState {
 
     /// 起動対象を引き取る。2 度目は None を返す。
     pub fn take_pending_open(&self) -> Option<OpenTarget> {
-        self.pending_open.lock().ok().and_then(|mut slot| slot.take())
+        self.pending_open
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /* ------------------------------------------------------------ *
@@ -93,10 +129,37 @@ impl AppState {
     }
 
     pub fn forget_window(&self, label: &str) {
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.remove(label);
+        }
         self.set_window_document(label, None);
         if let Ok(mut order) = self.focus_order.lock() {
             order.retain(|l| l != label);
         }
+    }
+}
+
+impl WindowState {
+    pub fn set_workspace(
+        &self,
+        root: PathBuf,
+        watcher: Option<WorkspaceWatcher>,
+    ) -> crate::errors::Result<()> {
+        let mut workspace =
+            self.workspace
+                .lock()
+                .map_err(|_| crate::errors::NativeError::IoError {
+                    message: "Workspace unavailable".into(),
+                })?;
+        *workspace = Some(Workspace {
+            root,
+            _watcher: watcher,
+        });
+        Ok(())
+    }
+
+    pub fn root(&self) -> Option<PathBuf> {
+        self.workspace.lock().ok()?.as_ref().map(|w| w.root.clone())
     }
 
     pub fn allow_file(&self, path: &std::path::Path) {
@@ -139,6 +202,37 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_scopes_are_independent_and_released_on_destroy() {
+        let app = AppState::default();
+        let a = app.for_window("main").unwrap();
+        let b = app.for_window("doc-1").unwrap();
+        a.set_workspace("A".into(), None).unwrap();
+        b.set_workspace("B".into(), None).unwrap();
+        let single = Path::new("other/note.md");
+        b.allow_file(single);
+        let a = app.for_window("main").unwrap();
+        assert!(a.ensure_allowed(Path::new("A/a.md")).is_ok());
+        assert!(a.ensure_allowed(Path::new("B/b.md")).is_err());
+        assert!(a.ensure_allowed(single).is_err());
+        assert!(b.ensure_allowed(single).is_ok());
+        assert!(b.ensure_allowed(Path::new("other/sibling.md")).is_err());
+        assert!(b.ensure_allowed(Path::new("A/a.md")).is_err());
+        assert!(Arc::ptr_eq(&a.self_writes, &b.self_writes));
+        let workspace = Arc::downgrade(&b.workspace);
+        drop(b);
+        app.forget_window("doc-1");
+        assert!(workspace.upgrade().is_none());
+        let reopened = app.for_window("doc-1").unwrap();
+        assert!(reopened.root().is_none());
+        assert!(reopened.ensure_allowed(single).is_err());
+        assert!(app
+            .for_window("main")
+            .unwrap()
+            .ensure_allowed(Path::new("A/a.md"))
+            .is_ok());
+    }
 
     #[test]
     fn focus_order_starts_with_the_newest_label() {
