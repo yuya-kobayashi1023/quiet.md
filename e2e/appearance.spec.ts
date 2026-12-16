@@ -5,7 +5,7 @@
  * 計算済みスタイルと配置で検査する。色は CSS の変数（tokens）から読み、値を直書きしない。
  */
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, setSaveError, test } from "./fixtures";
 
 type Rgb = [number, number, number];
 
@@ -358,11 +358,8 @@ test("AC-M-6: 保存失敗と外部変更の競合は、色だけでなくアイ
     await page.emulateMedia({ forcedColors: "none" });
   };
 
-  await page.evaluate(() =>
-    (window as unknown as { __quietFallback: { setSaveError: (c: string | null) => void } }).__quietFallback.setSaveError(
-      "PERMISSION_DENIED",
-    ),
-  );
+  await app.setAutosave(false);
+  await setSaveError(page, "PERMISSION_DENIED");
   await app.focusEditorEnd();
   await page.keyboard.type("unsaved");
   await page.keyboard.press("Control+S");
@@ -370,9 +367,7 @@ test("AC-M-6: 保存失敗と外部変更の競合は、色だけでなくアイ
   // Sidebar の印も、色の点だけでなく名前（読み上げ）を持つ。
   await expect(app.noteRow("scratch.md").getByRole("img", { name: "保存に問題があります" })).toBeVisible();
 
-  await page.evaluate(() =>
-    (window as unknown as { __quietFallback: { setSaveError: (c: string | null) => void } }).__quietFallback.setSaveError(null),
-  );
+  await setSaveError(page, null);
   await page.getByRole("alert").getByRole("button", { name: "再試行" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
 

@@ -37,7 +37,7 @@ test("AC-J-4: 自動保存オフでも Ctrl+S で実ファイルを更新する"
   const file = path.join(workspace, "note.md");
   const original = await read(file);
   await app.openNote("note.md");
-  await app.disableAutosave();
+  await app.setAutosave(false);
   await app.focusEditorEnd();
   await app.page.keyboard.type("manual");
   await expect(app.dirtyDot).toBeVisible();
@@ -56,7 +56,7 @@ test.describe("保存失敗時の終了", () => {
     const close = app.page.getByRole("button", { name: "閉じる", exact: true });
     const banner = app.page.getByRole("alert");
     await app.openNote("note.md");
-    await app.disableAutosave();
+    await app.setAutosave(false);
     await withReplacementLocked(file, async () => {
       await app.replaceBody("未保存の本文");
       await expect(app.dirtyDot).toBeVisible();
