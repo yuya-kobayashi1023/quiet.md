@@ -64,16 +64,21 @@ async function waitForPortClosed(port: number): Promise<void> {
     .toBe(false);
 }
 
-/** アプリの本体ページ（index.html）。DevTools などの補助ページは除く。 */
+/** アプリの本体ページ（index.html）一覧。DevTools などの補助ページは除く。 */
+function appPages(browser: Browser): Page[] {
+  return browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .filter((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
+}
+
+/** 最初の本体ページが現れるまで待つ。 */
 async function appPage(browser: Browser): Promise<Page> {
   let found: Page | undefined;
   await expect
     .poll(
       () => {
-        found = browser
-          .contexts()
-          .flatMap((context) => context.pages())
-          .find((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
+        found = appPages(browser)[0];
         return found !== undefined;
       },
       { timeout: 30_000, message: "Quiet の Window が見つからない" },
@@ -87,11 +92,18 @@ export interface NativeFixtures {
   workspace: string;
   /** Workspace に置くファイル。相対パス → 中身（Buffer なら BOM や改行コードをそのまま書く）。 */
   workspaceFiles: Record<string, string | Buffer>;
+  /** Workspace 履歴へ事前に積んでおく追加 Workspace（フォルダ名 → 中身）。 */
+  extraWorkspaces: Record<string, Record<string, string | Buffer>>;
+  /** 追加 Workspace の実パス（フォルダ名 → フルパス）。 */
+  extraWorkspacePaths: Record<string, string>;
+  /** 起動中の Quiet が持つ全 Window（Page）を返す。 */
+  windows: () => Page[];
   app: QuietApp;
 }
 
-export const test = base.extend<NativeFixtures>({
+export const test = base.extend<NativeFixtures & { _browser: Browser }>({
   workspaceFiles: [{ "note.md": "# Note\n\nfirst line\n" }, { option: true }],
+  extraWorkspaces: [{}, { option: true }],
 
   workspace: async ({ workspaceFiles }, use) => {
     const root = await mkdtemp(path.join(tmpdir(), "quiet-e2e-"));
@@ -104,12 +116,51 @@ export const test = base.extend<NativeFixtures>({
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   },
 
-  app: async ({ workspace }, use, testInfo) => {
+  extraWorkspacePaths: async ({ extraWorkspaces }, use) => {
+    const entries = Object.entries(extraWorkspaces);
+    if (entries.length === 0) {
+      await use({});
+      return;
+    }
+    const baseDir = await mkdtemp(path.join(tmpdir(), "quiet-e2e-extra-"));
+    const paths: Record<string, string> = {};
+    for (const [name, files] of entries) {
+      const dir = path.join(baseDir, name);
+      await mkdir(dir, { recursive: true });
+      for (const [relative, content] of Object.entries(files)) {
+        const file = path.join(dir, relative);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, content);
+      }
+      paths[name] = dir;
+    }
+    await use(paths);
+    await rm(baseDir, { recursive: true, force: true, maxRetries: 5 });
+  },
+
+  _browser: async ({ workspace, extraWorkspacePaths }, use, testInfo) => {
     if (!existsSync(EXE)) {
       throw new Error(`${EXE} がない。先に npm run e2e:native:build を実行する。`);
     }
     const appData = process.env.APPDATA;
-    if (appData) await rm(path.join(appData, IDENTIFIER), { recursive: true, force: true });
+    if (appData) {
+      const dataDir = path.join(appData, IDENTIFIER);
+      await rm(dataDir, { recursive: true, force: true });
+      const extraEntries = Object.entries(extraWorkspacePaths);
+      if (extraEntries.length > 0) {
+        await mkdir(dataDir, { recursive: true });
+        await writeFile(
+          path.join(dataDir, "settings.json"),
+          JSON.stringify({
+            workspaces: extraEntries.map(([name, wsPath], index) => ({
+              path: wsPath,
+              name,
+              openedAt: Date.now() - (index + 1) * 60_000,
+            })),
+          }),
+        );
+      }
+    }
 
     await waitForPortClosed(CDP_PORT);
     const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
@@ -121,29 +172,39 @@ export const test = base.extend<NativeFixtures>({
     child.stderr?.on("data", (chunk) => log.push(String(chunk)));
 
     let browser: Browser | undefined;
-    let page: Page;
     try {
       browser = await connect(CDP_PORT, () => exit);
-      page = await appPage(browser);
-      const app = new QuietApp(page);
-      // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
-      // 初回は Rail に畳まれている（ADR-030）ので開いてから確かめる。
-      await expect(page.getByRole("button", { name: "サイドバーを開く" })).toBeVisible({ timeout: 30_000 });
-      await app.expandSidebar();
-      await expect(app.notesSection).toBeVisible();
-      await use(app);
-      if (testInfo.status !== testInfo.expectedStatus) {
-        await testInfo.attach("screenshot", {
-          body: await page.screenshot().catch(() => Buffer.alloc(0)),
-          contentType: "image/png",
-        });
-      }
+      await use(browser);
     } finally {
       await testInfo.attach("quiet.log", { body: `exit: ${exit ?? "running"}\n${log.join("")}` });
       await browser?.close().catch(() => {});
       // WebView2 の子プロセスごと止める。
       if (child.pid && exit === null) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
       await waitForPortClosed(CDP_PORT);
+    }
+  },
+
+  windows: async ({ _browser }, use) => {
+    await use(() => appPages(_browser));
+  },
+
+  app: async ({ _browser }, use, testInfo) => {
+    const page = await appPage(_browser);
+    const app = new QuietApp(page);
+    // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
+    // 初回は Rail に畳まれている（ADR-030）ので開いてから確かめる。
+    await expect(page.getByRole("button", { name: "サイドバーを開く" })).toBeVisible({ timeout: 30_000 });
+    await app.expandSidebar();
+    await expect(app.notesSection).toBeVisible();
+    try {
+      await use(app);
+    } finally {
+      if (testInfo.status !== testInfo.expectedStatus) {
+        await testInfo.attach("screenshot", {
+          body: await page.screenshot().catch(() => Buffer.alloc(0)),
+          contentType: "image/png",
+        });
+      }
     }
   },
 });
