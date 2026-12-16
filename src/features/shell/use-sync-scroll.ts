@@ -171,10 +171,9 @@ export function useSyncScroll({
         measureFrame = null;
         measure();
         if (editor.scrollTop === 0 && preview.scrollTop === 0) return;
-        const who =
-          driver.current ??
-          (editor.contains(document.activeElement) ? "editor" : lastDriver.current);
-        sync(who, true);
+        // フォーカスではなく、最後にユーザーが動かした側を基準にする。
+        // エディタにフォーカスを置いたままプレビューをホイールで動かした後に画像が読み込まれても引き戻さない。
+        sync(driver.current ?? lastDriver.current, true);
       });
     };
 
@@ -214,12 +213,21 @@ export function useSyncScroll({
     };
     preview.addEventListener("load", onLoad, true);
 
+    // スクロールせずに入力・クリックしても、以後の再計測はエディタを基準にする。
+    const onEditorInteract = () => {
+      lastDriver.current = "editor";
+    };
+    editor.addEventListener("keydown", onEditorInteract, true);
+    editor.addEventListener("pointerdown", onEditorInteract, true);
+
     editor.addEventListener("scroll", onEditorScroll, { passive: true });
     preview.addEventListener("scroll", onPreviewScroll, { passive: true });
     measure();
 
     return () => {
       editor.removeEventListener("scroll", onEditorScroll);
+      editor.removeEventListener("keydown", onEditorInteract, true);
+      editor.removeEventListener("pointerdown", onEditorInteract, true);
       preview.removeEventListener("scroll", onPreviewScroll);
       preview.removeEventListener("load", onLoad, true);
       observer.disconnect();

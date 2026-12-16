@@ -256,6 +256,14 @@ export function Editor({
             // 変換途中の blur/flush 保存でサービス側が pendingEdit を消費したあとも、
             // 同じ変換の後続更新で再登録して dirty 保護を戻せるよう毎回通知する（既登録なら O(1) no-op）。
             callbacks.current.onPendingChange?.(readBody);
+            // compositionend の 0ms 同期より後に最後の compose トランザクションが届いたら、
+            // 次の入力や blur を待たずにもう一度同期を予約する（dirty の点を残さない）。
+            if (!composing && !update.view.composing && composeFlushTimer == null) {
+              composeFlushTimer = setTimeout(() => {
+                composeFlushTimer = null;
+                if (instance.dom.isConnected) flushComposed(instance);
+              }, 0);
+            }
           }
           return;
         }
