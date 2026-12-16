@@ -101,7 +101,6 @@ CodeMirror へ渡すのは Front Matter を除いた本文。Front Matter は Me
 | AUTO-064 | 設定の外観に実際の配色による8色の見本を並べ、明暗の選択とは独立して記憶する。既存設定と未知の配色は Mist に戻す。印刷は Mist の Light に固定する（ADR-032）。 | Low |
 | AUTO-065 | ADR-029〜032 を #35 の遅延読み込みと #36 の `loadId` に合わせて統合した。ディスクからの読み直しは `loadId` を Editor の key に含めて作り直す方式に一本化し、Editor 内で原文を差し替える別経路（`reload`）は持たない。Live の装飾（`live-markdown`）・テーブル編集画面・目次（見出し抽出と現在地の追跡をまとめた `TocOutline`）は遅延読み込みにし、本文リンクの解決は描画系を含まない `note-path.ts` に置く。初期バンドルに remark / highlight.js を含めないため | Medium |
 | AUTO-066 | 外部変更の読み直しでは `loadId` による Editor の作り直しを残し、破棄直前の本文・選択・フォーカス・`.editor-pane` の scrollTop を新しい Editor へ引き継ぐ（ADR-033）。引き継ぐのは同じ文書で `loadId` だけが変わったときに限り、開く・Rename・切替では従来どおり `cursorPositions` へ戻す。位置は前後の共通の先頭・末尾を除いた差分で写し、はみ出す位置は変わった範囲の終わり（短くなれば文末）へ丸める。ブラウザ版 E2E のため、フォールバックに外部変更の模擬（`simulateExternalChange`、開発サーバーでは `window.__quietFallback.externalChange`）と watcher の代わり（`onFileChange` がフォールバックを購読）を足した | Medium |
-| AUTO-068 | Crash recovery の復元 UI（#46）。snapshot が残った文書を開くと本文を snapshot にして `recovered` 状態で見せ、Inline banner で「続ける / ファイルの内容に戻す」を選ばせる。選ぶまで autosave せず、離れるときは snapshot に書いて残す。未保存の本文を捨てる操作（復元を断る・競合の再読込・保存失敗時の破棄）は snapshot を消さず App Data の `recovery/discarded/` へ退避する（最新 50 件）。文言・タイミング・既定の選択は ADR-034 | Medium |
 
 ## 未実装リスト
 
@@ -152,3 +151,5 @@ MS-IME はひらがなモードでも `#` `>` を**半角のまま**出す。全
 実機では `- ` と `ー` が両方入る（2026-09-10 に確認）。確定（Enter）を待つのが、
 IME を壊さずにできる最短。記号が半角で出る `#` は Enter すら要らず、空白キーだけで直る。
 | AUTO-067 | 再発防止の仕組みとして、ガード台帳（`.specs/quality/guards.md`）と AGENTS.md §9 / §10 を足し、台帳と実体（`scripts/`・workflow の job・台帳に書いた場所）のずれを `check-drift.mjs` で検出する。棚卸しの頻度は、毎月 1 日の定期棚卸し（リーダーのオートメーションがワーカーを起動）とリリース前の確認（オーナー承認）。 | Low |
+| AUTO-068 | フォーカス・タイプライター・集中表示（ADR-034）の設計の細部: 調整役へ確認した 6 点（薄めない単位は `editingRanges`／薄め色は opacity ではなく `--text-subtle`／Split は編集ペインのみ・Read は対象外でスイッチは無効化しない／集中表示はトップバーを残し、Ctrl+B では解除してサイドバーを一覧まで開く／F8・F9・Ctrl+Shift+.／タイプライターはキーボード操作のときだけ寄せる）は ADR-034 に書いた。それ以外に独断したのは次のとおり。(1) 切り替えの結果は Toast で返す（F9 は見た目がすぐ変わらないため）。(2) コマンド名は既存の「サイドバーの表示切替」にそろえて「〜の切替」。(3) パレットの「サイドバーの表示切替」も Ctrl+B と同じ扱い（集中表示中なら解除して一覧まで開く）。(4) タイプライターの下の余白は `.editor-wrap` の 40vh に 10vh を足すだけにし、上には足さない。(5) 薄める装飾は見えている範囲（viewport）の行にだけ付ける。(6) 確定後の作り直し・中央寄せは次の描画フレーム（requestAnimationFrame）で 1 回。(7) フォーカス・タイプライターの拡張は Live と同じく on のときだけ動的 import する（初期バンドルに含めない。Entry JS の増分は約 2 kB）。(8) 未使用だった `.cm-searchMatch` 用の上書きは入れない（Find bar のヒットは選択範囲なので常に明るい単位に入る）。 | Low |
+| AUTO-069 | Crash recovery の復元 UI（#46）。snapshot が残った文書を開くと本文を snapshot にして `recovered` 状態で見せ、Inline banner で「続ける / ファイルの内容に戻す」を選ばせる。選ぶまで autosave せず、離れるときは snapshot に書いて残す。未保存の本文を捨てる操作（復元を断る・競合の再読込・保存失敗時の破棄）は snapshot を消さず App Data の `recovery/discarded/` へ退避する（最新 50 件）。文言・タイミング・既定の選択は ADR-035 | Medium |

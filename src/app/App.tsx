@@ -59,6 +59,11 @@ import { workspaceService } from "@/services/workspace-service";
 import * as native from "@/services/native-bridge";
 import { NativeError } from "@/domain/document/errors";
 import { resolveShortcut } from "@/features/shell/shortcuts";
+import {
+  FOCUS_TOGGLES,
+  sidebarToggle,
+  type FocusToggle,
+} from "@/features/shell/focus-toggles";
 import "@/ui/global.css";
 
 const loadPreview = () => import("@/features/preview/Preview");
@@ -1093,6 +1098,21 @@ export function App() {
    * Commands / Shortcuts（U-029）
    * ---------------------------------------------------------------- */
 
+  /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034）。結果は Toast で短く返す。 */
+  const toggleFocusSetting = useCallback(
+    (key: FocusToggle) => {
+      const next = !settingsService.get()[key];
+      settingsService.update({ [key]: next });
+      showToast(`${FOCUS_TOGGLES[key].label}を${next ? "オン" : "オフ"}にしました`);
+    },
+    [showToast],
+  );
+
+  /** Ctrl+B / サイドバーの表示切替。集中表示中なら、集中表示を解いてサイドバーを一覧まで開く（ADR-034）。 */
+  const toggleSidebar = useCallback(() => {
+    settingsService.update(sidebarToggle(settingsService.get()));
+  }, []);
+
   const commands: Command[] = useMemo(
     () => [
       { id: "new", label: "新規ノート", shortcut: "Ctrl+N", run: () => void newNote() },
@@ -1112,8 +1132,14 @@ export function App() {
         id: "toggle-sidebar",
         label: "サイドバーの表示切替",
         shortcut: "Ctrl+B",
-        run: () => settingsService.update({ sidebarCollapsed: !settings.sidebarCollapsed }),
+        run: toggleSidebar,
       },
+      ...(Object.keys(FOCUS_TOGGLES) as FocusToggle[]).map((key) => ({
+        id: key,
+        label: `${FOCUS_TOGGLES[key].label}の切替`,
+        shortcut: FOCUS_TOGGLES[key].shortcut,
+        run: () => toggleFocusSetting(key),
+      })),
       { id: "write", label: "編集画面", shortcut: "Ctrl+1", run: () => setView("write") },
       { id: "live", label: "ライブ編集", run: () => settingsService.update({ viewMode: "write", editMode: "live" }) },
       { id: "source", label: "ソース編集", run: () => settingsService.update({ viewMode: "write", editMode: "source" }) },
@@ -1131,7 +1157,7 @@ export function App() {
       { id: "export-pdf", label: "PDFを生成", run: () => void exportPdf() },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [exportPdf, newNote, openFile, openWorkspace, settings.sidebarCollapsed],
+    [exportPdf, newNote, openFile, openWorkspace, toggleSidebar, toggleFocusSetting],
   );
 
   const setView = (mode: ViewMode) => {
@@ -1160,7 +1186,8 @@ export function App() {
         setSelection(EMPTY_SELECTION);
         return;
       }
-      const resolved = resolveShortcut(e);
+      // F8 / F9 は IME の変換キーでもある。Editor が変換中なら拾わない（ADR-034）。
+      const resolved = resolveShortcut(e, { composing: editorView.current?.composing ?? false });
       if (!resolved) return;
       e.preventDefault();
       if (!resolved.run) return;
@@ -1169,7 +1196,16 @@ export function App() {
           void documentService.save();
           break;
         case "toggle-sidebar":
-          settingsService.update({ sidebarCollapsed: !settingsService.get().sidebarCollapsed });
+          toggleSidebar();
+          break;
+        case "toggle-focus":
+          toggleFocusSetting("focusMode");
+          break;
+        case "toggle-typewriter":
+          toggleFocusSetting("typewriterMode");
+          break;
+        case "toggle-zen":
+          toggleFocusSetting("zenMode");
           break;
         case "palette":
           setPaletteOpen(true);
@@ -1202,7 +1238,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hasSelection, newNote, openFile, openFind, overlayOpen]);
+  }, [hasSelection, newNote, openFile, openFind, overlayOpen, toggleSidebar, toggleFocusSetting]);
 
   /* ---------------------------------------------------------------- *
    * Render
@@ -1244,7 +1280,7 @@ export function App() {
           { label: "コピーを保存…", onClick: copy },
           close,
         ];
-      // Crash recovery（ADR-034）。どちらを選ぶまでディスクへは書かない。
+      // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
       case "recovered": {
         const path = session.path;
         const discard = () => void handleProblem(async () => {
@@ -1267,7 +1303,11 @@ export function App() {
 
   return (
     <>
-      <div className="app" data-sidebar={settings.sidebarCollapsed ? "collapsed" : "expanded"}>
+      <div
+        className="app"
+        data-sidebar={settings.sidebarCollapsed ? "collapsed" : "expanded"}
+        data-zen={settings.zenMode ? "true" : undefined}
+      >
         <Sidebar
           documents={workspace.snapshot?.documents ?? []}
           recents={recentRows}
@@ -1422,6 +1462,8 @@ export function App() {
                       spellCheck={settings.spellCheck}
                       halfWidthAscii={settings.halfWidthAscii}
                       halfWidthSeparators={settings.halfWidthSeparators}
+                      focusMode={settings.focusMode}
+                      typewriterMode={settings.typewriterMode}
                       onChange={(body) =>
                         documentService.edit(frontmatterPrefix.current + body)
                       }

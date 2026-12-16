@@ -14,7 +14,7 @@ export type SaveState =
   | "missing"
   /**
    * 前回クラッシュしたときの未保存の本文（recovery snapshot）を開いた。
-   * 本文は Editor に入っているが、ユーザーが選ぶまでディスクへ書かない（ADR-034）。
+   * 本文は Editor に入っているが、ユーザーが選ぶまでディスクへ書かない（ADR-035）。
    */
   | "recovered";
 

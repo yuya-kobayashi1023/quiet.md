@@ -1,4 +1,4 @@
-# ADR-034 — Crash recovery の復元 UI
+# ADR-035 — Crash recovery の復元 UI
 
 Status: Accepted
 

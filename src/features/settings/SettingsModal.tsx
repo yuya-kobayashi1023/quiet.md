@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as native from "@/services/native-bridge";
 import { settingsService, type AppSettings } from "@/services/settings-service";
 import { ThemePicker } from "./ThemePicker";
+import { FOCUS_TOGGLES } from "@/features/shell/focus-toggles";
 import "./settings.css";
 
 type Page = "general" | "editor" | "appearance";
@@ -116,26 +117,32 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       .catch(() => setContextMenuFailed(true));
   };
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Focus trap（AC-I / desktop-ux.md §12）
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const node = panel.current;
-    node?.querySelector<HTMLElement>("button")?.focus();
+    node?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab" || !node) return;
       const focusable = node.querySelectorAll<HTMLElement>(
-        'button, select, input, [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)',
       );
       if (focusable.length === 0) return;
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      if (!node.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -150,13 +157,17 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       if (savedTimer.current) clearTimeout(savedTimer.current);
       previous?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
       className="settings-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) {
+          // 既定の mousedown による focus 解除を防ぎ、unmount 時の previous.focus() を効かせる。
+          e.preventDefault();
+          onClose();
+        }
       }}
     >
       <section
@@ -284,6 +295,39 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   checked={settings.syncScroll}
                   label="スクロールを同期"
                   onChange={(v) => update({ syncScroll: v })}
+                />
+              </Row>
+
+              {/* ADR-034。ふだんの画面にボタンは置かず、ここ・パレット・ショートカットから切り替える。 */}
+              <h4 className="settings-subheading">集中して書く</h4>
+              <Row
+                label={FOCUS_TOGGLES.focusMode.label}
+                hint={`書いている段落のほかを薄く表示します。Write と Split の編集面で効き、Read では効きません。${FOCUS_TOGGLES.focusMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.focusMode}
+                  label={FOCUS_TOGGLES.focusMode.label}
+                  onChange={(v) => update({ focusMode: v })}
+                />
+              </Row>
+              <Row
+                label={FOCUS_TOGGLES.typewriterMode.label}
+                hint={`入力中の行を画面の中央付近に保ちます。Write と Split の編集面で効き、Read では効きません。${FOCUS_TOGGLES.typewriterMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.typewriterMode}
+                  label={FOCUS_TOGGLES.typewriterMode.label}
+                  onChange={(v) => update({ typewriterMode: v })}
+                />
+              </Row>
+              <Row
+                label={FOCUS_TOGGLES.zenMode.label}
+                hint={`サイドバーとステータスバーを隠します。設定は Ctrl+,、ノートは Ctrl+P で開けます。${FOCUS_TOGGLES.zenMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.zenMode}
+                  label={FOCUS_TOGGLES.zenMode.label}
+                  onChange={(v) => update({ zenMode: v })}
                 />
               </Row>
 

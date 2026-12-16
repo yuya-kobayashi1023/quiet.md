@@ -1,5 +1,5 @@
 /**
- * Crash recovery（U-014 / ADR-034 / acceptance-criteria.md O）。
+ * Crash recovery（U-014 / ADR-035 / acceptance-criteria.md O）。
  *
  * 前回クラッシュしたときの snapshot は `seedRecovery` で模す。Rust 側の
  * snapshot の書き込み・退避そのものは `src-tauri/src/settings/mod.rs` のテストが見る。

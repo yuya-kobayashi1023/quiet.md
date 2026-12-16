@@ -108,6 +108,16 @@ View切替を追加する。
 | Split | Ctrl+2 | Cmd+2 |
 | Read | Ctrl+3 | Cmd+3 |
 
+集中して書くための表示（ADR-034）を追加する。
+
+| Action | Windows/Linux | macOS |
+|---|---|---|
+| フォーカスモードの切替 | F8 | F8 |
+| タイプライターモードの切替 | F9 | F9 |
+| 集中表示の切替 | Ctrl+Shift+. | Cmd+Shift+. |
+
+F8 / F9 は Microsoft IME の変換中の変換キーでもあるため、変換中は拾わない（preventDefault もしない）。衝突の確認方法は ADR-034 §5。
+
 この表を唯一の正とし、`product/requirements.md` からは参照だけにする。
 
 ---

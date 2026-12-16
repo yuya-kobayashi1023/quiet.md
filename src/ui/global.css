@@ -72,6 +72,24 @@ select {
   grid-template-columns: var(--sidebar-collapsed-width) 1fr;
 }
 
+/*
+ * 集中表示（ADR-034）。サイドバー（レールも）とステータスバーを隠す。
+ * DOM は残して隠すだけ（フォルダの開閉などサイドバーの中の状態を保つ）。
+ * sidebarCollapsed は書き換えないので、解除すると元の開閉状態に戻る。
+ */
+.app[data-zen="true"] {
+  grid-template-columns: 1fr;
+}
+
+.app[data-zen="true"] > .sidebar,
+.app[data-zen="true"] .statusbar {
+  display: none;
+}
+
+.app[data-zen="true"] .main {
+  grid-template-rows: var(--topbar-height) 1fr;
+}
+
 /* Sidebar は Content Area の上端から下端まで貫通する（ADR-006）。 */
 .sidebar {
   /* Workspace の Popover をここへ吊る（ADR-016）。 */

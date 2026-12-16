@@ -41,7 +41,7 @@ export interface DocumentState {
 
 const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
 
-/** 復元の banner の文言（ADR-034）。file-lifecycle.md §14 の "Recovered unsaved changes"。 */
+/** 復元の banner の文言（ADR-035）。file-lifecycle.md §14 の "Recovered unsaved changes"。 */
 export const RECOVERED_MESSAGE =
   "前回保存されなかった変更を復元しました。選ぶまでファイルには書き込みません。";
 const RECOVERED: DocumentProblem = { kind: "recovered", message: RECOVERED_MESSAGE };
@@ -96,7 +96,7 @@ export class DocumentService {
   }
 
   /**
-   * 前回クラッシュしたときの未保存の本文（U-014 / ADR-034）。
+   * 前回クラッシュしたときの未保存の本文（U-014 / ADR-035）。
    *
    * ディスクと同じ中身なら守るものが無いので、黙って片付ける。
    * 読めなくても文書は開く（recovery は補助機能）。
@@ -113,7 +113,7 @@ export class DocumentService {
 
   /**
    * 復元した本文は、選ぶまでディスクへ書かない代わりに、文書を離れても snapshot に残す。
-   * 次に開いたときにもう一度出す（ADR-034）。残せなければ離れない。
+   * 次に開いたときにもう一度出す（ADR-035）。残せなければ離れない。
    */
   private async park(): Promise<boolean> {
     const session = this.session;
@@ -151,7 +151,7 @@ export class DocumentService {
   }
 
   /**
-   * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-034）。
+   * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-035）。
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
    */
   private async setAside(session: DocumentSession): Promise<void> {
@@ -162,7 +162,7 @@ export class DocumentService {
   }
 
   /* ---------------------------------------------------------------- *
-   * Crash recovery（U-014 / ADR-034）
+   * Crash recovery（U-014 / ADR-035）
    * ---------------------------------------------------------------- */
 
   /** 復元した本文で続ける。ここで初めて通常の未保存（dirty）になり、autosave が書く。 */
@@ -395,7 +395,7 @@ export class DocumentService {
 
     this.renaming = native.renameDocument(session.path, toFilename).then(async (result) => {
       this.patchSession({ path: result.path, filename: result.filename, title: result.title });
-      // 復元の確認中の本文は snapshot にしか無い。新しい名前の側へ付け替える（ADR-034）。
+      // 復元の確認中の本文は snapshot にしか無い。新しい名前の側へ付け替える（ADR-035）。
       const current = this.session;
       if (current?.saveState === "recovered") {
         await native.writeRecoverySnapshot(current.path, current.text).catch(() => {});
@@ -485,7 +485,7 @@ export class DocumentService {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
-    // 手元の未保存の本文を捨てる前に、最新の版を snapshot に残す（あとで退避する。ADR-034）。
+    // 手元の未保存の本文を捨てる前に、最新の版を snapshot に残す（あとで退避する。ADR-035）。
     if (session.saveState !== "clean") {
       await native.writeRecoverySnapshot(session.path, session.text);
     }

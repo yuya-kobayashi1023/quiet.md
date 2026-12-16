@@ -206,13 +206,57 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
-### G-016 Crash recovery の snapshot を失わないテスト
+### G-016 SettingsModal の focus trap と backdrop 閉鎖時の focus 復元テスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- 防ぐもの: Modal 内の末尾コントロールが disabled のときに Tab が外へ抜ける focus trap の破れ、および Backdrop の mousedown で既定の focus 解除が走って閉じ後に操作元ボタンへ focus が戻らなくなる退行
+- きっかけ: #51（Settings Modal の自動テスト導入時に 2 件の実装バグを検出して修正）
+- 意図: jsdom の単体テスト（disabled 要素の除外・defaultPrevented）と実ブラウザ E2E（実際の focus 遷移）の両面から Modal のアクセシビリティ退行を止める
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-017 workspace.json の破損・空・未知 version 時の既定値フォールバックテスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/settings/mod.rs::fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown`
+- 防ぐもの: 壊れた JSON・空ファイル・version 欠落・未知の version の `.quiet/workspace.json` を読んだときに panic したり未知 version をそのまま受け入れたりすること、および Workspace 内の `.md` ファイルへ影響すること
+- きっかけ: #56（永続化テスト追加時に `load_workspace_metadata` が未知 version を既定値へ倒していない実装漏れを検出して修正）
+- 意図: `workspace.json` の異常が Markdown 本文や起動を壊さないこと（architecture.md §13 / NFR §10）を Rust 単体テストで固定する
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-018 Archive・Recent・複数選択メニューに「複製」を出さない E2E
+- 種類: テスト
+- 状態: 有効
+- 場所: `e2e/file-operations.spec.ts::AC-N-6: 右クリック「複製」で同じフォルダに新しい行ができ、Archive・Recent・複数選択のメニューには出ない`
+- 防ぐもの: Archive 区分の行・Recent 行・複数選択の Context menu に 1 件専用の「複製」が出てしまうこと（Archive 行では複製されたファイルが未アーカイブのまま Notes へ現れる不具合を防ぎ、ADR-024 の 1 件専用操作の制約も守る）
+- きっかけ: Issue #49（`FileContextMenu` が `archived` を見ずに「複製」を無条件で出していた）
+- 意図: `FileContextMenu` を Notes と Archive で共用しているため、項目を追加・編集するときに `archived` の分岐を落としやすい。E2E で 3 経路（Archive / Recent / 複数選択）まとめて不在を確かめる。メニューを分離するか項目表を単体テストで網羅するなら移行を検討する
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-019 ショートカットの衝突と IME 変換中の横取りのテスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `src/features/shell/shortcuts.test.ts::新しいキーは既存のショートカットと重ならない`, `src/features/shell/shortcuts.test.ts::IME の変換中（%s）の F8 / F9 は一切拾わない`, `src/features/editor/focus-typewriter.test.ts::は CodeMirror のコマンドに当たらない`
+- 防ぐもの: アプリのショートカットが、CodeMirror のキーマップ・WebView2 / Chromium の既定キー・IME のキーと重なること。修飾キーなしのキー（F8 / F9 は Microsoft IME の変換キー）を、変換中に横取りして変換を壊すこと
+- きっかけ: ADR-034 の導入 PR（修飾キーなしのショートカットを初めて入れた。事故の前に入れる予防のガード）
+- 意図: キーの衝突は人の目では見落としやすく、IME の横取りは文章を壊す（principles §11(c)）。ショートカットを足すときは、衝突させてはならないキーの一覧へ追記して広げる。別のテストは増やさない。修飾キーなしのショートカットが無くなれば、IME の項目は消してよい
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-020 Crash recovery の snapshot を失わないテスト
 - 種類: テスト
 - 状態: 有効
 - 場所: `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src/services/document-service/recovery.test.ts::AC-O-1: 選ばずに別の文書へ移っても`, `src/services/document-service/recovery.test.ts::AC-O-1: snapshot を残せないときは文書を離れない`, `src/services/document-service/recovery.test.ts::AC-O-1: 確認中に Rename したら`, `src/services/document-service/recovery.test.ts::保存に失敗した文書を破棄して閉じても`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`
 - 防ぐもの: クラッシュ後に残った未保存の本文（recovery snapshot）を、正常 save 以外の経路で消すこと。復元を断る・選ばずに離れる・確認中の Rename・競合の再読込・保存失敗時の破棄のどれでも、snapshot は残るか App Data 内へ退避する。選ぶまでディスクの Markdown を書き換えないことも実アプリで見る
 - きっかけ: #46（復元 UI の実装。それまで snapshot は書くだけで、捨てる操作は snapshot を即座に消していた）
-- 意図: データ消失は仕様の最優先（principles §11(c)）。snapshot を消してよいのは正常 save のあとだけ、という不変条件（ADR-034）を経路ごとに固定する。G-014 と同じ層だが、守る対象が違う（ディスクの Markdown / App Data の snapshot）。消してよい条件は無い
+- 意図: データ消失は仕様の最優先（principles §11(c)）。snapshot を消してよいのは正常 save のあとだけ、という不変条件（ADR-035）を経路ごとに固定する。G-014 と同じ層だが、守る対象が違う（ディスクの Markdown / App Data の snapshot）。消してよい条件は無い
 - 決定論的: はい（実アプリの E2E は G-006 と同じく実機・WebView2 に依存する）
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし

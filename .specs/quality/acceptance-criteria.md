@@ -66,10 +66,10 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-B-26 Ctrl+クリックでファイル行の選択が増減し、ノートは開かない（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Ctrl+クリックで選択に足す`, `src/domain/document/selection.test.ts::Ctrl+クリックは選択済みの行を外す`
 - [x] AC-B-27 Shift+クリックで起点からその行までが選択される（上下どちらの向きでも同様）（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Shift+クリックは起点からその行までを選ぶ`, `src/domain/document/selection.test.ts::Shift+クリックは起点より上の行へも効く`
 - [x] AC-B-28 修飾キーなしのクリックでノートを開き、選択を解除する（ADR-024） — 根拠: `src/domain/document/selection.test.ts::修飾キーなしのクリックは選択を解除する`
-- [ ] AC-B-29 選択中の行は Active 行と区別できる（ADR-024） — 実機確認 #53
-- [ ] AC-B-30 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024） — テストなし #53
-- [ ] AC-B-31 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024） — テストなし #53
-- [ ] AC-B-32 Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024） — テストなし #53
+- [x] AC-B-29 選択中の行は Active 行と区別できる（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-29 AC-B-30:`
+- [x] AC-B-30 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-29 AC-B-30:`
+- [x] AC-B-31 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-31:`
+- [x] AC-B-32 Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-32:`
 
 ---
 
@@ -133,7 +133,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-E-9 Markdown table — 根拠: `src/domain/document/markdown.test.ts::テーブルを描画する`
 - [ ] AC-E-10 Table横幅超過時だけ横scroll — テストなし
 - [x] AC-E-11 Preview上部に`PREVIEW`ラベルがない — 根拠: `e2e/view-modes.spec.ts::AC-E-11 AC-G-15:`
-- [ ] AC-E-12 Dark themeでも可読 — 実機確認 #52
+- [x] AC-E-12 Dark themeでも可読 — 根拠: `src/ui/tokens/palettes.test.ts::AC-E-12: Dark theme の全 8 配色で Preview の文字・見出し・引用・リンク・コードが 4.5:1 以上で可読`
 - [x] AC-E-13 本文の`#`がPreviewでもH1のまま（降格しない） — 根拠: `src/domain/document/markdown.test.ts::本文の # を H1 のまま描画する`
 - [x] AC-E-14 相対パスの画像が表示される（U-023） — 根拠: `src/domain/document/markdown.test.ts::相対画像を asset URL へ変換する`, `src/features/editor/live-markdown.test.ts::AC-E: 画像は Preview と同じ制約で表示し`
 - [ ] AC-E-15 外部linkがWebView内で遷移しない（U-023） — テストなし（外部リンクへの印は単体テストあり、遷移の阻止が無い）
@@ -181,29 +181,29 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-H-2 Light — テストなし
 - [ ] AC-H-3 Dark — テストなし
 - [ ] AC-H-4 DarkがCSS inversionではない — テストなし
-- [ ] AC-H-5 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425` — テストなし #52
-- [ ] AC-H-6 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上 — テストなし #52
+- [x] AC-H-5 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425` — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-5: 既定の Mist の canvas は Light #fdfefb、Dark #1b2425`
+- [x] AC-H-6 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上 — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-6 AC-M-7: %s の全 8 配色で見本と画面が一致し、小さな文字も 4.5:1 以上を満たす`
 - [x] AC-H-7 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する — 根拠: `e2e/live-table-palette.spec.ts::AC-H-7:`, `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し、選んだ配色を維持する`
 - [x] AC-H-8 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する — 根拠: `src/services/settings-service/theme.test.ts::既存のダーク設定を保ち、配色がない場合は Mist で開く`, `src/services/settings-service/theme.test.ts::未知の値は既定値に戻し、他の設定は保持する`
 - [x] AC-H-9 画面の配色によらず PDF の紙面は Mist の Light を基準にする — 根拠: `src/ui/tokens/palettes.test.ts::PDF の紙面はダークの別配色でも Mist のライトを使う`
 - [ ] AC-H-10 Accentをlarge surfaceに使わない — 実機確認
-- [ ] AC-H-11 Theme選択を再起動後も保持 — テストなし #56
+- [x] AC-H-11 Theme選択を再起動後も保持 — 根拠: `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`, `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`
 - [x] AC-H-12 SystemはOS theme変更へ追従 — 根拠: `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し`
 
 ---
 
 ## I. Settings
 
-- [ ] AC-I-1 Sidebar最下部から開く — テストなし #51
-- [ ] AC-I-2 Slider controls icon — テストなし #51
-- [ ] AC-I-3 一般 / エディタ / 外観 — テストなし #51
-- [ ] AC-I-4 完了で閉じる — テストなし #51
-- [ ] AC-I-5 カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る — テストなし #51
-- [ ] AC-I-6 Escで閉じる — テストなし #51
-- [ ] AC-I-7 Backdrop clickで閉じる — テストなし #51
-- [ ] AC-I-8 Modal内focus management — テストなし #51
-- [ ] AC-I-9 Setting変更時の一時Saved feedback — テストなし #51
-- [ ] AC-I-10 文書Saved状態と混同しない — テストなし #51
+- [x] AC-I-1 Sidebar最下部から開く — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`
+- [x] AC-I-2 Slider controls icon — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`
+- [x] AC-I-3 一般 / エディタ / 外観 — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`, `src/features/settings/SettingsModal.test.tsx::AC-I-3: 一般 / エディタ / 外観 の 3 セクションを切り替えられる`
+- [x] AC-I-4 完了で閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-5 カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る — 根拠: `e2e/settings.spec.ts::AC-I-5:`, `src/features/settings/SettingsModal.test.tsx::AC-I-5:`
+- [x] AC-I-6 Escで閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-7 Backdrop clickで閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-8 Modal内focus management — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-9 Setting変更時の一時Saved feedback — 根拠: `e2e/settings.spec.ts::AC-I-9 AC-I-10:`, `src/features/settings/SettingsModal.test.tsx::AC-I-9:`
+- [x] AC-I-10 文書Saved状態と混同しない — 根拠: `e2e/settings.spec.ts::AC-I-9 AC-I-10:`
 
 ---
 
@@ -215,16 +215,16 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`
 - [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
 - [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`
-- [ ] AC-J-7 Save failureを明示通知 — テストなし #55
+- [x] AC-J-7 Save failureを明示通知 — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-7:`
 - [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`
 - [x] AC-J-9 保存時にline endingを変換しない（LF / CRLFを保持） — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_crlf_on_roundtrip`
 - [x] AC-J-10 保存時にUTF-8 BOMの有無を保持 — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_bom`
 - [x] AC-J-11 保存時に本文を無条件で再整形しない — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
 - [x] AC-J-12 Autosave delayが仕様値（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-12:`
 - [x] AC-J-13 Autosaveの前後でカーソル位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-13:`
-- [ ] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — テストなし #55
+- [x] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-14:`
 - [x] AC-J-15 自分のsaveがExternal changeとして扱われない（U-028） — 根拠: `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`
-- [ ] AC-J-16 Window blur / Document切替 / App close前に即時save — テストなし #55（文書切替は E2E、終了は単体テストあり。Window blur が無い）
+- [x] AC-J-16 Window blur / Document切替 / App close前に即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-16: Window の blur`, `e2e/workspace-and-save.spec.ts::AC-J-16: 文書を切り替えると`, `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
 
 ---
 
@@ -247,10 +247,10 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-L-3 Save As — 実機確認
 - [x] AC-L-4 Markdown file drag/drop — 根拠: `src-tauri/src/launch.rs::fn drop_uses_the_first_path_that_opens`, `src-tauri/src/launch.rs::fn folders_become_workspaces`
 - [x] AC-L-5 Context menu — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
-- [ ] AC-L-6 Reveal in Explorer/Finder — テストなし #47
+- [x] AC-L-6 Reveal in Explorer/Finder — 根拠: `e2e/file-operations.spec.ts::AC-L-6:`, `src-tauri/src/commands/system.rs::fn reveal_in_file_manager_rejects_paths_outside_workspace_scope`
 - [x] AC-L-7 Keyboard shortcut — 根拠: `e2e/command-palette.spec.ts::AC-L-7: Ctrl+K で開き`, `e2e/view-modes.spec.ts::AC-D-6 AC-L-7:`, `src/features/shell/shortcuts.test.ts::Ctrl と組み合わせたキーを操作へ対応させる`
 - [x] AC-L-8 Window close — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
-- [ ] AC-L-9 New Windowが仕様通り — テストなし #50
+- [x] AC-L-9 New Windowが仕様通り — 根拠: `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: ノート行の「新しいウィンドウで開く」`, `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」`
 - [ ] AC-L-10 Tabsを追加しない — テストなし
 
 ### 外部から渡された対象（ADR-018）
@@ -262,7 +262,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-L-13 Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない） — 実機確認
 - [ ] AC-L-14 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021） — 実機確認
 - [ ] AC-L-15 いずれの場合もWindowが増えない — 実機確認
-- [ ] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 実機確認 #50
+- [x] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 根拠: `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: ノート行の「新しいウィンドウで開く」`, `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」`
 - [x] AC-L-17 2つのWindowを開き、片方をfocusした状態で外部ファイルを開く → focusしていた側のWindowで開く — 根拠: `src-tauri/src/launch.rs::fn delivers_to_the_most_recently_focused_window`, `src-tauri/src/launch.rs::fn the_last_focused_window_wins_over_main`
 - [ ] AC-L-18 アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する — 実機確認
 
@@ -272,24 +272,24 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [ ] AC-M-1 KeyboardだけでSidebar / Editor / TOC / Settingsを操作 — テストなし（目次だけ単体テストあり）
 - [ ] AC-M-2 Focus visible — 実機確認
-- [ ] AC-M-3 Modal focus trap — テストなし #51
+- [x] AC-M-3 Modal focus trap — 根拠: `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-M-3 AC-I-8:`
 - [ ] AC-M-4 Screen reader labels — テストなし
 - [ ] AC-M-5 Reduced motion — テストなし
 - [ ] AC-M-6 Major errorを色だけで表現しない — 実機確認
-- [ ] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — テストなし #52
+- [x] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-6 AC-M-7: %s の全 8 配色で見本と画面が一致し、小さな文字も 4.5:1 以上を満たす`
 - [ ] AC-M-8 TooltipがScreen readerから対象行に紐づいている — テストなし
 
 ---
 
 ## N. File operations
 
-- [ ] AC-N-1 明示操作からRenameできる — テストなし #54
-- [ ] AC-N-2 Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す — テストなし #54（名前の判定は Rust の単体テストあり、Inline error の表示が無い）
+- [x] AC-N-1 明示操作からRenameできる — 根拠: `e2e/file-operations.spec.ts::AC-N-1:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-2 Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す — 根拠: `e2e/file-operations.spec.ts::AC-N-2 AC-N-5:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`, `src-tauri/src/filesystem/paths.rs::fn rejects_windows_reserved_names`, `src-tauri/src/filesystem/paths.rs::fn rejects_path_separators`
 - [x] AC-N-3 Title UIの編集でファイルがRenameされる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-1 AC-N-3:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
-- [ ] AC-N-4 Renameしても`frontmatter.title`は変わらない — テストなし #54
-- [ ] AC-N-5 Renameの失敗時に元のファイル名へ戻る — テストなし #54
-- [ ] AC-N-6 Duplicate — テストなし #49
-- [ ] AC-N-7 Copy Path — テストなし #48
+- [x] AC-N-4 Renameしても`frontmatter.title`は変わらない — 根拠: `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-5 Renameの失敗時に元のファイル名へ戻る — 根拠: `e2e/file-operations.spec.ts::AC-N-2 AC-N-5:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-6 Duplicate — 根拠: `e2e/file-operations.spec.ts::AC-N-6:`, `src-tauri/src/commands/document.rs::fn duplicate_avoids_collision_keeps_original_and_preserves_bom_and_line_endings`
+- [x] AC-N-7 Copy Path — 根拠: `e2e/file-operations.spec.ts::AC-N-7:`
 - [x] AC-N-8 Archiveで対象がArchive区分へ移る（U-005） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
 - [x] AC-N-9 ArchiveをUndoできる（U-026） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
 - [x] AC-N-10 Restoreできる — 根拠: `e2e/archive-pin.spec.ts::AC-N-10:`
@@ -299,11 +299,11 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 ## O. Recovery / Persistence
 
-- [x] AC-O-1 Crash後に未保存内容を復旧できる（U-014、ADR-034） — 根拠: `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `e2e-native/recovery.spec.ts::AC-O-1: クラッシュ後の復元を断ると`, `e2e/recovery.spec.ts::AC-O-1 AC-O-2: snapshot が残った文書を開くと`, `e2e/recovery.spec.ts::AC-O-1: 復元を断ると`, `src/services/document-service/recovery.test.ts::AC-O-1: 残っていた snapshot を開くと`, `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`
+- [x] AC-O-1 Crash後に未保存内容を復旧できる（U-014、ADR-035） — 根拠: `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `e2e-native/recovery.spec.ts::AC-O-1: クラッシュ後の復元を断ると`, `e2e/recovery.spec.ts::AC-O-1 AC-O-2: snapshot が残った文書を開くと`, `e2e/recovery.spec.ts::AC-O-1: 復元を断ると`, `src/services/document-service/recovery.test.ts::AC-O-1: 残っていた snapshot を開くと`, `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`
 - [x] AC-O-2 正常save後にrecovery snapshotが残らない — 根拠: `src/services/document-service/recovery.test.ts::AC-O-2: 正常に保存したら`, `src/services/document-service/recovery.test.ts::AC-O-1 AC-O-2: 復元を選ぶと`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `src-tauri/src/settings/mod.rs::fn cleared_recovery_snapshot_is_gone`
-- [ ] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — テストなし #56
-- [ ] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — テストなし #56
-- [ ] AC-O-5 Workspace metadataにversionがある — テストなし #56
+- [x] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`, `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`
+- [x] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown`
+- [x] AC-O-5 Workspace metadataにversionがある — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_5_saved_workspace_json_contains_version`
 
 ---
 
@@ -316,3 +316,22 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - Inline find bar の各コントロール（U-025で位置は確定）
 - Toast の文言（U-026で位置・時間は確定）
 - Empty states（`ui/ui-spec.md` §14 は[DRAFT]のまま）
+
+---
+
+## Q. 集中して書く（ADR-034）
+
+- [x] AC-Q-1 フォーカスモード・タイプライターモード・集中表示は既定で off。ふだんの画面に切り替えのボタンが無い — 根拠: `e2e/focus-modes.spec.ts::AC-Q-1:`, `src/services/settings-service/theme.test.ts::3 つとも既定は off`
+- [x] AC-Q-2 コマンドパレットと設定（エディタ › 集中して書く）から、3 つを個別に切り替えられる — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e/focus-modes.spec.ts::AC-Q-2: 設定`
+- [x] AC-Q-3 F8 / F9 / Ctrl+Shift+. で切り替えられ、結果が Toast で返る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-3:`, `src/features/shell/shortcuts.test.ts::F8 / F9 / Ctrl+Shift+. を切り替えへ対応させる`
+- [x] AC-Q-4 フォーカスモードでは、カーソルのある段落（ブロック）以外の行が `--text-subtle` で表示され、カーソルを移すと追従する — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `src/domain/document/focus-mode.test.ts::カーソルのある段落は複数行でも`, `src/features/editor/focus-typewriter.test.ts::カーソルの段落以外を薄め`
+- [x] AC-Q-5 薄めた文字は全配色の Light / Dark で背景に対して 4.5:1 以上あり、本文より薄い（本文とのコントラスト比が 1.4 倍以上） — 根拠: `src/ui/tokens/palettes.test.ts::フォーカスモードの薄めた文字が読めて`
+- [x] AC-Q-6 選択範囲と Find bar の検索ヒットの行は薄めない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-6:`, `src/domain/document/focus-mode.test.ts::選択範囲が段落をまたぐと`
+- [x] AC-Q-7 タイプライターモードでは、キーボードでの入力・移動のたびにカーソル行が編集ペインの縦中央付近に来る。クリックでは動かない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-7:`, `src/features/editor/focus-typewriter.test.ts::キーボードの入力と移動では寄せ`
+- [x] AC-Q-8 IME の変換中はスクロールも薄める範囲も変えず、変換中の文字が消えない。確定のあとに 1 回反映し、変換の取り消し・文書の切り替えのあとには反映しない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-8:`, `src/features/editor/focus-typewriter.test.ts::IME の変換中は薄める範囲を作り直さず`, `src/features/editor/focus-typewriter.test.ts::変換を取り消した`, `src/features/editor/focus-typewriter.test.ts::寄せる予約を捨てる` （本物の Microsoft IME での確認は実機で行う。ADR-034）
+- [x] AC-Q-9 IME の変換中の F8 / F9 はアプリが処理せず、preventDefault もしない — 根拠: `src/features/shell/shortcuts.test.ts::の F8 / F9 は一切拾わない` （本物の Microsoft IME で入力モードが変わることは実機で確認する）
+- [x] AC-Q-10 集中表示ではサイドバー（レールも）とステータスバーが隠れ、トップバーは残る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-10:`
+- [x] AC-Q-11 集中表示中の Ctrl+B は集中表示を解き、折りたたんでいてもサイドバーを一覧まで開いて保存する。それ以外の解除では元の開閉状態に戻る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-11:`, `src/features/shell/focus-toggles.test.ts::集中表示中は集中表示を解き`
+- [x] AC-Q-12 Split の編集ペインでもフォーカス・タイプライターが効き、Preview は薄めない。Read では効かない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-12:`
+- [x] AC-Q-13 3 つの設定は再起動後も保たれる — 根拠: `src/services/settings-service/theme.test.ts::切り替えた値は次回起動時にも復元される`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`
+- [x] AC-Q-14 どの切り替えでも文書の内容は変わらない（Dirty にならず、ファイルも変わらない） — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`, `src/features/editor/focus-typewriter.test.ts::文書は変えない`

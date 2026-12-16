@@ -261,7 +261,7 @@ Cancel
 
 ## 14. Crash recovery
 
-[DECIDED: U-014] 復元 UI は ADR-034。
+[DECIDED: U-014] 復元 UI は ADR-035。
 
 Dirty bufferをApp Dataへ短周期Snapshot（4秒。AUTO-010）。
 

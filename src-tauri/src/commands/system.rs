@@ -12,9 +12,17 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 /// Explorer / Finder で表示する。
 #[tauri::command]
 pub fn reveal_in_file_manager(state: State<'_, AppState>, path: String) -> Result<()> {
-    let path = paths::canonicalize(Path::new(&path))?;
+    reveal_checked(&state, &path, reveal)
+}
+
+fn reveal_checked(
+    state: &AppState,
+    path: &str,
+    opener: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let path = paths::canonicalize(Path::new(path))?;
     state.ensure_allowed(&path)?;
-    reveal(&path)
+    opener(&path)
 }
 
 /// Workspace の外にあるパスを Explorer / Finder で選択状態で表示する。
@@ -205,7 +213,7 @@ pub fn open_window_for(app: &AppHandle, target: &OpenTarget) -> Result<()> {
         OpenTarget::Workspace { path } => format!("workspace={}", urlencode(path)),
     };
 
-    WebviewWindowBuilder::new(
+    let mut builder = WebviewWindowBuilder::new(
         app,
         &label,
         WebviewUrl::App(format!("index.html?{query}").into()),
@@ -215,9 +223,19 @@ pub fn open_window_for(app: &AppHandle, target: &OpenTarget) -> Result<()> {
     .min_inner_size(760.0, 520.0)
     // Custom title bar（ADR-010）。main window と同じ見た目にする。
     .decorations(false)
-    .shadow(true)
-    .build()
-    .map_err(|e| NativeError::IoError {
+    .shadow(true);
+    // WebView2 は同じ user data folder を共有する Window 間で additional_browser_args が
+    // 一致しないと作成に失敗するため、main window の設定を引き継ぐ（e2e:native 等）。
+    if let Some(args) = app
+        .config()
+        .app
+        .windows
+        .first()
+        .and_then(|w| w.additional_browser_args.as_deref())
+    {
+        builder = builder.additional_browser_args(args);
+    }
+    builder.build().map_err(|e| NativeError::IoError {
         message: e.to_string(),
     })?;
 
@@ -278,5 +296,43 @@ mod tests {
                 "{path} は開かない"
             );
         }
+    }
+
+    #[test]
+    fn reveal_in_file_manager_rejects_paths_outside_workspace_scope() {
+        let base = std::env::temp_dir().join(format!(
+            "quiet-reveal-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = base.join("workspace");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let inside_file = workspace.join("note.md");
+        let outside_file = outside.join("secret.md");
+        std::fs::write(&inside_file, "# inside\n").unwrap();
+        std::fs::write(&outside_file, "# outside\n").unwrap();
+
+        let state = AppState::default();
+        *state.workspace_root.lock().unwrap() = Some(paths::canonicalize(&workspace).unwrap());
+
+        let rejected = reveal_checked(&state, outside_file.to_str().unwrap(), |_| {
+            panic!("Workspace 外のパスでは reveal を呼ばない")
+        });
+        assert!(matches!(rejected, Err(NativeError::OutOfScope { .. })));
+
+        let mut revealed = None;
+        reveal_checked(&state, inside_file.to_str().unwrap(), |p| {
+            revealed = Some(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(revealed.unwrap(), paths::canonicalize(&inside_file).unwrap());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

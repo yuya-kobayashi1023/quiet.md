@@ -64,16 +64,21 @@ async function waitForPortClosed(port: number): Promise<void> {
     .toBe(false);
 }
 
-/** アプリの本体ページ（index.html）。DevTools などの補助ページは除く。 */
+/** アプリの本体ページ（index.html）一覧。DevTools などの補助ページは除く。 */
+function appPages(browser: Browser): Page[] {
+  return browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .filter((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
+}
+
+/** 最初の本体ページが現れるまで待つ。 */
 async function appPage(browser: Browser): Promise<Page> {
   let found: Page | undefined;
   await expect
     .poll(
       () => {
-        found = browser
-          .contexts()
-          .flatMap((context) => context.pages())
-          .find((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
+        found = appPages(browser)[0];
         return found !== undefined;
       },
       { timeout: 30_000, message: "Quiet の Window が見つからない" },
@@ -87,6 +92,12 @@ export interface NativeFixtures {
   workspace: string;
   /** Workspace に置くファイル。相対パス → 中身（Buffer なら BOM や改行コードをそのまま書く）。 */
   workspaceFiles: Record<string, string | Buffer>;
+  /** Workspace 履歴へ事前に積んでおく追加 Workspace（フォルダ名 → 中身）。 */
+  extraWorkspaces: Record<string, Record<string, string | Buffer>>;
+  /** 追加 Workspace の実パス（フォルダ名 → フルパス）。 */
+  extraWorkspacePaths: Record<string, string>;
+  /** 起動中の Quiet が持つ全 Window（Page）を返す。 */
+  windows: () => Page[];
   app: QuietApp;
   /**
    * 動いている Quiet を強制終了し（クラッシュ相当）、App data を消さずに同じ Workspace で起動し直す。
@@ -104,7 +115,7 @@ interface Running {
   exited: () => string | null;
 }
 
-const relaunchers = new Map<string, () => Promise<QuietApp>>();
+type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch">;
 
 /** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
 async function launch(workspace: string, log: string[]): Promise<Running> {
@@ -145,8 +156,9 @@ async function kill(running: Running): Promise<void> {
   await waitForPortClosed(CDP_PORT);
 }
 
-export const test = base.extend<NativeFixtures>({
+export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   workspaceFiles: [{ "note.md": "# Note\n\nfirst line\n" }, { option: true }],
+  extraWorkspaces: [{}, { option: true }],
 
   workspace: async ({ workspaceFiles }, use) => {
     const root = await mkdtemp(path.join(tmpdir(), "quiet-e2e-"));
@@ -159,25 +171,64 @@ export const test = base.extend<NativeFixtures>({
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
   },
 
-  app: async ({ workspace }, use, testInfo) => {
+  extraWorkspacePaths: async ({ extraWorkspaces }, use) => {
+    const entries = Object.entries(extraWorkspaces);
+    if (entries.length === 0) {
+      await use({});
+      return;
+    }
+    const baseDir = await mkdtemp(path.join(tmpdir(), "quiet-e2e-extra-"));
+    const paths: Record<string, string> = {};
+    for (const [name, files] of entries) {
+      const dir = path.join(baseDir, name);
+      await mkdir(dir, { recursive: true });
+      for (const [relative, content] of Object.entries(files)) {
+        const file = path.join(dir, relative);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, content);
+      }
+      paths[name] = dir;
+    }
+    await use(paths);
+    await rm(baseDir, { recursive: true, force: true, maxRetries: 5 });
+  },
+
+  _session: async ({ workspace, extraWorkspacePaths }, use, testInfo) => {
     if (!existsSync(EXE)) {
       throw new Error(`${EXE} がない。先に npm run e2e:native:build を実行する。`);
     }
     const appData = process.env.APPDATA;
-    if (appData) await rm(path.join(appData, IDENTIFIER), { recursive: true, force: true });
+    if (appData) {
+      const dataDir = path.join(appData, IDENTIFIER);
+      await rm(dataDir, { recursive: true, force: true });
+      const extraEntries = Object.entries(extraWorkspacePaths);
+      if (extraEntries.length > 0) {
+        await mkdir(dataDir, { recursive: true });
+        await writeFile(
+          path.join(dataDir, "settings.json"),
+          JSON.stringify({
+            workspaces: extraEntries.map(([name, wsPath], index) => ({
+              path: wsPath,
+              name,
+              openedAt: Date.now() - (index + 1) * 60_000,
+            })),
+          }),
+        );
+      }
+    }
 
     const logs: string[] = [];
     let running: Running | undefined;
     try {
       running = await launch(workspace, logs);
-      relaunchers.set(testInfo.testId, async () => {
+      const crashAndRelaunch = async () => {
         // taskkill /F はクラッシュと同じく、終了時の保存も後片付けも走らせない。
         await kill(running!);
         logs.push("--- crash & relaunch ---\n");
         running = await launch(workspace, logs);
         return running.app;
-      });
-      await use(running.app);
+      };
+      await use({ app: running.app, windows: () => appPages(running!.browser), crashAndRelaunch });
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("screenshot", {
           body: await running.app.page.screenshot().catch(() => Buffer.alloc(0)),
@@ -185,16 +236,14 @@ export const test = base.extend<NativeFixtures>({
         });
       }
     } finally {
-      relaunchers.delete(testInfo.testId);
       await testInfo.attach("quiet.log", { body: logs.join("") });
       if (running) await kill(running);
     }
   },
 
-  crashAndRelaunch: async ({ app }, use, testInfo) => {
-    void app;
-    await use(() => relaunchers.get(testInfo.testId)!());
-  },
+  app: async ({ _session }, use) => use(_session.app),
+  windows: async ({ _session }, use) => use(_session.windows),
+  crashAndRelaunch: async ({ _session }, use) => use(_session.crashAndRelaunch),
 
   appData: async ({}, use) => {
     await use(path.join(process.env.APPDATA ?? "", IDENTIFIER));

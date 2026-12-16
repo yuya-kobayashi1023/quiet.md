@@ -805,7 +805,7 @@ export function FileContextMenu({
       </ContextMenuItem>
       <hr />
       <ContextMenuItem onClick={() => run("rename")}>名前を変更</ContextMenuItem>
-      <ContextMenuItem onClick={() => run("duplicate")}>複製</ContextMenuItem>
+      {!archived ? <ContextMenuItem onClick={() => run("duplicate")}>複製</ContextMenuItem> : null}
       <ContextMenuItem onClick={() => run("copy-path")}>パスをコピー</ContextMenuItem>
       <ContextMenuItem onClick={() => run("reveal")}>エクスプローラーで表示</ContextMenuItem>
       <hr />

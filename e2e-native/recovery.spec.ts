@@ -1,5 +1,5 @@
 /**
- * Crash recovery（acceptance-criteria.md O / U-014 / ADR-034）。
+ * Crash recovery（acceptance-criteria.md O / U-014 / ADR-035）。
  *
  * 未保存の本文を snapshot に書かせたあと、プロセスを強制終了して（クラッシュ相当）起動し直し、
  * 同じ文書を開いたときに本文を取り戻せることを、ディスクと App data の中身で確かめる。

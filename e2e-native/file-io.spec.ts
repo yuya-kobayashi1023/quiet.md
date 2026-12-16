@@ -124,3 +124,87 @@ test.describe("LF の文書", () => {
       .toEqual(["Renamed note.md"]);
   });
 });
+
+test.describe("Front Matter を持つ文書の Rename", () => {
+  const ORIGINAL = [
+    "---",
+    "title: Keep This Frontmatter Title",
+    "tags:",
+    "  - notes",
+    "---",
+    "",
+    "# Heading",
+    "",
+    "body text",
+    "",
+  ].join("\n");
+
+  test.use({
+    workspaceFiles: {
+      "frontmatter-note.md": ORIGINAL,
+      "existing.md": "# Existing\n",
+    },
+  });
+
+  test("AC-N-1 AC-N-2 AC-N-4 AC-N-5: 右クリックから Rename しても frontmatter.title は変わらず、不正な名前は Inline error で元に戻る", async ({
+    app,
+    workspace,
+  }) => {
+    await app.noteRow("frontmatter-note.md").click({ button: "right" });
+    await app.page.locator(".context-menu").getByRole("menuitem", { name: "名前を変更" }).click();
+    await expect(app.titleInput).toBeFocused();
+    await expect(app.titleInput).toHaveValue("frontmatter-note");
+
+    // 予約名・禁止文字・同名衝突は Inline error を出し、タイトルとディスク上のファイルを変えない。
+    for (const bad of ["con", "a/b", "existing"]) {
+      await app.titleInput.click();
+      await app.titleInput.fill(bad);
+      await app.titleInput.press("Enter");
+
+      await expect(app.page.locator(".title-error")).toBeVisible();
+      await expect(app.titleInput).toHaveValue("frontmatter-note");
+      await expect(app.noteRow("frontmatter-note.md")).toBeVisible();
+      expect((await readdir(workspace)).filter((f) => f.endsWith(".md")).sort()).toEqual([
+        "existing.md",
+        "frontmatter-note.md",
+      ]);
+    }
+
+    // 正常な Rename ではファイル名だけ変わり、ディスク上の frontmatter.title を含む中身は不変。
+    await app.titleInput.click();
+    await app.titleInput.fill("renamed-frontmatter");
+    await app.titleInput.press("Enter");
+
+    await expect(app.page.locator(".title-error")).toHaveCount(0);
+    await expect(app.noteRow("renamed-frontmatter.md")).toBeVisible();
+    await expect(app.noteRow("frontmatter-note.md")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readdir(workspace)).filter((f) => f.endsWith(".md")).sort())
+      .toEqual(["existing.md", "renamed-frontmatter.md"]);
+    expect(await read(path.join(workspace, "renamed-frontmatter.md"))).toBe(ORIGINAL);
+  });
+});
+
+test.describe("フォーカス・タイプライター・集中表示（ADR-034）", () => {
+  test.use({ workspaceFiles: { "note.md": "# Note\n\nfirst line\n\nsecond paragraph\n" } });
+
+  test("AC-Q-13 AC-Q-14: 切り替えは設定ファイルへ保存され、ノートのファイルは変えない", async ({ app, workspace }) => {
+    const file = path.join(workspace, "note.md");
+    const before = await readFile(file);
+    await app.openNote("note.md");
+    await app.focusEditorEnd();
+
+    await app.page.keyboard.press("F8");
+    await expect(app.page.locator(".cm-line.cm-focus-dim").first()).toBeAttached();
+    await app.page.keyboard.press("F9");
+    await app.page.keyboard.press("Control+Shift+Period");
+    await expect(app.page.locator(".app")).toHaveAttribute("data-zen", "true");
+
+    const settings = path.join(process.env.APPDATA ?? "", "com.quiet-md.e2e", "settings.json");
+    await expect
+      .poll(async () => JSON.parse(await read(settings).catch(() => "{}")))
+      .toMatchObject({ focusMode: true, typewriterMode: true, zenMode: true });
+    expect(await readFile(file)).toEqual(before);
+    await expect(app.dirtyDot).toHaveCount(0);
+  });
+});

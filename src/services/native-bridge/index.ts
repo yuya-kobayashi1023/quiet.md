@@ -236,7 +236,7 @@ export const clearRecoverySnapshot = (path: string) =>
 export const readRecoverySnapshot = (path: string) =>
   invoke<RecoverySnapshot | null>("read_recovery_snapshot", { path });
 
-/** 破棄を選んだ snapshot を、消さずに App Data の中へ退避する（ADR-034）。 */
+/** 破棄を選んだ snapshot を、消さずに App Data の中へ退避する（ADR-035）。 */
 export const discardRecoverySnapshot = (path: string) =>
   invoke<void>("discard_recovery_snapshot", { path });
 

@@ -1,5 +1,5 @@
 /**
- * Crash recovery の復元 UI（acceptance-criteria.md O / ADR-034）。
+ * Crash recovery の復元 UI（acceptance-criteria.md O / ADR-035）。
  *
  * ブラウザ版には前回のプロセスが無いので、`window.__quietFallback.seedRecovery` で
  * 「前回クラッシュして snapshot が残った」状態を作ってから文書を開く（開発サーバーでだけ生える）。
