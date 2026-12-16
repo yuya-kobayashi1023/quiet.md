@@ -42,17 +42,8 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&input.path))?;
     state.ensure_allowed(&path)?;
 
-    // 競合判定は content hash で行う（U-028）。
-    if let Some(expected) = &input.expected_revision {
-        if !filesystem::matches_revision(&path, expected)? {
-            return Err(NativeError::Conflict {
-                path: path.display().to_string(),
-            });
-        }
-    }
-
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
-    let revision = atomic::write_atomic(&path, &bytes)?;
+    let revision = atomic::write_atomic_checked(&path, &bytes, input.expected_revision.as_ref())?;
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
     state.self_writes.record(&path, &revision.content_hash);

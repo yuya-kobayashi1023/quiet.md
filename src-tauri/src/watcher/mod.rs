@@ -53,12 +53,15 @@ impl SelfWrites {
     }
 
     fn is_self_write(&self, path: &Path, hash: &str) -> bool {
-        self.hashes
-            .lock()
-            .ok()
-            .and_then(|map| map.get(path).cloned())
-            .map(|known| known == hash)
-            .unwrap_or(false)
+        let Ok(mut map) = self.hashes.lock() else {
+            return false;
+        };
+        if map.get(path).is_some_and(|known| known == hash) {
+            return true;
+        }
+        // 別の内容を観測した後で自己保存時の内容に戻っても、それは外部変更。
+        map.remove(path);
+        false
     }
 }
 
@@ -153,4 +156,40 @@ pub fn watch(
         .map_err(|e| e.to_string())?;
 
     Ok(debouncer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit() {
+        let path = std::env::temp_dir().join(format!("quiet-watch-{}.md", std::process::id()));
+        let writes = SelfWrites::default();
+        let saved = filesystem::atomic::write_atomic(&path, b"A").unwrap();
+        writes.record(&path, &saved.content_hash);
+
+        let observe = || {
+            let event =
+                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(path.clone());
+            let mut events = Vec::new();
+            handle_events(
+                &writes,
+                vec![DebouncedEvent::new(event, std::time::Instant::now())],
+                |payload| events.push(payload),
+            );
+            events
+        };
+        assert!(observe().is_empty());
+        assert!(observe().is_empty());
+        for bytes in [b"B", b"A"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(matches!(observe().as_slice(),
+                [FileWatchEvent::Changed { revision, .. }]
+                if revision.content_hash == filesystem::hash_bytes(bytes)
+            ));
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }

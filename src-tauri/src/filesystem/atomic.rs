@@ -1,7 +1,7 @@
 //! Atomic save.
 //!
 //! `domain/file-lifecycle.md` §5:
-//! serialize → temp file write → flush → atomic replace → revision 更新。
+//! serialize → temp file write → flush → 版照合 → atomic replace → revision 更新。
 //! 既存ファイルへ直接途中まで書かない。
 
 use crate::errors::{NativeError, Result};
@@ -24,7 +24,32 @@ fn temp_path_for(path: &Path) -> PathBuf {
 
 /// 一時ファイルへ書いてから差し替える。
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<DiskRevision> {
-    if let Some(parent) = path.parent() {
+    write_atomic_checked(path, bytes, None)
+}
+
+/// 既存文書では一時ファイルの同期後に期待版を照合する。
+pub fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&DiskRevision>,
+) -> Result<DiskRevision> {
+    write_with_sync(
+        path,
+        bytes,
+        expected,
+        temp_path_for(path),
+        std::fs::File::sync_all,
+    )
+}
+
+fn write_with_sync(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<&DiskRevision>,
+    tmp: PathBuf,
+    sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Result<DiskRevision> {
+    if let Some(parent) = path.parent().filter(|_| expected.is_none()) {
         if !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|e| NativeError::from_io(&e, parent))?;
         }
@@ -32,27 +57,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<DiskRevision> {
 
     // rename 後のファイルは一時ファイルの作成時刻を持つ（NTFS で確認済み）。
     // 上書き前に控えておき、差し替え後に書き戻す（ADR-019 §3）。
-    let created = std::fs::metadata(path).and_then(|m| m.created()).ok();
-    let tmp = temp_path_for(path);
+    let created = match std::fs::metadata(path) {
+        Ok(meta) => meta.created().ok(),
+        Err(e) if expected.is_some() => return Err(NativeError::from_io(&e, path)),
+        Err(_) => None,
+    };
 
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        // OS のバッファに残したまま rename すると、電源断で 0 バイトになりうる。
-        file.sync_all()?;
-        Ok(())
+    // 同名の一時ファイルがあれば触らない。後始末は自分で作成できた場合だけ。
+    let mut file = std::fs::File::create_new(&tmp).map_err(|e| NativeError::from_io(&e, &tmp))?;
+    let written = file.write_all(bytes).and_then(|()| sync(&file));
+    drop(file);
+
+    let result = (|| {
+        written.map_err(|e| NativeError::from_io(&e, &tmp))?;
+        // U-028。最後の読取りと rename は不可分ではなく、その間の外部変更は防げない。
+        if let Some(expected) = expected {
+            if !super::matches_revision(path, expected)? {
+                return Err(NativeError::Conflict {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+        std::fs::rename(&tmp, path).map_err(|e| NativeError::from_io(&e, path))
     })();
-
-    if let Err(e) = write_result {
+    if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
-        return Err(NativeError::from_io(&e, &tmp));
-    }
-
-    // Windows の rename は上書きできないため、std::fs::rename ではなく
-    // ReplaceFile 相当の挙動になる fs::rename を使う（Rust の rename は Windows でも上書き可）。
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(NativeError::from_io(&e, path));
+        return Err(e);
     }
 
     if let Some(created) = created {
@@ -91,7 +121,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("quiet-md-test-{name}"));
+        let dir = std::env::temp_dir().join(format!("quiet-md-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -135,11 +165,95 @@ mod tests {
         let dir = temp_dir("atomic-clean");
         let path = dir.join("a.md");
         write_atomic(&path, b"x").unwrap();
-        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        assert_no_temp(&dir);
+    }
+
+    fn assert_no_temp(dir: &Path) {
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
-            .filter_map(|e| e.ok())
+            .map(|e| e.unwrap())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "temp file left behind");
+    }
+
+    #[test]
+    fn ac_k_3_preserves_external_edit_during_sync() {
+        let dir = temp_dir("atomic-edit");
+        let path = dir.join("a.md");
+        std::fs::write(&path, b"old").unwrap();
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let result = write_with_sync(
+            &path,
+            b"local",
+            Some(&expected),
+            temp_path_for(&path),
+            |file| {
+                file.sync_all()?;
+                std::fs::write(&path, b"ext")
+            },
+        );
+        assert!(matches!(result, Err(NativeError::Conflict { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), b"ext");
+        assert_no_temp(&dir);
+    }
+
+    #[test]
+    fn ac_k_5_preserves_external_deletion_during_sync() {
+        let dir = temp_dir("atomic-delete");
+        let path = dir.join("a.md");
+        std::fs::write(&path, b"old").unwrap();
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let result = write_with_sync(
+            &path,
+            b"local",
+            Some(&expected),
+            temp_path_for(&path),
+            |file| {
+                file.sync_all()?;
+                std::fs::remove_file(&path)
+            },
+        );
+        assert!(matches!(result, Err(NativeError::NotFound { .. })));
+        assert!(!path.try_exists().unwrap());
+        assert_no_temp(&dir);
+    }
+
+    #[test]
+    fn ac_j_5_sync_failure_preserves_original_and_cleans_temp() {
+        let dir = temp_dir("atomic-sync-error");
+        let path = dir.join("a.md");
+        std::fs::write(&path, b"original").unwrap();
+        let result = write_with_sync(&path, b"local", None, temp_path_for(&path), |_| {
+            Err(std::io::Error::other("sync failed"))
+        });
+        assert!(matches!(result, Err(NativeError::IoError { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_no_temp(&dir);
+    }
+
+    #[test]
+    fn ac_j_5_temp_collision_preserves_both_files() {
+        let dir = temp_dir("atomic-collision");
+        let path = dir.join("a.md");
+        let tmp = temp_path_for(&path);
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::write(&tmp, b"other save").unwrap();
+        let result = write_with_sync(&path, b"local", None, tmp.clone(), std::fs::File::sync_all);
+        assert!(matches!(result, Err(NativeError::AlreadyExists { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"other save");
+    }
+
+    #[test]
+    fn ac_j_5_failed_rename_preserves_target_and_cleans_temp() {
+        let dir = temp_dir("atomic-rename-error");
+        let path = dir.join("a.md");
+        std::fs::create_dir(&path).unwrap();
+        let marker = path.join("original.md");
+        std::fs::write(&marker, b"original").unwrap();
+        assert!(write_atomic(&path, b"local").is_err());
+        assert_eq!(std::fs::read(marker).unwrap(), b"original");
+        assert_no_temp(&dir);
     }
 }
