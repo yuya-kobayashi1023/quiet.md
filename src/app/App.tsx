@@ -1198,6 +1198,27 @@ export function App() {
     settingsService.update(sidebarToggle(settingsService.get()));
   }, []);
 
+  /** コマンドパレットから現在の文書（または選択範囲）の文字数と読了目安を Toast で静かに表示する（AC-C-27）。 */
+  const showReadingTime = useCallback(async () => {
+    const current = documentService.session;
+    if (!current) {
+      showToast("先にノートを開いてください");
+      return;
+    }
+    // Read モードでは Editor が非表示なので、古い選択を誤参照せず本文全体を対象にする。
+    const view = settingsService.get().viewMode !== "read" ? editorView.current : null;
+    const selectedText = view
+      ? view.state.selection.ranges
+          .filter((range) => !range.empty)
+          .map((range) => view.state.sliceDoc(range.from, range.to))
+          .join("\n")
+      : "";
+    const { calculateReadingTime, formatReadingTime } = await import(
+      "@/domain/document/reading-time"
+    );
+    showToast(formatReadingTime(calculateReadingTime(current.text, selectedText)));
+  }, [showToast]);
+
   const commands: Command[] = useMemo(
     () => [
       { id: "new", label: "新規ノート", shortcut: "Ctrl+N", run: () => void newNote() },
@@ -1239,10 +1260,11 @@ export function App() {
         run: () => setSearchAllOpen(true),
       },
       { id: "toc", label: "目次", run: () => setTocOpen(true) },
+      { id: "reading-time", label: "文字数と読了時間", run: () => void showReadingTime() },
       { id: "export-pdf", label: "PDFを生成", run: () => void exportPdf() },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [exportPdf, newNote, openFile, openWorkspace, toggleSidebar, toggleFocusSetting],
+    [exportPdf, newNote, openFile, openWorkspace, showReadingTime, toggleSidebar, toggleFocusSetting],
   );
 
   const setView = (mode: ViewMode) => {

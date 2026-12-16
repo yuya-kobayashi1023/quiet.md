@@ -101,6 +101,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-C-24 右クリックでテーブルを挿入できる。Live ではクリックしたセルから編集できる（ADR-031） — 根拠: `e2e/live-table-palette.spec.ts::AC-C-24:`, `src/features/editor/table-edit.test.ts::Live のセルを押すと表の範囲とセル番号を渡す`
 - [x] AC-C-25 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる — 根拠: `src/domain/document/table.test.ts::列・行の挿入と削除はアラインメントと一緒に動かす`, `src/domain/document/table.test.ts::複数セルの貼り付けは必要な範囲を広げて反映する`, `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
 - [x] AC-C-26 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ — 根拠: `src/features/editor/EditorContextMenu.test.tsx::テーブル挿入のメニューを開く操作だけでは選択文字列を変更しない`, `src/features/editor/table-edit.test.ts::ダイアログを開いた後に本文が変わった場合は置き換えない`
+- [x] AC-C-27 コマンドパレットから「文字数と読了時間」を実行すると、Front Matter を除いた本文（選択範囲があれば選択範囲）の文字数と読了目安を Toast で一時表示し、常設 UI を増やさない — 根拠: `e2e/command-palette.spec.ts::AC-C-27:`, `src/domain/document/reading-time.test.ts::AC-C-27:`
 
 ---
 

@@ -10,7 +10,9 @@
 //   5. 受け入れ基準（.specs/quality/acceptance-criteria.md）とテストのずれ
 //      各項目の ID と状態、[x] の根拠のテストが実在するか、テスト名の AC ID が実在する項目を指すか
 //   6. 組織課題台帳（.specs/org/issues.md）と PR テンプレートの欠け（AGENTS.md §11 / §12）
-//      各項目の必須欄・ID の重複・状態・日付、PR テンプレートの「引き継ぎメモ」欄と 4 つの記入項目
+//      各項目の必須欄・ID の重複・状態・日付、PR テンプレートの「引き継ぎメモ」欄と 4 つの記入項目、「学び」欄
+//      アイデア台帳（.specs/ideas/ideas.md）・育成台帳（.specs/org/growth.md）の必須欄、
+//      技術ナレッジ（docs/knowledge/）の最終確認日と索引（AGENTS.md §14 / §15）
 //   7. テストの無効化と CI・リリースの必須ステップの欠落
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
@@ -253,6 +255,94 @@ else {
     for (const k of ['済んだこと', '次の一手', '詰まっていること', '未コミットの変更']) {
       if (!new RegExp(`^- ${k}:`, 'm').test(handoff)) errors.push(`${PR_TEMPLATE}: 引き継ぎメモに「- ${k}:」が無い`);
     }
+  }
+  const learning = read(PR_TEMPLATE).split(/^## 学び（ナレッジに足すもの）\s*$/m)[1]?.split(/^## /m)[0];
+  if (learning === undefined) errors.push(`${PR_TEMPLATE}: 「## 学び（ナレッジに足すもの）」欄が無い（AGENTS.md §14）`);
+  else if (!/^- ナレッジ:/m.test(learning)) errors.push(`${PR_TEMPLATE}: 学び欄に「- ナレッジ:」が無い`);
+}
+
+// 6b. アイデア台帳・育成台帳・技術ナレッジ（AGENTS.md §14 / §15）
+//   - 台帳の各項目の必須欄・ID（名前）の重複・値・日付。育成台帳の手順書は実在する
+//   - docs/knowledge/ の各ファイルに「- 最終確認日: YYYY-MM-DD」があり、索引（README.md）に載っている
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ledgerItems = (file, body, headingRe, what) => {
+  const items = [];
+  const seenIds = new Set();
+  for (const chunk of body.split(/^### /m).slice(1)) {
+    const id = chunk.match(headingRe)?.[1];
+    if (!id) { errors.push(`${file}: ${what}で始まらない見出し: ${chunk.split('\n')[0]}`); continue; }
+    if (seenIds.has(id)) errors.push(`${file}: 重複 ${id}`);
+    seenIds.add(id);
+    items.push({ id, field: (k) => chunk.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() });
+  }
+  if (!items.length) errors.push(`${file}: 項目が 1 つも無い`);
+  return items;
+};
+const IDEAS = '.specs/ideas/ideas.md';
+const IDEA_REQUIRED = ['出どころ', '出した人', 'エッセンス', '使い道', '静かさとの両立', '重さ', '状態', '判断理由', '日付'];
+let ideaCount = 0;
+if (!exists(IDEAS)) errors.push(`${IDEAS} が無い（アイデア台帳。AGENTS.md §14）`);
+else {
+  for (const { id, field } of ledgerItems(IDEAS, read(IDEAS), /^(IDEA-\d{3})(?!\d)/, '"### IDEA-NNN" ')) {
+    ideaCount++;
+    for (const k of IDEA_REQUIRED) if (!field(k)) errors.push(`${IDEAS} ${id}: 「${k}」が無い`);
+    const source = field('出どころ');
+    if (source && !/^(競合|別製品|概念|利用者の声|内部)(（.+）)?$/.test(source)) {
+      errors.push(`${IDEAS} ${id}: 出どころは 競合 / 別製品 / 概念 / 利用者の声 / 内部（後ろに「（具体）」を足してよい）`);
+    }
+    const weight = field('重さ');
+    if (weight && !['小', '中', '大'].includes(weight)) errors.push(`${IDEAS} ${id}: 重さは 小 / 中 / 大`);
+    const state = field('状態');
+    if (state && !/^(候補|採用（v\d+\.\d+\.\d+）|保留|見送り)$/.test(state)) {
+      errors.push(`${IDEAS} ${id}: 状態は 候補 / 採用（v0.x.y） / 保留 / 見送り`);
+    }
+    const date = field('日付');
+    if (date && !DATE.test(date)) errors.push(`${IDEAS} ${id}: 日付が YYYY-MM-DD ではない`);
+  }
+}
+const GROWTH = '.specs/org/growth.md';
+const GROWTH_REQUIRED = ['状態', 'AI の種類', '役割', '得意', '苦手', '手順書', '初回受け入れ率', '今の難しさ', '次に任せる難しさ', '最終確認日'];
+let memberCount = 0;
+if (!exists(GROWTH)) errors.push(`${GROWTH} が無い（育成台帳。AGENTS.md §15）`);
+else {
+  const members = read(GROWTH).split(/^## メンバー\s*$/m)[1];
+  if (members === undefined) errors.push(`${GROWTH}: 「## メンバー」の節が無い`);
+  for (const { id, field } of members === undefined ? [] : ledgerItems(GROWTH, members, /^(\S+)/, '"### 名前" ')) {
+    memberCount++;
+    for (const k of GROWTH_REQUIRED) if (!field(k)) errors.push(`${GROWTH} ${id}: 「${k}」が無い`);
+    const state = field('状態');
+    if (state && !/^(稼働中|停止中)/.test(state)) errors.push(`${GROWTH} ${id}: 状態は 稼働中 / 停止中 で始める`);
+    const rate = field('初回受け入れ率');
+    if (rate && !/^(未測定|\d+\/\d+（\d+%、.+）)$/.test(rate)) errors.push(`${GROWTH} ${id}: 初回受け入れ率は 未測定 か N/M（P%、期間）`);
+    for (const k of ['今の難しさ', '次に任せる難しさ']) {
+      const v = field(k);
+      if (v && !/^L[1-4](?![\d])/.test(v)) errors.push(`${GROWTH} ${id}: ${k}は L1〜L4 で始める`);
+    }
+    const date = field('最終確認日');
+    if (date && !DATE.test(date)) errors.push(`${GROWTH} ${id}: 最終確認日が YYYY-MM-DD ではない`);
+    const books = tokensOf(field('手順書') ?? '');
+    if (field('手順書') && !books.length) errors.push(`${GROWTH} ${id}: 手順書がバッククォートで書かれていない（無ければ \`(なし)\`）`);
+    for (const t of books) if (t !== '(なし)' && (!t.startsWith('docs/playbooks/') || !exists(t))) {
+      errors.push(`${GROWTH} ${id}: 手順書 \`${t}\` が docs/playbooks/ に無い`);
+    }
+  }
+}
+const KNOWLEDGE = 'docs/knowledge';
+let knowledgeCount = 0;
+if (!exists(`${KNOWLEDGE}/README.md`)) errors.push(`${KNOWLEDGE}/README.md が無い（技術ナレッジの索引。AGENTS.md §14）`);
+else {
+  const indexPart = read(`${KNOWLEDGE}/README.md`).split(/^## 索引\s*$/m)[1];
+  if (indexPart === undefined) errors.push(`${KNOWLEDGE}/README.md: 「## 索引」の節が無い`);
+  const index = tokensOf(indexPart ?? '');
+  for (const f of readdirSync(join(root, KNOWLEDGE)).filter((n) => n.endsWith('.md') && n !== 'README.md' && !n.startsWith('_'))) {
+    knowledgeCount++;
+    const date = read(`${KNOWLEDGE}/${f}`).match(/^- 最終確認日: (.*)$/m)?.[1]?.trim();
+    if (!date) errors.push(`${KNOWLEDGE}/${f}: 「- 最終確認日: YYYY-MM-DD」が無い`);
+    else if (!DATE.test(date)) errors.push(`${KNOWLEDGE}/${f}: 最終確認日が YYYY-MM-DD ではない`);
+    if (!index.includes(f)) errors.push(`${KNOWLEDGE}/${f} が索引（${KNOWLEDGE}/README.md）に無い`);
+  }
+  for (const t of index.filter((t) => /^[\w-]+\.md$/.test(t))) {
+    if (!exists(`${KNOWLEDGE}/${t}`)) errors.push(`${KNOWLEDGE}/README.md: 索引の ${t} が無い`);
   }
 }
 
@@ -639,4 +729,4 @@ if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));
   process.exit(1);
 }
-console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards, ${acIds.size} acceptance criteria, ${orgIds.size} org issues)`);
+console.log(`drift check ok (version ${Object.values(versions)[0]}, node ${nvmrc}, ${seen.size / 2} ADRs, ${guardIds.size} guards, ${acIds.size} acceptance criteria, ${orgIds.size} org issues, ${ideaCount} ideas, ${memberCount} members, ${knowledgeCount} knowledge notes)`);
