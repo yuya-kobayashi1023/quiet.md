@@ -84,7 +84,7 @@ fn reveal(path: &Path) -> Result<()> {
             .arg(path)
             .spawn()
             .map_err(|e| NativeError::from_io(&e, path))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -94,7 +94,7 @@ fn reveal(path: &Path) -> Result<()> {
             .arg(path)
             .spawn()
             .map_err(|e| NativeError::from_io(&e, path))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(not(windows), not(target_os = "macos")))]

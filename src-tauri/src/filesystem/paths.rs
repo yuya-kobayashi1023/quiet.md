@@ -36,7 +36,7 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     {
         let a = a.to_string_lossy().to_lowercase();
         let b = b.to_string_lossy().to_lowercase();
-        return a == b;
+        a == b
     }
     #[cfg(not(windows))]
     false
