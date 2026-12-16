@@ -7,10 +7,13 @@
 //   node scripts/bump-version.mjs 1.2.3          # 直接指定
 //   node scripts/bump-version.mjs patch --dry-run
 //
-// 対象: package.json / package-lock.json / src-tauri/tauri.conf.json /
+// 対象: README.md（「（vX.Y.Z）」表記）/ package.json / package-lock.json / src-tauri/tauri.conf.json /
 //       src-tauri/Cargo.toml / src-tauri/Cargo.lock
 // 全ファイルの現在バージョンが一致していなければ何も書かずに失敗する。
+// X.Y.Z を直接指定して現在と同じなら何も書かずに成功する（PR で先に上げた版を release.yml で出すため）。
+// 書き込んだあとは scripts/check-drift.mjs を実行し、ずれが残れば失敗する（再発防止）。
 
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
@@ -31,6 +34,11 @@ const read = (rel) => readFileSync(join(root, rel), 'utf8');
 
 /** 各ファイルの「現在のバージョン行」の見つけ方と書き換え方 */
 const targets = [
+  {
+    file: 'README.md',
+    // check-drift.mjs と同じ「（vX.Y.Z）」表記
+    pattern: /(（v)(\d+\.\d+\.\d+)(）)/,
+  },
   {
     file: 'package.json',
     // 先頭側にある top-level の "version"
@@ -100,6 +108,14 @@ const cmp = (a, b) => {
   return 0;
 };
 
+if (SEMVER.test(spec) && cmp(next, current) === 0) {
+  console.log(`${current} は既に揃っている（変更なし）`);
+  if (process.env.GITHUB_OUTPUT) {
+    writeFileSync(process.env.GITHUB_OUTPUT, `version=${next}\nprevious=${current}\n`, { flag: 'a' });
+  }
+  process.exit(0);
+}
+
 if (cmp(next, current) <= 0) {
   console.error(`error: ${current} -> ${next} はバージョンが上がっていない`);
   process.exit(1);
@@ -112,6 +128,12 @@ if (!dryRun) {
   lockJson.version = next;
   if (lockJson.packages?.['']) lockJson.packages[''].version = next;
   writeFileSync(join(root, lockPath), `${JSON.stringify(lockJson, null, 2)}\n`);
+  try {
+    execFileSync(process.execPath, [join(root, 'scripts/check-drift.mjs')], { stdio: 'inherit' });
+  } catch {
+    console.error('error: bump 後の check-drift が失敗した。bump-version の対象漏れを直すこと。');
+    process.exit(1);
+  }
 }
 
 console.log(`${current} -> ${next}${dryRun ? ' (dry-run)' : ''}`);
