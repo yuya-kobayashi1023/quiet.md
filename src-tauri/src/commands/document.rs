@@ -159,6 +159,63 @@ mod tests {
         }
         assert!(matches!(result, Err(NativeError::NotFound { .. })));
     }
+
+    #[test]
+    fn duplicate_avoids_collision_keeps_original_and_preserves_bom_and_line_endings() {
+        let base = std::env::temp_dir().join(format!(
+            "quiet-duplicate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let workspace = base.join("workspace");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let state = AppState::default();
+        *state.workspace_root.lock().unwrap() = Some(paths::canonicalize(&workspace).unwrap());
+
+        // CRLF + UTF-8 BOM
+        let crlf_bytes: &[u8] = b"\xef\xbb\xbf# Title\r\n\r\nline 1\r\nline 2\r\n";
+        let crlf_src = workspace.join("note.md");
+        std::fs::write(&crlf_src, crlf_bytes).unwrap();
+
+        let first_copy = PathBuf::from(duplicate_checked(&state, crlf_src.to_str().unwrap()).unwrap());
+        assert_eq!(first_copy.file_name().unwrap().to_str().unwrap(), "note copy.md");
+        assert_eq!(std::fs::read(&first_copy).unwrap(), crlf_bytes);
+        assert_eq!(std::fs::read(&crlf_src).unwrap(), crlf_bytes);
+
+        // 既に同名ファイルがある場合は上書きせず連番で作成する
+        let sentinel = b"existing copy content\n";
+        std::fs::write(&first_copy, sentinel).unwrap();
+
+        let second_copy = PathBuf::from(duplicate_checked(&state, crlf_src.to_str().unwrap()).unwrap());
+        assert_eq!(second_copy.file_name().unwrap().to_str().unwrap(), "note copy 2.md");
+        assert_eq!(std::fs::read(&first_copy).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&second_copy).unwrap(), crlf_bytes);
+        assert_eq!(std::fs::read(&crlf_src).unwrap(), crlf_bytes);
+
+        // LF（BOM なし）
+        let lf_bytes: &[u8] = b"# LF Note\nline 1\nline 2\n";
+        let lf_src = workspace.join("plain.md");
+        std::fs::write(&lf_src, lf_bytes).unwrap();
+
+        let lf_copy = PathBuf::from(duplicate_checked(&state, lf_src.to_str().unwrap()).unwrap());
+        assert_eq!(lf_copy.file_name().unwrap().to_str().unwrap(), "plain copy.md");
+        assert_eq!(std::fs::read(&lf_copy).unwrap(), lf_bytes);
+        assert_eq!(std::fs::read(&lf_src).unwrap(), lf_bytes);
+
+        // Workspace 外は拒否する
+        let outside_file = outside.join("other.md");
+        std::fs::write(&outside_file, b"# outside\n").unwrap();
+        let rejected = duplicate_checked(&state, outside_file.to_str().unwrap());
+        assert!(matches!(rejected, Err(NativeError::OutOfScope { .. })));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,7 +362,11 @@ pub fn rename_document(
 
 #[tauri::command]
 pub fn duplicate_document(state: State<'_, AppState>, path: String) -> Result<String> {
-    let path = paths::canonicalize(Path::new(&path))?;
+    duplicate_checked(&state, &path)
+}
+
+fn duplicate_checked(state: &AppState, path: &str) -> Result<String> {
+    let path = paths::canonicalize(Path::new(path))?;
     state.ensure_allowed(&path)?;
 
     let dir = path.parent().ok_or_else(|| NativeError::NotFound {

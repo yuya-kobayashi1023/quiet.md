@@ -124,3 +124,63 @@ test.describe("LF の文書", () => {
       .toEqual(["Renamed note.md"]);
   });
 });
+
+test.describe("Front Matter を持つ文書の Rename", () => {
+  const ORIGINAL = [
+    "---",
+    "title: Keep This Frontmatter Title",
+    "tags:",
+    "  - notes",
+    "---",
+    "",
+    "# Heading",
+    "",
+    "body text",
+    "",
+  ].join("\n");
+
+  test.use({
+    workspaceFiles: {
+      "frontmatter-note.md": ORIGINAL,
+      "existing.md": "# Existing\n",
+    },
+  });
+
+  test("AC-N-1 AC-N-2 AC-N-4 AC-N-5: 右クリックから Rename しても frontmatter.title は変わらず、不正な名前は Inline error で元に戻る", async ({
+    app,
+    workspace,
+  }) => {
+    await app.noteRow("frontmatter-note.md").click({ button: "right" });
+    await app.page.locator(".context-menu").getByRole("menuitem", { name: "名前を変更" }).click();
+    await expect(app.titleInput).toBeFocused();
+    await expect(app.titleInput).toHaveValue("frontmatter-note");
+
+    // 予約名・禁止文字・同名衝突は Inline error を出し、タイトルとディスク上のファイルを変えない。
+    for (const bad of ["con", "a/b", "existing"]) {
+      await app.titleInput.click();
+      await app.titleInput.fill(bad);
+      await app.titleInput.press("Enter");
+
+      await expect(app.page.locator(".title-error")).toBeVisible();
+      await expect(app.titleInput).toHaveValue("frontmatter-note");
+      await expect(app.noteRow("frontmatter-note.md")).toBeVisible();
+      expect((await readdir(workspace)).filter((f) => f.endsWith(".md")).sort()).toEqual([
+        "existing.md",
+        "frontmatter-note.md",
+      ]);
+    }
+
+    // 正常な Rename ではファイル名だけ変わり、ディスク上の frontmatter.title を含む中身は不変。
+    await app.titleInput.click();
+    await app.titleInput.fill("renamed-frontmatter");
+    await app.titleInput.press("Enter");
+
+    await expect(app.page.locator(".title-error")).toHaveCount(0);
+    await expect(app.noteRow("renamed-frontmatter.md")).toBeVisible();
+    await expect(app.noteRow("frontmatter-note.md")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readdir(workspace)).filter((f) => f.endsWith(".md")).sort())
+      .toEqual(["existing.md", "renamed-frontmatter.md"]);
+    expect(await read(path.join(workspace, "renamed-frontmatter.md"))).toBe(ORIGINAL);
+  });
+});

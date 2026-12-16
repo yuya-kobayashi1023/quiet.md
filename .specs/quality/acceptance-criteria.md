@@ -247,10 +247,10 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-L-3 Save As — 実機確認
 - [x] AC-L-4 Markdown file drag/drop — 根拠: `src-tauri/src/launch.rs::fn drop_uses_the_first_path_that_opens`, `src-tauri/src/launch.rs::fn folders_become_workspaces`
 - [x] AC-L-5 Context menu — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
-- [ ] AC-L-6 Reveal in Explorer/Finder — テストなし #47
+- [x] AC-L-6 Reveal in Explorer/Finder — 根拠: `e2e/file-operations.spec.ts::AC-L-6:`, `src-tauri/src/commands/system.rs::fn reveal_in_file_manager_rejects_paths_outside_workspace_scope`
 - [x] AC-L-7 Keyboard shortcut — 根拠: `e2e/command-palette.spec.ts::AC-L-7: Ctrl+K で開き`, `e2e/view-modes.spec.ts::AC-D-6 AC-L-7:`, `src/features/shell/shortcuts.test.ts::Ctrl と組み合わせたキーを操作へ対応させる`
 - [x] AC-L-8 Window close — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
-- [ ] AC-L-9 New Windowが仕様通り — テストなし #50
+- [x] AC-L-9 New Windowが仕様通り — 根拠: `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: ノート行の「新しいウィンドウで開く」`, `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」`
 - [ ] AC-L-10 Tabsを追加しない — テストなし
 
 ### 外部から渡された対象（ADR-018）
@@ -262,7 +262,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-L-13 Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない） — 実機確認
 - [ ] AC-L-14 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021） — 実機確認
 - [ ] AC-L-15 いずれの場合もWindowが増えない — 実機確認
-- [ ] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 実機確認 #50
+- [x] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 根拠: `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: ノート行の「新しいウィンドウで開く」`, `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」`
 - [x] AC-L-17 2つのWindowを開き、片方をfocusした状態で外部ファイルを開く → focusしていた側のWindowで開く — 根拠: `src-tauri/src/launch.rs::fn delivers_to_the_most_recently_focused_window`, `src-tauri/src/launch.rs::fn the_last_focused_window_wins_over_main`
 - [ ] AC-L-18 アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する — 実機確認
 
@@ -283,13 +283,13 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 ## N. File operations
 
-- [ ] AC-N-1 明示操作からRenameできる — テストなし #54
-- [ ] AC-N-2 Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す — テストなし #54（名前の判定は Rust の単体テストあり、Inline error の表示が無い）
+- [x] AC-N-1 明示操作からRenameできる — 根拠: `e2e/file-operations.spec.ts::AC-N-1:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-2 Rename時にOS禁止文字・Windows予約名・同名衝突をInline errorで示す — 根拠: `e2e/file-operations.spec.ts::AC-N-2 AC-N-5:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`, `src-tauri/src/filesystem/paths.rs::fn rejects_windows_reserved_names`, `src-tauri/src/filesystem/paths.rs::fn rejects_path_separators`
 - [x] AC-N-3 Title UIの編集でファイルがRenameされる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-1 AC-N-3:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
-- [ ] AC-N-4 Renameしても`frontmatter.title`は変わらない — テストなし #54
-- [ ] AC-N-5 Renameの失敗時に元のファイル名へ戻る — テストなし #54
-- [ ] AC-N-6 Duplicate — テストなし #49
-- [ ] AC-N-7 Copy Path — テストなし #48
+- [x] AC-N-4 Renameしても`frontmatter.title`は変わらない — 根拠: `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-5 Renameの失敗時に元のファイル名へ戻る — 根拠: `e2e/file-operations.spec.ts::AC-N-2 AC-N-5:`, `e2e-native/file-io.spec.ts::AC-N-1 AC-N-2 AC-N-4 AC-N-5:`
+- [x] AC-N-6 Duplicate — 根拠: `e2e/file-operations.spec.ts::AC-N-6:`, `src-tauri/src/commands/document.rs::fn duplicate_avoids_collision_keeps_original_and_preserves_bom_and_line_endings`
+- [x] AC-N-7 Copy Path — 根拠: `e2e/file-operations.spec.ts::AC-N-7:`
 - [x] AC-N-8 Archiveで対象がArchive区分へ移る（U-005） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`, `e2e-native/file-io.spec.ts::AC-N-3 AC-N-8:`
 - [x] AC-N-9 ArchiveをUndoできる（U-026） — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
 - [x] AC-N-10 Restoreできる — 根拠: `e2e/archive-pin.spec.ts::AC-N-10:`

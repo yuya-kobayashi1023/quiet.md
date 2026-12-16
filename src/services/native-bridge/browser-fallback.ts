@@ -209,6 +209,56 @@ export function setFallbackSaveError(code: NativeErrorCode | null): void {
   saveError = code;
 }
 
+/** テスト用。ブラウザ版で reveal 系コマンドが呼ばれた履歴。 */
+export interface FallbackRevealCall {
+  command: "reveal_in_file_manager" | "reveal_path";
+  path: string;
+}
+
+const revealedCalls: FallbackRevealCall[] = [];
+
+const WINDOWS_RESERVED_NAMES = new Set([
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]);
+
+/** Rust 側（filesystem/paths.rs::validate_filename）と同じファイル名検証。 */
+function validateFilename(name: string): void {
+  const invalid = (reason: string): never => {
+    throw new NativeError("INVALID_FILENAME", { filename: name, reason });
+  };
+  if (name.length === 0) invalid("empty");
+  if (name.length > 255) invalid("too long");
+  if (/[\\/:*?"<>|]/.test(name)) invalid('cannot contain / \\ : * ? " < > |');
+  for (let i = 0; i < name.length; i++) {
+    if (name.charCodeAt(i) < 0x20) invalid("cannot contain control characters");
+  }
+  if (name === "." || name === "..") invalid("reserved");
+  if (name.endsWith(" ") || name.endsWith(".")) invalid("cannot end with a space or a dot");
+  const stem = (name.split(".")[0] ?? name).toUpperCase();
+  if (WINDOWS_RESERVED_NAMES.has(stem)) invalid("reserved device name on Windows");
+}
+
 export async function browserFallback<T>(
   cmd: string,
   args?: Record<string, unknown>,
@@ -373,6 +423,7 @@ export async function browserFallback<T>(
       const toFilename = arg("toFilename") as string;
       const file = files.get(from);
       if (!file) throw new NativeError("NOT_FOUND", { path: from });
+      validateFilename(toFilename);
       const to = `${from.slice(0, from.lastIndexOf("/"))}/${toFilename}`;
       if (to !== from && files.has(to)) {
         throw new NativeError("ALREADY_EXISTS", { path: to });
@@ -393,9 +444,21 @@ export async function browserFallback<T>(
       const path = arg("path") as string;
       const file = files.get(path);
       if (!file) throw new NativeError("NOT_FOUND", { path });
-      const copy = path.replace(/(\.[^.]+)$/, " copy$1");
-      files.set(copy, { ...file });
-      return copy as T;
+      const slash = path.lastIndexOf("/");
+      const dir = path.slice(0, slash);
+      const filename = path.slice(slash + 1);
+      const dot = filename.lastIndexOf(".");
+      const stem = dot >= 0 ? filename.slice(0, dot) : filename;
+      const ext = dot >= 0 ? filename.slice(dot + 1) : "md";
+      let candidate = `${dir}/${stem} copy.${ext}`;
+      let n = 2;
+      while (files.has(candidate)) {
+        candidate = `${dir}/${stem} copy ${n}.${ext}`;
+        n += 1;
+      }
+      const now = Date.now();
+      files.set(candidate, { content: file.content, modifiedAt: now, createdAt: now });
+      return candidate as T;
     }
 
     case "document_revision": {
@@ -437,6 +500,9 @@ export async function browserFallback<T>(
 
     case "reveal_in_file_manager":
     case "reveal_path":
+      revealedCalls.push({ command: cmd, path: arg("path") as string });
+      return undefined as T;
+
     case "open_pdf":
     case "open_in_new_window":
     case "open_workspace_in_new_window":
@@ -467,6 +533,7 @@ export function resetFallback(): void {
   metadataByRoot.set("/notes", emptyMetadata());
   appSettings = null;
   saveError = null;
+  revealedCalls.length = 0;
 }
 
 /** テスト用。外部プロセスによる書き換えを模す。 */
@@ -502,5 +569,9 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
   (window as unknown as { __quietFallback?: unknown }).__quietFallback = {
     externalChange: simulateExternalChange,
     setSaveError: setFallbackSaveError,
+    revealed: () => [...revealedCalls],
+    clearRevealed: () => {
+      revealedCalls.length = 0;
+    },
   };
 }
