@@ -66,8 +66,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-003 ドリフト検出（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`
-- 監査 7・8 での拡張: package-lock.json は最上位と `packages[""]` の両方を見る。Vitest・Playwright の skip / only・空本体と Rust の ignore・空本体を検出し、CI・E2E・Release の必須 run の順序と実行条件を照合する（回帰テストは G-040）
+- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`, `scripts/test-exceptions.json`
+- 監査 7・8 での拡張: package-lock.json は最上位と `packages[""]` の両方を見る。テストの無効化を AST（JS/TS）と属性の字句解析（Rust）で検出する: `skip` / `only` / `todo` / `fixme` / `skipIf` / `runIf` / `fails` / `fail` の呼び出しと取り出し（`ctx.skip()`・`testInfo.fixme()`・別名・`extend` した test を含む）、options の許可外キー（`{ skip: true }` など。許すのは timeout / retry / repeats / concurrent / sequential / tag / annotation だけ）と静的に読めない options、条件つきの登録（if・三項・`&&`）、本体の途中の return、空本体・本体なし・空の `each`、Rust の `#[ignore]`・`cfg_attr(…, ignore)`・テストや所属 mod に付いた `cfg(test)` 以外の cfg・`Ok(())` だけの本体・Cargo.toml の `test = false` など。必須の npm script（check・test ほか）は中身ごと固定し pre/post フックも禁じる。vitest.config.ts と Playwright 設定は許可したキーだけを認め、include と testDir を固定する。CI・E2E・Release の必須 run の順序・実行条件・shell を照合する（回帰テストは G-040）
+- 例外: 正当な例外は `scripts/test-exceptions.json` に `{ file, rule, target, why }` で書く。why の無い例外と使われなくなった例外は誤りとして報告する
 - 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）、受け入れ基準とテストのずれ（各項目の ID の形と重複、状態の書き忘れ、`[x]` の根拠のテストの実在、E2E の根拠のテスト名にその ID が入っていること、テスト名の AC ID が実在する項目を指すこと）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
 - きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR（#43）。受け入れ基準の照合は PR #57（項目の途中挿入で番号がずれ、E2E のテスト名の B・D 節の ID が別の項目を指していた。チェックボックスも全項目が空のまま放置されていた）
 - 意図: 人が手で揃えていてずれやすい表記を機械で揃える。新しい「手で揃える表記」はここへ足し、別スクリプトを増やさない。受け入れ基準の `[x]` は「自動テストの根拠がある」ことだけを意味させ、テストが消えたりリネームされたら CI で止める
@@ -299,9 +300,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
-- 防ぐもの: G-003 が無効・空のテスト、必須コマンドの echo 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれを見逃すこと
-- きっかけ: 監査 7・8（AUTO-090）
+- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
+- 防ぐもの: G-003 が無効・空のテスト（options の `{ skip: true }`・文脈の `skip()`・条件つきの登録や return を含む）、npm script や テスト設定の改変で単体テスト・E2E が外れること、必須コマンドの echo・shell 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれを見逃すこと
+- きっかけ: 監査 7・8（AUTO-090）。PR #66 の独立レビュー（`it(name, { skip: true }, fn)` が検出をすり抜け、`npm run check` から test を外す変更も通った）
 - 意図: npm run check で一時ディレクトリの入力だけを変えて検出を確かめ、check:drift ステップ自体の置換も止める。実際のリリースは実行しない
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16

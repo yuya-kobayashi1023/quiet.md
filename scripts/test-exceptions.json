@@ -1,0 +1,20 @@
+[
+  {
+    "file": "src-tauri/src/filesystem/atomic.rs",
+    "rule": "rust-cfg",
+    "target": "keeps_creation_time_across_overwrite",
+    "why": "作成日時を保てるのは Windows と macOS だけ。CI の Rust ジョブ（windows-latest）では実行される"
+  },
+  {
+    "file": "src-tauri/src/filesystem/scan.rs",
+    "rule": "rust-cfg",
+    "target": "created_at_is_the_os_creation_time",
+    "why": "OS の作成日時を取れるのは Windows と macOS だけ。CI の Rust ジョブ（windows-latest）では実行される"
+  },
+  {
+    "file": "src-tauri/src/shell_integration.rs",
+    "rule": "rust-cfg",
+    "target": "installs_and_removes_every_target",
+    "why": "Windows のレジストリ（エクスプローラーの右クリック）を使うテスト。CI の Rust ジョブ（windows-latest）では実行される"
+  }
+]
