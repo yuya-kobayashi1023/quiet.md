@@ -136,6 +136,34 @@ mod tests {
     }
 
     #[test]
+    fn stale_revision_cannot_overwrite_a_second_external_change() {
+        let dir = std::env::temp_dir().join(format!("quiet-conflict-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("原本.md");
+        std::fs::write(&file, "外部版1\r\n").unwrap();
+        let path = paths::canonicalize(&file).unwrap();
+        let state = AppState::default();
+        state.allow_file(&path);
+        let mut expected = filesystem::current_revision(&path).unwrap();
+        std::fs::write(&path, "外部版2\r\n").unwrap();
+        // 同サイズ・同一 mtime の条件でも hash が異なれば保存を拒否する（U-028）。
+        expected.modified_at = filesystem::current_revision(&path).unwrap().modified_at;
+        let input = SaveInput {
+            path: path.display().to_string(),
+            content: "未保存の本文".into(),
+            has_bom: false,
+            line_ending: LineEnding::Crlf,
+            expected_revision: Some(expected),
+        };
+        assert!(matches!(
+            save_checked(&state, input),
+            Err(NativeError::Conflict { .. })
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "外部版2\r\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn saving_a_known_revision_does_not_recreate_a_removed_file() {
         let path = std::env::temp_dir().join(format!("quiet-removed-{}.md", std::process::id()));
         let state = AppState::default();

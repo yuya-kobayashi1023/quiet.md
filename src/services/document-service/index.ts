@@ -53,8 +53,11 @@ export class DocumentService {
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<unknown> = Promise.resolve();
   private recoveryChain: Promise<void> = Promise.resolve();
+  // clear_recovery は削除失敗を返さないので、削除を依頼しただけでは false にしない。
+  private snapshotMayExist = false;
   private openRequest = 0;
   private reloadRequest = 0;
+  private lastNotification: { revision: DiskRevision } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -146,13 +149,15 @@ export class DocumentService {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
     const doc = await native.readDocument(path);
-    const recovered = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
+    const candidate = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
     if (request !== this.openRequest || !(await this.flush())) return false;
     if (request !== this.openRequest || !this.canLeave) return false;
     if (!(await this.park()) || request !== this.openRequest) return false;
     this.clearTimers();
     this.pendingEdit = null;
+    this.snapshotMayExist = candidate != null;
+    const recovered = candidate === doc.content ? null : candidate;
     this.store.set({
       loadId: ++this.loads,
       session: {
@@ -189,9 +194,13 @@ export class DocumentService {
     if (!snapshot) return null;
     if (snapshot.content === disk) {
       await native.clearRecoverySnapshot(path).catch(() => {});
-      return null;
     }
     return snapshot.content;
+  }
+
+  private writeSnapshot(path: string, content: string): Promise<void> {
+    this.snapshotMayExist = true;
+    return native.writeRecoverySnapshot(path, content);
   }
 
   /**
@@ -202,7 +211,10 @@ export class DocumentService {
     const session = this.session;
     if (session?.saveState !== "recovered") return true;
     try {
-      await this.queueRecovery(() => native.writeRecoverySnapshot(session.path, session.text));
+      await this.queueRecovery(async () => {
+        // 待っている間に「ファイルの内容に戻す」が完了したら復元候補を作り直さない。
+        if (this.session === session) await this.writeSnapshot(session.path, session.text);
+      });
     } catch {
       if (this.session === session) {
         this.patchSession({
@@ -212,7 +224,7 @@ export class DocumentService {
       return false;
     }
     // 書いている間に入力されたら、その版はまだ snapshot に無い。
-    return this.session === session;
+    return this.session === session && this.canLeave;
   }
 
   private get canLeave(): boolean {
@@ -230,10 +242,17 @@ export class DocumentService {
     if (discard) {
       if (this.session !== discard || this.renaming || !discard.problem) return false;
       if (discard.saveState === "recovered") return false;
-      if (!(await this.setAside(discard).catch(() => false)) || this.session !== discard) return false;
-    } else if (!(await this.flush()) || !this.canLeave || !(await this.park())) {
-      return false;
+      try {
+        return await this.setAside(discard, () => this.finishClose());
+      } catch {
+        return false;
+      }
     }
+    if (!(await this.flush()) || !this.canLeave || !(await this.park())) return false;
+    return this.finishClose();
+  }
+
+  private finishClose(): boolean {
     ++this.openRequest;
     this.clearTimers();
     this.pendingEdit = null;
@@ -244,14 +263,22 @@ export class DocumentService {
   /**
    * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-035）。
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
+   * 終了・再読込の確定までを同じキューに入れ、後続の即時・定期書込が旧版を復活させる隙を作らない。
    */
-  private setAside(session: DocumentSession): Promise<boolean> {
+  private setAside(session: DocumentSession, commit: () => boolean): Promise<boolean> {
     return this.queueRecovery(async () => {
-      if (this.session !== session) return false;
-      await native.writeRecoverySnapshot(session.path, session.text);
-      if (this.session !== session) return false;
+      // conflict / recovered 中の IME 入力は、同期するまで session の参照が変わらない。
+      const unchanged = () => {
+        if (this.session !== session) return false;
+        this.syncPendingEdit(true);
+        return this.session === session;
+      };
+      if (!unchanged()) return false;
+      await this.writeSnapshot(session.path, session.text);
+      if (!unchanged()) return false;
       await native.discardRecoverySnapshot(session.path);
-      return this.session === session;
+      this.snapshotMayExist = false;
+      return unchanged() && commit();
     });
   }
 
@@ -286,7 +313,7 @@ export class DocumentService {
   async undoDiscardRecovered(path: string, text: string): Promise<boolean> {
     const session = this.session;
     if (session?.path !== path || session.saveState !== "clean") return false;
-    await this.queueRecovery(() => native.writeRecoverySnapshot(path, text));
+    await this.queueRecovery(() => this.writeSnapshot(path, text));
     if (this.session !== session) return false;
     this.clearTimers();
     this.pendingEdit = null;
@@ -375,7 +402,7 @@ export class DocumentService {
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
         void this.queueRecovery(async () => {
-          if (this.session === session) await native.writeRecoverySnapshot(session.path, session.text);
+          if (this.session === session) await this.writeSnapshot(session.path, session.text);
         }).catch(() => {
           // recovery は補助機能。失敗しても本編集を止めない。
         });
@@ -433,16 +460,47 @@ export class DocumentService {
     this.cancelAutosave();
     if (this.renaming) await this.renaming.catch(() => {});
 
-    const { session } = this.store.get();
+    const { session, loadId } = this.store.get();
     if (!session) return;
     if (session.saveState !== "dirty" && session.saveState !== "save_error") return;
 
     // 保存する内容を先に固定する。保存中の入力は次の dirty として扱う。
     const snapshot = session.text;
 
+    // 退避や競合解消で文書・保存の基準版が替わったら旧結果は使わない。
+    const currentSave = () => {
+      const { loadId: id, session: latest } = this.store.get();
+      if (id !== loadId || latest?.path !== session.path || latest.revision !== session.revision) {
+        return null;
+      }
+      return latest;
+    };
+    // 先に退避や競合解消が済んだら復活させず、未解決なら最新の追記まで残す。
+    const protectLatest = () =>
+      this.queueRecovery(async () => {
+        const latest = currentSave();
+        if (latest) await this.writeSnapshot(latest.path, latest.text);
+      }).catch(() => {});
     this.patchSession({ saveState: "saving", problem: null });
 
     try {
+      // 原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
+      // 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+      await this.queueRecovery(async () => {
+        if (!this.snapshotMayExist) return;
+        const previous = await native.readRecoverySnapshot(session.path);
+        this.snapshotMayExist = previous != null;
+        if (previous && previous.content !== snapshot) {
+          await this.writeSnapshot(session.path, snapshot);
+        }
+      }).catch((error: unknown) => {
+        // App Data 側の失敗で原本を「削除済み」にせず、保存を再試行できるようにする。
+        if (error instanceof NativeError && error.code === "NOT_FOUND") throw new NativeError("IO_ERROR");
+        throw error;
+      });
+      const ready = currentSave();
+      if (!ready || ready.saveState === "missing") return;
+      if (ready.saveState === "conflict") return protectLatest();
       const revision = await native.saveDocument({
         path: session.path,
         content: snapshot,
@@ -451,8 +509,8 @@ export class DocumentService {
         expectedRevision: session.revision,
       });
 
-      const current = this.store.get().session;
-      if (!current || current.path !== session.path) return;
+      const current = currentSave();
+      if (!current) return;
       if (current.saveState === "conflict" || current.saveState === "missing") return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
@@ -476,28 +534,31 @@ export class DocumentService {
         await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
-      if (
-        this.session?.path !== session.path ||
-        this.session.saveState === "missing" ||
-        this.session.saveState === "conflict"
-      )
-        return;
       const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
-      const problem: DocumentProblem =
-        error.code === "CONFLICT"
-          ? { kind: "conflict", message: error.message }
-          : error.code === "NOT_FOUND"
-            ? { kind: "missing", message: error.message }
-            : { kind: "save_error", message: error.message };
+      // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
+      const revision = error.code === "CONFLICT"
+        ? await native.documentRevision(session.path).catch(() => null)
+        : null;
+      const current = currentSave();
+      if (!current || current.saveState === "missing") return;
+      // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
+      if (current.saveState !== "conflict") {
+        const problem: DocumentProblem =
+          error.code === "CONFLICT"
+            ? { kind: "conflict", message: error.message }
+            : error.code === "NOT_FOUND"
+              ? { kind: "missing", message: error.message }
+              : { kind: "save_error", message: error.message };
 
-      this.cancelAutosave();
-      this.patchSession({ saveState: problem.kind, problem });
-
-      // 失敗しても dirty content は memory に残る（file-lifecycle.md §6）。
-      const { session: current } = this.store.get();
-      if (current) {
-        await this.queueRecovery(() => native.writeRecoverySnapshot(current.path, current.text)).catch(() => {});
+        this.cancelAutosave();
+        this.store.set((prev) => ({
+          ...prev,
+          incoming: revision ? { revision } : null,
+          session: { ...current, saveState: problem.kind, problem },
+        }));
       }
+
+      await protectLatest();
     }
   }
 
@@ -528,7 +589,7 @@ export class DocumentService {
       const current = this.session;
       if (current?.saveState === "recovered" && current.path !== session.path) {
         await this.queueRecovery(async () => {
-          await native.writeRecoverySnapshot(current.path, current.text);
+          await this.writeSnapshot(current.path, current.text);
           await native.clearRecoverySnapshot(session.path);
         }).catch(() => {
           // Rename は完了済み。旧名の snapshot を残し、新しい名前での書き込みを再試行する。
@@ -555,9 +616,13 @@ export class DocumentService {
    * dirty な内容で外部変更を上書きしない（file-lifecycle.md §11）。
    */
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
-    const { session } = this.store.get();
+    const { session, incoming } = this.store.get();
     if (!session || session.path !== path) return;
-    if (session.revision?.contentHash === revision.contentHash) return;
+    // 同じ版に戻った通知も、再読込の開始後に届いたことが分かるようにする。
+    this.lastNotification = { revision };
+    // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
+    const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
+    if (known?.contentHash === revision.contentHash) return;
 
     if (session.saveState === "clean" && !this.hasPendingEditFor(session.path)) {
       await this.reloadFromDisk();
@@ -606,10 +671,27 @@ export class DocumentService {
   /** conflict の解決: 自分の変更を残す。 */
   async keepMine(): Promise<void> {
     this.syncPendingEdit(false);
-    const { session } = this.store.get();
+    const { session, incoming } = this.store.get();
     if (session?.saveState !== "conflict") return;
     const revision = await native.documentRevision(session.path);
     if (this.session !== session) return;
+    // 競合を知らせたあとに届いた未通知の版には、この選択を適用しない。
+    if (incoming?.revision.contentHash !== revision.contentHash) {
+      this.store.set((prev) => ({
+        ...prev,
+        incoming: { revision },
+        session: {
+          ...session,
+          problem: {
+            kind: "conflict",
+            message: incoming
+              ? "ファイルが外で再び変更されました。もう一度選んでください。"
+              : "ファイルの現在の内容を確認しました。もう一度選んでください。",
+          },
+        },
+      }));
+      return;
+    }
     this.store.set((prev) => ({
       ...prev,
       incoming: null,
@@ -623,28 +705,35 @@ export class DocumentService {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
+    const before = this.lastNotification;
     const doc = await native.readDocument(session.path);
-    if (request !== this.reloadRequest || this.session !== session) return;
-    // 退避に失敗したときや、退避中に追記されたときは、画面の本文を置き換えない。
-    if (session.saveState !== "clean") {
-      if (!(await this.setAside(session))) return;
-      if (request !== this.reloadRequest || this.session !== session) return;
-    }
-    this.clearTimers();
-    this.pendingEdit = null;
-    this.store.set({
-      loadId: ++this.loads,
-      incoming: null,
-      session: {
-        ...session,
-        text: doc.content,
-        hasBom: doc.hasBom,
-        lineEnding: doc.lineEnding,
-        revision: doc.revision,
-        saveState: "clean",
-        problem: null,
-      },
-    });
+    // 読込・退避中に通知が来た場合、直前の競合と同じ版でも読んだ本文とは異なり得る。
+    const stillCurrent = () =>
+      request === this.reloadRequest &&
+      this.session === session &&
+      (this.lastNotification === before ||
+        this.lastNotification?.revision.contentHash === doc.revision.contentHash);
+    const finishReload = () => {
+      if (!stillCurrent()) return false;
+      this.clearTimers();
+      this.pendingEdit = null;
+      this.store.set({
+        loadId: ++this.loads,
+        incoming: null,
+        session: {
+          ...session,
+          text: doc.content,
+          hasBom: doc.hasBom,
+          lineEnding: doc.lineEnding,
+          revision: doc.revision,
+          saveState: "clean",
+          problem: null,
+        },
+      });
+      return true;
+    };
+    if (session.saveState === "clean") finishReload();
+    else if (stillCurrent()) await this.setAside(session, finishReload);
   }
 
   /** save_error からの再試行。 */
