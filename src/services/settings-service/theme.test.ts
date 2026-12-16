@@ -67,4 +67,41 @@ describe("外観の設定（AC-H）", () => {
     expect(root.dataset).toMatchObject({ theme: "dark", palette: "iris" });
     await service.flush();
   });
+
+  it("AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される", async () => {
+    const first = new SettingsService();
+    first.update({
+      theme: "dark",
+      palette: "olive",
+      fontSize: 16,
+      lastWorkspace: "/notes",
+      openLastNoteOnLaunch: true,
+    });
+    await first.flush();
+
+    const saved = vi.mocked(native.saveAppSettings).mock.calls.at(-1)?.[0];
+    expect(saved).toMatchObject({
+      theme: "dark",
+      palette: "olive",
+      fontSize: 16,
+      lastWorkspace: "/notes",
+      openLastNoteOnLaunch: true,
+    });
+
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.palette;
+
+    vi.mocked(native.loadAppSettings).mockResolvedValueOnce(saved);
+    const restarted = new SettingsService();
+    await restarted.load();
+
+    expect(restarted.get()).toMatchObject({
+      theme: "dark",
+      palette: "olive",
+      fontSize: 16,
+      lastWorkspace: "/notes",
+      openLastNoteOnLaunch: true,
+    });
+    expect(document.documentElement.dataset).toMatchObject({ theme: "dark", palette: "olive" });
+  });
 });

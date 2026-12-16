@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 
 pub const WORKSPACE_DIR: &str = ".quiet";
 pub const WORKSPACE_FILE: &str = "workspace.json";
+pub const WORKSPACE_METADATA_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceMetadata {
     /// 将来の migration 用（NFR §10）。
@@ -33,7 +34,7 @@ pub struct WorkspaceMetadata {
 impl Default for WorkspaceMetadata {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: WORKSPACE_METADATA_VERSION,
             archived: Vec::new(),
             pinned: Vec::new(),
             last_opened: None,
@@ -70,12 +71,19 @@ fn metadata_path(root: &Path) -> PathBuf {
 
 /// Workspace metadata を読む。
 ///
-/// 壊れていても Markdown 本文には影響させない。既定値へ倒して続行する。
+/// 壊れていても、未知の version でも Markdown 本文には影響させない。既定値へ倒して続行する。
 pub fn load_workspace_metadata(root: &Path) -> WorkspaceMetadata {
     let path = metadata_path(root);
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<WorkspaceMetadata>(&text) {
-            Ok(meta) => meta,
+            Ok(meta) if meta.version == WORKSPACE_METADATA_VERSION => meta,
+            Ok(meta) => {
+                log::warn!(
+                    "unsupported workspace metadata version {}, falling back to defaults",
+                    meta.version
+                );
+                WorkspaceMetadata::default()
+            }
             Err(e) => {
                 log::warn!("workspace metadata is broken, falling back to defaults: {e}");
                 WorkspaceMetadata::default()
@@ -259,5 +267,109 @@ mod tests {
                 "c.md".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown()
+    {
+        let cases = [
+            ("corrupt-json", "{not valid json"),
+            ("empty-file", ""),
+            ("missing-version", r#"{"archived":["a.md"],"lastOpened":"note.md"}"#),
+            (
+                "unknown-future-version",
+                r#"{"version":999,"archived":["a.md"],"lastOpened":"note.md"}"#,
+            ),
+            (
+                "unknown-zero-version",
+                r#"{"version":0,"archived":["a.md"],"lastOpened":"note.md"}"#,
+            ),
+        ];
+
+        for (label, payload) in cases {
+            let root = temp_dir(&format!("settings-ac-o-4-{label}"));
+            let top_note = root.join("note.md");
+            let nested_dir = root.join("sub");
+            let nested_note = nested_dir.join("deep.md");
+            std::fs::create_dir_all(&nested_dir).unwrap();
+            let top_bytes = "# Top note\r\n本文\r\n".as_bytes();
+            let nested_bytes = "# Nested\nkeep me untouched\n".as_bytes();
+            std::fs::write(&top_note, top_bytes).unwrap();
+            std::fs::write(&nested_note, nested_bytes).unwrap();
+
+            std::fs::create_dir_all(root.join(WORKSPACE_DIR)).unwrap();
+            std::fs::write(metadata_path(&root), payload).unwrap();
+
+            let loaded = load_workspace_metadata(&root);
+            assert_eq!(
+                loaded,
+                WorkspaceMetadata::default(),
+                "case {label} should fall back to defaults"
+            );
+            assert_eq!(
+                std::fs::read(&top_note).unwrap(),
+                top_bytes,
+                "case {label} must not modify top-level markdown"
+            );
+            assert_eq!(
+                std::fs::read(&nested_note).unwrap(),
+                nested_bytes,
+                "case {label} must not modify nested markdown"
+            );
+
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn ac_o_5_saved_workspace_json_contains_version() {
+        let root = temp_dir("settings-ac-o-5-version");
+        let meta = WorkspaceMetadata {
+            last_opened: Some("notes/welcome.md".to_string()),
+            ..WorkspaceMetadata::default()
+        };
+        save_workspace_metadata(&root, &meta).unwrap();
+
+        let raw = std::fs::read_to_string(metadata_path(&root)).unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["version"], serde_json::json!(WORKSPACE_METADATA_VERSION));
+        assert_eq!(parsed["lastOpened"], serde_json::json!("notes/welcome.md"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened() {
+        let app_dir = temp_dir("settings-ac-o-3-app");
+        let root = temp_dir("settings-ac-o-3-ws");
+
+        let app_settings = serde_json::json!({
+            "theme": "dark",
+            "palette": "ocean",
+            "fontSize": 16,
+            "openLastNoteOnLaunch": true,
+            "lastWorkspace": root.display().to_string(),
+        });
+        save_app_settings(&app_dir, &app_settings).unwrap();
+        assert_eq!(load_app_settings(&app_dir), app_settings);
+
+        // 壊れた settings.json でも panic せず Null を返す。
+        std::fs::write(app_dir.join("settings.json"), "{corrupt").unwrap();
+        assert_eq!(load_app_settings(&app_dir), Value::Null);
+        std::fs::write(app_dir.join("settings.json"), "").unwrap();
+        assert_eq!(load_app_settings(&app_dir), Value::Null);
+
+        let meta = WorkspaceMetadata {
+            archived: vec!["old.md".to_string()],
+            pinned: vec!["pinned.md".to_string()],
+            last_opened: Some("docs/spec.md".to_string()),
+            expanded_folders: vec!["docs".to_string()],
+            ..WorkspaceMetadata::default()
+        };
+        save_workspace_metadata(&root, &meta).unwrap();
+        assert_eq!(load_workspace_metadata(&root), meta);
+
+        let _ = std::fs::remove_dir_all(&app_dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

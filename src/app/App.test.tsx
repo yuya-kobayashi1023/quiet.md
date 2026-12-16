@@ -177,3 +177,92 @@ describe("App の非同期イベント購読の解除", () => {
     expect(dropRejected.active.size).toBe(0);
   });
 });
+
+describe("App 起動時の復元（AC-O-3 / AC-H-11）", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    resetFallback();
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    delete document.documentElement.dataset.theme;
+    delete document.documentElement.dataset.palette;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await documentService.close();
+  });
+
+  it("AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する", async () => {
+    vi.spyOn(native, "loadAppSettings").mockResolvedValue({
+      theme: "dark",
+      palette: "iris",
+      fontSize: 16,
+      openLastNoteOnLaunch: true,
+      lastWorkspace: "/notes",
+    });
+    vi.spyOn(native, "openWorkspace").mockResolvedValue({
+      rootPath: "/notes",
+      name: "notes",
+      documents: [
+        {
+          relativePath: "a.md",
+          path: "/notes/a.md",
+          filename: "a.md",
+          title: "a",
+          modifiedAt: 1000,
+          createdAt: 1000,
+          size: 4,
+        },
+        {
+          relativePath: "b.md",
+          path: "/notes/b.md",
+          filename: "b.md",
+          title: "b",
+          modifiedAt: 1000,
+          createdAt: 1000,
+          size: 4,
+        },
+      ],
+      truncated: false,
+      metadata: {
+        version: 1,
+        archived: [],
+        pinned: [],
+        lastOpened: "b.md",
+        expandedFolders: [],
+      },
+    });
+    vi.spyOn(native, "takeLaunchTarget").mockResolvedValue(null);
+    vi.spyOn(native, "registerDocumentWindow").mockResolvedValue();
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    vi.spyOn(native, "onOpenTarget").mockResolvedValue(() => {});
+    vi.spyOn(native, "onDropRejected").mockResolvedValue(() => {});
+    const openDoc = vi.spyOn(documentService, "open").mockResolvedValue(true);
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(settingsService.get()).toMatchObject({
+      theme: "dark",
+      palette: "iris",
+      fontSize: 16,
+    });
+    expect(document.documentElement.dataset).toMatchObject({
+      theme: "dark",
+      palette: "iris",
+    });
+    expect(openDoc).toHaveBeenCalledWith("/notes/b.md");
+  });
+});
