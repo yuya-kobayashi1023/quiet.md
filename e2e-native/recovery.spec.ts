@@ -6,7 +6,7 @@
  *
  * 自動保存が先に書いてしまうと snapshot が残らないので、設定で自動保存を切ってから書く。
  */
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { QuietApp } from "../e2e/fixtures";
 import { expect, test } from "./fixtures";
@@ -42,12 +42,7 @@ async function setAutosave(app: QuietApp, enabled: boolean): Promise<void> {
   await expect(toggle).toHaveCount(0);
 }
 
-/** 未保存の本文を snapshot に書かせてから強制終了し、起動し直して note.md を開く。 */
-async function crashWithUnsavedText(
-  app: QuietApp,
-  appData: string,
-  crashAndRelaunch: () => Promise<QuietApp>,
-): Promise<QuietApp> {
+async function writeUnsavedText(app: QuietApp, appData: string): Promise<void> {
   await setAutosave(app, false);
   await app.openNote("note.md");
   await app.focusEditorEnd();
@@ -59,11 +54,102 @@ async function crashWithUnsavedText(
       timeout: 15_000,
     })
     .toBe(true);
+}
 
+/** 未保存の本文を snapshot に書かせてから強制終了し、起動し直して note.md を開く。 */
+async function crashWithUnsavedText(
+  app: QuietApp,
+  appData: string,
+  crashAndRelaunch: () => Promise<QuietApp>,
+): Promise<QuietApp> {
+  await writeUnsavedText(app, appData);
   const next = await crashAndRelaunch();
   await next.openNote("note.md");
   return next;
 }
+
+test("AC-O-1 AC-O-3 AC-K-3: v0.1.9 の設定と未保存ノートを引き継ぎ、選択前の再終了と外部変更から両方の版を守る", async ({
+  app, workspace, appData, restart,
+}) => {
+  await writeUnsavedText(app, appData);
+  const file = path.join(workspace, "note.md");
+  const original = "\uFEFF# 日本語\r\n\r\n原本\r\n";
+  const draft = "# 日本語\n\n原本\n更新前の下書き";
+  const settingsFile = path.join(appData, "settings.json");
+  const metadataFile = path.join(workspace, ".quiet", "workspace.json");
+  const metadata = {
+    version: 1, pinned: ["note.md"], archived: ["other.md"], lastOpened: "note.md", expandedFolders: [],
+  };
+  // v0.1.9 (c574ee9) の AppSettings。後から増えた 3 モードのキーは無い。
+  const settings = {
+    autosave: true, openLastNoteOnLaunch: true, defaultLocation: null, lastWorkspace: workspace,
+    fontSize: 16, lineWrap: false, spellCheck: false, tabWidth: 4, syncScroll: false,
+    halfWidthAscii: false, halfWidthSeparators: false, theme: "dark", palette: "iris",
+    previewTypeface: "sans", compactSidebar: true, showCreatedAt: true, sidebarCollapsed: false,
+    viewMode: "write", editMode: "source", countMode: "words", searchIncludeArchived: false,
+    recentFiles: [], cursorPositions: [],
+    workspaces: [{ path: workspace, name: path.basename(workspace), openedAt: 1790000000000 }],
+  };
+  const upgraded = await restart("crash", async () => {
+    // 一時パスに対応するファイル名だけ借りる。旧版のキー生成は Rust 側で独立に検証する。
+    const dir = path.join(appData, "recovery");
+    const names = (await readdir(dir)).filter((name) => name.endsWith(".json"));
+    expect(names).toHaveLength(1);
+    const snapshot = path.join(dir, names[0]!);
+    const docPath: string = JSON.parse(await read(snapshot)).path;
+    await writeFile(snapshot, JSON.stringify({ path: docPath, content: draft, savedAt: 1790000000123 }));
+    await writeFile(file, original);
+    await writeFile(settingsFile, JSON.stringify(settings, null, 2));
+    await writeFile(metadataFile, JSON.stringify(metadata, null, 2));
+  });
+  const checkRecovery = async (current: QuietApp, text: string) => {
+    await expect(current.breadcrumb).toContainText("note.md");
+    await expect(current.page.getByRole("alert")).toContainText("前回保存されなかった変更を復元しました");
+    await expect(current.editor).toContainText(text);
+    await expect(current.page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(current.page.locator("html")).toHaveAttribute("data-palette", "iris");
+    expect(await read(file)).toBe(original);
+  };
+  await checkRecovery(upgraded, "更新前の下書き");
+  await expect(upgraded.noteRow("note.md").locator(".tree-pin")).toBeVisible();
+  await upgraded.archiveToggle.click();
+  await expect(upgraded.archiveRow("other.md")).toBeVisible();
+
+  // 選ばずにウィンドウを閉じたとき、直前の追記まで退避する。
+  await upgraded.focusEditorEnd();
+  await upgraded.page.keyboard.type(" before close");
+  const reopened = await restart("close");
+  await checkRecovery(reopened, "更新前の下書き before close");
+  expect(JSON.parse(await read(settingsFile))).toMatchObject({
+    fontSize: 16, tabWidth: 4, lineWrap: false, editMode: "source", autosave: true,
+    focusMode: false, typewriterMode: false, zenMode: false,
+  });
+  expect(JSON.parse(await read(metadataFile))).toEqual(metadata);
+
+  // さらに選択前に再クラッシュ。最後に書き終えた snapshot から復元する。
+  await reopened.focusEditorEnd();
+  await reopened.page.keyboard.type(" before crash");
+  const latest = draft + " before close before crash";
+  await expect.poll(async () => (await liveSnapshots(appData)).map((s) => JSON.parse(s).content),
+    { timeout: 15_000 }).toEqual([latest]);
+  const again = await restart("crash");
+  await checkRecovery(again, "更新前の下書き before close before crash");
+
+  const banner = again.page.getByRole("alert");
+  await writeFile(file, original + "外部版1");
+  await expect(banner).toContainText("エディタの外で変更");
+  await writeFile(file, original + "外部版2");
+  await again.focusEditorEnd();
+  await again.page.keyboard.type(" conflict");
+  await expect.poll(async () => (await liveSnapshots(appData)).map((s) => JSON.parse(s).content),
+    { timeout: 15_000 }).toEqual([latest + " conflict"]);
+  expect(await read(file)).toBe(original + "外部版2");
+  await banner.getByRole("button", { name: "ディスクから再読込" }).click();
+  await expect(again.editor).toContainText("外部版2");
+  expect((await discardedSnapshots(appData)).map((s) => JSON.parse(s).content)).toEqual([latest + " conflict"]);
+  expect(await read(file)).toBe(original + "外部版2");
+  expect(await read(path.join(workspace, "other.md"))).toBe("# Other\n");
+});
 
 test("AC-O-1 AC-O-2: クラッシュ後に開くと未保存の本文を復元し、選ぶまでファイルを書き換えず、保存後は snapshot が残らない", async ({ app, workspace, appData, crashAndRelaunch }) => {
   const file = path.join(workspace, "note.md");

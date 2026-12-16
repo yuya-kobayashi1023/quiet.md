@@ -296,6 +296,36 @@ mod tests {
     }
 
     #[test]
+    fn reads_v019_recovery_without_rewriting_the_note() {
+        // v0.1.9 (c574ee9) の出力を現行の recovery_path / write_recovery を通さず作る。
+        let dir = temp_dir("recovery-v019");
+        let doc = dir.join("日本語.md");
+        let original = "\u{feff}# 原本\r\n";
+        std::fs::write(&doc, original).unwrap();
+        let path = doc.display().to_string();
+        let key = blake3::hash(path.as_bytes()).to_hex();
+        let recovery = dir.join("recovery");
+        std::fs::create_dir(&recovery).unwrap();
+        let file = recovery.join(format!("{key}.json"));
+        let json = serde_json::json!({
+            "path": path,
+            "content": "# 原本\n書きかけ",
+            "savedAt": 1_790_000_000_123_u64,
+        });
+        std::fs::write(&file, json.to_string()).unwrap();
+
+        let snapshot = read_recovery(&dir, &doc).unwrap();
+        assert_eq!(snapshot.path, path);
+        assert_eq!(snapshot.content, "# 原本\n書きかけ");
+        assert_eq!(snapshot.saved_at, 1_790_000_000_123);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), json.to_string());
+        discard_recovery(&dir, &doc).unwrap();
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn recovery_snapshot_is_read_back_by_document_path() {
         let dir = temp_dir("recovery-read");
         let doc = Path::new("C:/notes/a.md");

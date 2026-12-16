@@ -104,6 +104,8 @@ export interface NativeFixtures {
    * 返る QuietApp は新しいプロセスのもの。
    */
   crashAndRelaunch: () => Promise<QuietApp>;
+  /** 終了後にテストデータを用意し、引数なしで前回の Workspace / ノートを開き直す。 */
+  restart: (exit: "close" | "crash", prepare?: () => Promise<void>) => Promise<QuietApp>;
   /** E2E 用 identifier の App data（recovery snapshot などが入る）。 */
   appData: string;
 }
@@ -115,12 +117,12 @@ interface Running {
   exited: () => string | null;
 }
 
-type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch">;
+type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch" | "restart">;
 
 /** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
-async function launch(workspace: string, log: string[]): Promise<Running> {
+async function launch(workspace: string | null, log: string[]): Promise<Running> {
   await waitForPortClosed(CDP_PORT);
-  const child: ChildProcess = spawn(EXE, [workspace], { stdio: ["ignore", "pipe", "pipe"] });
+  const child: ChildProcess = spawn(EXE, workspace ? [workspace] : [], { stdio: ["ignore", "pipe", "pipe"] });
   let exit: string | null = null;
   child.on("exit", (code, signal) => {
     exit = `code=${code} signal=${signal}`;
@@ -228,7 +230,21 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         running = await launch(workspace, logs);
         return running.app;
       };
-      await use({ app: running.app, windows: () => appPages(running!.browser), crashAndRelaunch });
+      const restart: NativeFixtures["restart"] = async (exit, prepare) => {
+        const current = running!;
+        if (exit === "close") {
+          await current.app.page.locator(".window-btn--close").click();
+          await expect.poll(current.exited, { timeout: 15_000 }).toBe("code=0 signal=null");
+          await waitForPortClosed(CDP_PORT);
+        } else {
+          await kill(current);
+        }
+        logs.push(`--- ${exit} & restart ---\n`);
+        await prepare?.();
+        running = await launch(null, logs);
+        return running.app;
+      };
+      await use({ app: running.app, windows: () => appPages(running!.browser), crashAndRelaunch, restart });
       if (testInfo.status !== testInfo.expectedStatus) {
         await testInfo.attach("screenshot", {
           body: await running.app.page.screenshot().catch(() => Buffer.alloc(0)),
@@ -244,6 +260,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   app: async ({ _session }, use) => use(_session.app),
   windows: async ({ _session }, use) => use(_session.windows),
   crashAndRelaunch: async ({ _session }, use) => use(_session.crashAndRelaunch),
+  restart: async ({ _session }, use) => use(_session.restart),
 
   // oxlint-disable-next-line no-empty-pattern -- Playwright は依存 fixture が無くても第 1 引数の分割代入を要求する。
   appData: async ({}, use) => {

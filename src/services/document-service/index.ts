@@ -330,7 +330,7 @@ export class DocumentService {
     this.cancelAutosave();
     if (this.renaming) await this.renaming.catch(() => {});
 
-    const { session } = this.store.get();
+    const { session, loadId } = this.store.get();
     if (!session) return;
     if (session.saveState !== "dirty" && session.saveState !== "save_error") return;
 
@@ -366,13 +366,18 @@ export class DocumentService {
         await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
+      const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
+      // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
+      const revision = error.code === "CONFLICT"
+        ? await native.documentRevision(session.path).catch(() => null)
+        : null;
       if (
+        this.store.get().loadId !== loadId ||
         this.session?.path !== session.path ||
         this.session.saveState === "missing" ||
         this.session.saveState === "conflict"
       )
         return;
-      const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
       const problem: DocumentProblem =
         error.code === "CONFLICT"
           ? { kind: "conflict", message: error.message }
@@ -381,7 +386,11 @@ export class DocumentService {
             : { kind: "save_error", message: error.message };
 
       this.cancelAutosave();
-      this.patchSession({ saveState: problem.kind, problem });
+      this.store.set((prev) => ({
+        ...prev,
+        incoming: revision ? { revision } : null,
+        session: prev.session && { ...prev.session, saveState: problem.kind, problem },
+      }));
 
       // 失敗しても dirty content は memory に残る（file-lifecycle.md §6）。
       const { session: current } = this.store.get();
@@ -445,9 +454,11 @@ export class DocumentService {
    * dirty な内容で外部変更を上書きしない（file-lifecycle.md §11）。
    */
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
-    const { session } = this.store.get();
+    const { session, incoming } = this.store.get();
     if (!session || session.path !== path) return;
-    if (session.revision?.contentHash === revision.contentHash) return;
+    // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
+    const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
+    if (known?.contentHash === revision.contentHash) return;
 
     if (session.saveState === "clean") {
       await this.reloadFromDisk();
@@ -492,10 +503,27 @@ export class DocumentService {
 
   /** conflict の解決: 自分の変更を残す。 */
   async keepMine(): Promise<void> {
-    const { session } = this.store.get();
+    const { session, incoming } = this.store.get();
     if (session?.saveState !== "conflict") return;
     const revision = await native.documentRevision(session.path);
     if (this.session !== session) return;
+    // 競合を知らせたあとに届いた未通知の版には、この選択を適用しない。
+    if (incoming?.revision.contentHash !== revision.contentHash) {
+      this.store.set((prev) => ({
+        ...prev,
+        incoming: { revision },
+        session: {
+          ...session,
+          problem: {
+            kind: "conflict",
+            message: incoming
+              ? "ファイルが外で再び変更されました。もう一度選んでください。"
+              : "ファイルの現在の内容を確認しました。もう一度選んでください。",
+          },
+        },
+      }));
+      return;
+    }
     this.store.set((prev) => ({
       ...prev,
       incoming: null,
