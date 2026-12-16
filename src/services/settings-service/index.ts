@@ -54,6 +54,12 @@ export interface AppSettings {
   halfWidthAscii: boolean;
   /** ADR-022: 区切り記号（： ； ， ． ～）も半角にするか。halfWidthAscii が false なら効かない。 */
   halfWidthSeparators: boolean;
+  /** ADR-034: 執筆中の段落以外を薄く表示する。Write と Split の編集面で効く。 */
+  focusMode: boolean;
+  /** ADR-034: 入力中の行を編集ペインの縦中央付近に保つ。Write と Split の編集面で効く。 */
+  typewriterMode: boolean;
+  /** ADR-034: サイドバー（レールも）とステータスバーをまとめて隠す。sidebarCollapsed は書き換えない。 */
+  zenMode: boolean;
 
   /* Appearance */
   theme: ThemePreference;
@@ -98,6 +104,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   syncScroll: true,
   halfWidthAscii: true,
   halfWidthSeparators: false,
+  focusMode: false,
+  typewriterMode: false,
+  zenMode: false,
 
   theme: "system",
   palette: "mist",

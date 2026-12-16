@@ -316,3 +316,22 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - Inline find bar の各コントロール（U-025で位置は確定）
 - Toast の文言（U-026で位置・時間は確定）
 - Empty states（`ui/ui-spec.md` §14 は[DRAFT]のまま）
+
+---
+
+## Q. 集中して書く（ADR-034）
+
+- [x] AC-Q-1 フォーカスモード・タイプライターモード・集中表示は既定で off。ふだんの画面に切り替えのボタンが無い — 根拠: `e2e/focus-modes.spec.ts::AC-Q-1:`, `src/services/settings-service/theme.test.ts::3 つとも既定は off`
+- [x] AC-Q-2 コマンドパレットと設定（エディタ › 集中して書く）から、3 つを個別に切り替えられる — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e/focus-modes.spec.ts::AC-Q-2: 設定`
+- [x] AC-Q-3 F8 / F9 / Ctrl+Shift+. で切り替えられ、結果が Toast で返る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-3:`, `src/features/shell/shortcuts.test.ts::F8 / F9 / Ctrl+Shift+. を切り替えへ対応させる`
+- [x] AC-Q-4 フォーカスモードでは、カーソルのある段落（ブロック）以外の行が `--text-subtle` で表示され、カーソルを移すと追従する — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `src/domain/document/focus-mode.test.ts::カーソルのある段落は複数行でも`, `src/features/editor/focus-typewriter.test.ts::カーソルの段落以外を薄め`
+- [x] AC-Q-5 薄めた文字は全配色の Light / Dark で背景に対して 4.5:1 以上あり、本文より薄い（本文とのコントラスト比が 1.4 倍以上） — 根拠: `src/ui/tokens/palettes.test.ts::フォーカスモードの薄めた文字が読めて`
+- [x] AC-Q-6 選択範囲と Find bar の検索ヒットの行は薄めない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-6:`, `src/domain/document/focus-mode.test.ts::選択範囲が段落をまたぐと`
+- [x] AC-Q-7 タイプライターモードでは、キーボードでの入力・移動のたびにカーソル行が編集ペインの縦中央付近に来る。クリックでは動かない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-7:`, `src/features/editor/focus-typewriter.test.ts::キーボードの入力と移動では寄せ`
+- [x] AC-Q-8 IME の変換中はスクロールも薄める範囲も変えず、変換中の文字が消えない。確定のあとに 1 回反映し、変換の取り消し・文書の切り替えのあとには反映しない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-8:`, `src/features/editor/focus-typewriter.test.ts::IME の変換中は薄める範囲を作り直さず`, `src/features/editor/focus-typewriter.test.ts::変換を取り消した`, `src/features/editor/focus-typewriter.test.ts::寄せる予約を捨てる` （本物の Microsoft IME での確認は実機で行う。ADR-034）
+- [x] AC-Q-9 IME の変換中の F8 / F9 はアプリが処理せず、preventDefault もしない — 根拠: `src/features/shell/shortcuts.test.ts::の F8 / F9 は一切拾わない` （本物の Microsoft IME で入力モードが変わることは実機で確認する）
+- [x] AC-Q-10 集中表示ではサイドバー（レールも）とステータスバーが隠れ、トップバーは残る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-10:`
+- [x] AC-Q-11 集中表示中の Ctrl+B は集中表示を解き、折りたたんでいてもサイドバーを一覧まで開いて保存する。それ以外の解除では元の開閉状態に戻る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-11:`, `src/features/shell/focus-toggles.test.ts::集中表示中は集中表示を解き`
+- [x] AC-Q-12 Split の編集ペインでもフォーカス・タイプライターが効き、Preview は薄めない。Read では効かない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-12:`
+- [x] AC-Q-13 3 つの設定は再起動後も保たれる — 根拠: `src/services/settings-service/theme.test.ts::切り替えた値は次回起動時にも復元される`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`
+- [x] AC-Q-14 どの切り替えでも文書の内容は変わらない（Dirty にならず、ファイルも変わらない） — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`, `src/features/editor/focus-typewriter.test.ts::文書は変えない`

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as native from "@/services/native-bridge";
 import { settingsService, type AppSettings } from "@/services/settings-service";
 import { ThemePicker } from "./ThemePicker";
+import { FOCUS_TOGGLES } from "@/features/shell/focus-toggles";
 import "./settings.css";
 
 type Page = "general" | "editor" | "appearance";
@@ -294,6 +295,39 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   checked={settings.syncScroll}
                   label="スクロールを同期"
                   onChange={(v) => update({ syncScroll: v })}
+                />
+              </Row>
+
+              {/* ADR-034。ふだんの画面にボタンは置かず、ここ・パレット・ショートカットから切り替える。 */}
+              <h4 className="settings-subheading">集中して書く</h4>
+              <Row
+                label={FOCUS_TOGGLES.focusMode.label}
+                hint={`書いている段落のほかを薄く表示します。Write と Split の編集面で効き、Read では効きません。${FOCUS_TOGGLES.focusMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.focusMode}
+                  label={FOCUS_TOGGLES.focusMode.label}
+                  onChange={(v) => update({ focusMode: v })}
+                />
+              </Row>
+              <Row
+                label={FOCUS_TOGGLES.typewriterMode.label}
+                hint={`入力中の行を画面の中央付近に保ちます。Write と Split の編集面で効き、Read では効きません。${FOCUS_TOGGLES.typewriterMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.typewriterMode}
+                  label={FOCUS_TOGGLES.typewriterMode.label}
+                  onChange={(v) => update({ typewriterMode: v })}
+                />
+              </Row>
+              <Row
+                label={FOCUS_TOGGLES.zenMode.label}
+                hint={`サイドバーとステータスバーを隠します。設定は Ctrl+,、ノートは Ctrl+P で開けます。${FOCUS_TOGGLES.zenMode.shortcut} で切り替えます。`}
+              >
+                <Switch
+                  checked={settings.zenMode}
+                  label={FOCUS_TOGGLES.zenMode.label}
+                  onChange={(v) => update({ zenMode: v })}
                 />
               </Row>
 

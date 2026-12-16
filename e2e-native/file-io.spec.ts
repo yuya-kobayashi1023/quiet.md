@@ -184,3 +184,27 @@ test.describe("Front Matter を持つ文書の Rename", () => {
     expect(await read(path.join(workspace, "renamed-frontmatter.md"))).toBe(ORIGINAL);
   });
 });
+
+test.describe("フォーカス・タイプライター・集中表示（ADR-034）", () => {
+  test.use({ workspaceFiles: { "note.md": "# Note\n\nfirst line\n\nsecond paragraph\n" } });
+
+  test("AC-Q-13 AC-Q-14: 切り替えは設定ファイルへ保存され、ノートのファイルは変えない", async ({ app, workspace }) => {
+    const file = path.join(workspace, "note.md");
+    const before = await readFile(file);
+    await app.openNote("note.md");
+    await app.focusEditorEnd();
+
+    await app.page.keyboard.press("F8");
+    await expect(app.page.locator(".cm-line.cm-focus-dim").first()).toBeAttached();
+    await app.page.keyboard.press("F9");
+    await app.page.keyboard.press("Control+Shift+Period");
+    await expect(app.page.locator(".app")).toHaveAttribute("data-zen", "true");
+
+    const settings = path.join(process.env.APPDATA ?? "", "com.quiet-md.e2e", "settings.json");
+    await expect
+      .poll(async () => JSON.parse(await read(settings).catch(() => "{}")))
+      .toMatchObject({ focusMode: true, typewriterMode: true, zenMode: true });
+    expect(await readFile(file)).toEqual(before);
+    await expect(app.dirtyDot).toHaveCount(0);
+  });
+});

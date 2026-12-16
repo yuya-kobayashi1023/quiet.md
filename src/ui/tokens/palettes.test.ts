@@ -266,3 +266,31 @@ it("PDF の紙面はダークの別配色でも Mist のライトを使う", () 
   expect(getComputedStyle(sheet).getPropertyValue("--canvas").trim()).toBe("#fdfefb");
   sheet.remove();
 });
+
+/*
+ * フォーカスモード（ADR-034 / AC-Q-5）。薄めた行は editor.css で --text-subtle に置き換える。
+ * 薄めた文字が読めること（4.5:1 以上）と、本文より薄く見えること（コントラストが本文の 1/1.4 以下）を
+ * 全配色・明暗で数値で確かめる。CSS が別の色へ変わったら、ここで気づけるよう CSS も読む。
+ */
+it.each(["light", "dark"])("%s の全配色で、フォーカスモードの薄めた文字が読めて、本文より薄い", (theme) => {
+  const editorCss = readFileSync("src/features/editor/editor.css", "utf8");
+  const rule = /\.cm-line\.cm-focus-dim \*::after \{([^}]*)\}/.exec(editorCss)?.[1] ?? "";
+  expect(rule).toContain("color: var(--text-subtle)");
+
+  root.dataset.theme = theme;
+  for (const { id } of PALETTES) {
+    root.dataset.palette = id;
+    const css = getComputedStyle(root);
+    const color = (role: string) => css.getPropertyValue("--" + role).trim();
+    const ratio = (ink: string, paper: string) => {
+      const a = luminance(color(ink)) + 0.05;
+      const b = luminance(color(paper)) + 0.05;
+      return Math.max(a / b, b / a);
+    };
+    for (const paper of ["canvas", "editing"]) {
+      const dimmed = ratio("text-subtle", paper);
+      expect(dimmed, `${id}: 薄めた文字 / ${paper}`).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("text-prose", paper) / dimmed, `${id}: 本文との差 / ${paper}`).toBeGreaterThanOrEqual(1.4);
+    }
+  }
+});
