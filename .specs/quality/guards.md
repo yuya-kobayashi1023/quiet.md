@@ -400,7 +400,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-050 自動保存オフでの手動保存・終了取消・再試行
 - 種類: テスト
 - 状態: 有効
-- 場所: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`, `e2e/workspace-and-save.spec.ts::AC-J-7:`, `e2e-native/file-io.spec.ts::AC-J-4: 自動保存オフでも`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`, `e2e-native/fixtures.ts::await expect.poll(current.exited`
+- 場所: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`, `e2e/workspace-and-save.spec.ts::AC-J-7:`, `e2e-native/file-io.spec.ts::AC-J-4: 自動保存オフでも`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`, `e2e-native/fixtures.ts::toBe("code=0 signal=null")`
 - 防ぐもの: 自動保存が Ctrl+S の不発を隠すこと、終了時に置換が拒否されても閉じること、取消後の本文消失、再試行の失敗
 - きっかけ: v0.2.0 事前監査 5（AUTO-100）
 - 意図: G-005 で時計を止めて保存先を照合し、G-006 で実ファイルへの書き込みとロック解除後の保存、正常終了と再起動後の本文を確かめる。終了時の保護を維持する限り残す

@@ -4,13 +4,13 @@
 
 ## 成果物の照合
 
-1. [v0.1.9](https://github.com/yuya-kobayashi1023/quiet.md/releases/tag/v0.1.9) の `Quiet_0.1.9_x64-setup.exe` と、対象コミットから作ったリリース候補の NSIS を用意する。候補はビルドの実行 ID・コミット SHA・版・ファイル名と、ビルド側で計算した **exe 自体** の SHA-256 を記録する。Actions の ZIP は展開する。
-2. VM 内の空の検査用フォルダに 2 本だけを置く。以下をそのフォルダで実行する。候補の例は 0.2.0。期待値がない、ファイルがない、またはハッシュが一致しない場合は起動しない。
+1. [v0.1.9](https://github.com/yuya-kobayashi1023/quiet.md/releases/tag/v0.1.9) の `Quiet_0.1.9_x64-setup.exe` と、更新先の NSIS を用意する。ビルドの実行 ID・コミット SHA・版・ファイル名と、ビルド側で計算した **exe 自体** の SHA-256 を記録する。Actions の ZIP は展開する。
+2. VM 内の空の検査用フォルダに 2 本だけを置く。以下をそのフォルダで実行する。例の期待値は [v0.2.0](https://github.com/yuya-kobayashi1023/quiet.md/releases/tag/v0.2.0)（`96ecf5c`）の公開配布物。両版とも 2026-12-16 に取得したバイト列から計算し、GitHub Release の digest と照合した。インストール・更新の成否は未確認。別の候補を検査する場合は `$candidate` と `$expected` の両方をそのビルドの記録に合わせる。期待値がない、ファイルがない、またはハッシュが一致しない場合は起動しない。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $candidate = '.\Quiet_0.2.0_x64-setup.exe'
-$expected = Read-Host 'ビルド側で記録した候補 exe の SHA-256'
+$expected = 'a04c2de09a25e5db6aca1d7ea35fb6b03c448ca5fe40f03788b5cf2622909d4c'
 $old = (Get-FileHash -LiteralPath '.\Quiet_0.1.9_x64-setup.exe' -Algorithm SHA256).Hash
 $tested = (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash
 if ($old -ne '2e19177638218f6bd591fdba951093d273702e9bebe9838eedd6e1a4a206375e') { throw '旧版が不一致' }

@@ -212,7 +212,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [x] AC-J-1 EditでDirty — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
 - [x] AC-J-2 Dirty dotが出る — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
-- [x] AC-J-3 Autosave成功で消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
+- [x] AC-J-3 Autosave成功で消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `e2e-native/file-io.spec.ts::AC-C-2 AC-J-3: 合成 IME`
 - [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`, `e2e-native/file-io.spec.ts::AC-J-4: 自動保存オフでも`
 - [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
 - [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`
