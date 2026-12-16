@@ -206,6 +206,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-016 SettingsModal の focus trap と backdrop 閉鎖時の focus 復元テスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- 防ぐもの: Modal 内の末尾コントロールが disabled のときに Tab が外へ抜ける focus trap の破れ、および Backdrop の mousedown で既定の focus 解除が走って閉じ後に操作元ボタンへ focus が戻らなくなる退行
+- きっかけ: #51（Settings Modal の自動テスト導入時に 2 件の実装バグを検出して修正）
+- 意図: jsdom の単体テスト（disabled 要素の除外・defaultPrevented）と実ブラウザ E2E（実際の focus 遷移）の両面から Modal のアクセシビリティ退行を止める
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
+### G-017 workspace.json の破損・空・未知 version 時の既定値フォールバックテスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/settings/mod.rs::fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown`
+- 防ぐもの: 壊れた JSON・空ファイル・version 欠落・未知の version の `.quiet/workspace.json` を読んだときに panic したり未知 version をそのまま受け入れたりすること、および Workspace 内の `.md` ファイルへ影響すること
+- きっかけ: #56（永続化テスト追加時に `load_workspace_metadata` が未知 version を既定値へ倒していない実装漏れを検出して修正）
+- 意図: `workspace.json` の異常が Markdown 本文や起動を壊さないこと（architecture.md §13 / NFR §10）を Rust 単体テストで固定する
+- 決定論的: はい
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
 ---
 
 ## ガードではないもの

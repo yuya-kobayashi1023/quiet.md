@@ -133,7 +133,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-E-9 Markdown table — 根拠: `src/domain/document/markdown.test.ts::テーブルを描画する`
 - [ ] AC-E-10 Table横幅超過時だけ横scroll — テストなし
 - [x] AC-E-11 Preview上部に`PREVIEW`ラベルがない — 根拠: `e2e/view-modes.spec.ts::AC-E-11 AC-G-15:`
-- [ ] AC-E-12 Dark themeでも可読 — 実機確認 #52
+- [x] AC-E-12 Dark themeでも可読 — 根拠: `src/ui/tokens/palettes.test.ts::AC-E-12: Dark theme の全 8 配色で Preview の文字・見出し・引用・リンク・コードが 4.5:1 以上で可読`
 - [x] AC-E-13 本文の`#`がPreviewでもH1のまま（降格しない） — 根拠: `src/domain/document/markdown.test.ts::本文の # を H1 のまま描画する`
 - [x] AC-E-14 相対パスの画像が表示される（U-023） — 根拠: `src/domain/document/markdown.test.ts::相対画像を asset URL へ変換する`, `src/features/editor/live-markdown.test.ts::AC-E: 画像は Preview と同じ制約で表示し`
 - [ ] AC-E-15 外部linkがWebView内で遷移しない（U-023） — テストなし（外部リンクへの印は単体テストあり、遷移の阻止が無い）
@@ -181,29 +181,29 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [ ] AC-H-2 Light — テストなし
 - [ ] AC-H-3 Dark — テストなし
 - [ ] AC-H-4 DarkがCSS inversionではない — テストなし
-- [ ] AC-H-5 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425` — テストなし #52
-- [ ] AC-H-6 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上 — テストなし #52
+- [x] AC-H-5 既定の Mist の canvas は Light `#fdfefb`、Dark `#1b2425` — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-5: 既定の Mist の canvas は Light #fdfefb、Dark #1b2425`
+- [x] AC-H-6 8色 × 2モードで見本と実際の配色が一致し、文字のコントラストは 4.5:1 以上 — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-6 AC-M-7: %s の全 8 配色で見本と画面が一致し、小さな文字も 4.5:1 以上を満たす`
 - [x] AC-H-7 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する — 根拠: `e2e/live-table-palette.spec.ts::AC-H-7:`, `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し、選んだ配色を維持する`
 - [x] AC-H-8 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する — 根拠: `src/services/settings-service/theme.test.ts::既存のダーク設定を保ち、配色がない場合は Mist で開く`, `src/services/settings-service/theme.test.ts::未知の値は既定値に戻し、他の設定は保持する`
 - [x] AC-H-9 画面の配色によらず PDF の紙面は Mist の Light を基準にする — 根拠: `src/ui/tokens/palettes.test.ts::PDF の紙面はダークの別配色でも Mist のライトを使う`
 - [ ] AC-H-10 Accentをlarge surfaceに使わない — 実機確認
-- [ ] AC-H-11 Theme選択を再起動後も保持 — テストなし #56
+- [x] AC-H-11 Theme選択を再起動後も保持 — 根拠: `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`, `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`
 - [x] AC-H-12 SystemはOS theme変更へ追従 — 根拠: `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し`
 
 ---
 
 ## I. Settings
 
-- [ ] AC-I-1 Sidebar最下部から開く — テストなし #51
-- [ ] AC-I-2 Slider controls icon — テストなし #51
-- [ ] AC-I-3 一般 / エディタ / 外観 — テストなし #51
-- [ ] AC-I-4 完了で閉じる — テストなし #51
-- [ ] AC-I-5 カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る — テストなし #51
-- [ ] AC-I-6 Escで閉じる — テストなし #51
-- [ ] AC-I-7 Backdrop clickで閉じる — テストなし #51
-- [ ] AC-I-8 Modal内focus management — テストなし #51
-- [ ] AC-I-9 Setting変更時の一時Saved feedback — テストなし #51
-- [ ] AC-I-10 文書Saved状態と混同しない — テストなし #51
+- [x] AC-I-1 Sidebar最下部から開く — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`
+- [x] AC-I-2 Slider controls icon — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`
+- [x] AC-I-3 一般 / エディタ / 外観 — 根拠: `e2e/settings.spec.ts::AC-I-1 AC-I-2 AC-I-3:`, `src/features/settings/SettingsModal.test.tsx::AC-I-3: 一般 / エディタ / 外観 の 3 セクションを切り替えられる`
+- [x] AC-I-4 完了で閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-5 カラーテーマを矢印キーで切り替えたとき、フォーカスが選択した見本に残る — 根拠: `e2e/settings.spec.ts::AC-I-5:`, `src/features/settings/SettingsModal.test.tsx::AC-I-5:`
+- [x] AC-I-6 Escで閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-7 Backdrop clickで閉じる — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-8 Modal内focus management — 根拠: `e2e/settings.spec.ts::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`, `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-I-4 AC-I-6 AC-I-7 AC-I-8:`
+- [x] AC-I-9 Setting変更時の一時Saved feedback — 根拠: `e2e/settings.spec.ts::AC-I-9 AC-I-10:`, `src/features/settings/SettingsModal.test.tsx::AC-I-9:`
+- [x] AC-I-10 文書Saved状態と混同しない — 根拠: `e2e/settings.spec.ts::AC-I-9 AC-I-10:`
 
 ---
 
@@ -272,11 +272,11 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [ ] AC-M-1 KeyboardだけでSidebar / Editor / TOC / Settingsを操作 — テストなし（目次だけ単体テストあり）
 - [ ] AC-M-2 Focus visible — 実機確認
-- [ ] AC-M-3 Modal focus trap — テストなし #51
+- [x] AC-M-3 Modal focus trap — 根拠: `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-M-3 AC-I-8:`
 - [ ] AC-M-4 Screen reader labels — テストなし
 - [ ] AC-M-5 Reduced motion — テストなし
 - [ ] AC-M-6 Major errorを色だけで表現しない — 実機確認
-- [ ] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — テストなし #52
+- [x] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-6 AC-M-7: %s の全 8 配色で見本と画面が一致し、小さな文字も 4.5:1 以上を満たす`
 - [ ] AC-M-8 TooltipがScreen readerから対象行に紐づいている — テストなし
 
 ---
@@ -301,9 +301,9 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [ ] AC-O-1 Crash後に未保存内容を復旧できる（U-014） — 未実装 #46（snapshot は書くが、起動時に復元を提示していない）
 - [ ] AC-O-2 正常save後にrecovery snapshotが残らない — テストなし #46
-- [ ] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — テストなし #56
-- [ ] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — テストなし #56
-- [ ] AC-O-5 Workspace metadataにversionがある — テストなし #56
+- [x] AC-O-3 Settings / Theme / 最終選択ファイルが再起動後も保持される — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`, `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`
+- [x] AC-O-4 `.quiet/workspace.json` が壊れてもMarkdown本文を失わない — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_4_corrupt_empty_and_unknown_version_workspace_json_fall_back_to_defaults_without_touching_markdown`
+- [x] AC-O-5 Workspace metadataにversionがある — 根拠: `src-tauri/src/settings/mod.rs::fn ac_o_5_saved_workspace_json_contains_version`
 
 ---
 

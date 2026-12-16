@@ -116,26 +116,32 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       .catch(() => setContextMenuFailed(true));
   };
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Focus trap（AC-I / desktop-ux.md §12）
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const node = panel.current;
-    node?.querySelector<HTMLElement>("button")?.focus();
+    node?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab" || !node) return;
       const focusable = node.querySelectorAll<HTMLElement>(
-        'button, select, input, [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), select:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"]):not(:disabled)',
       );
       if (focusable.length === 0) return;
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
-      if (e.shiftKey && document.activeElement === first) {
+      if (!node.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && document.activeElement === first) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -150,13 +156,17 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       if (savedTimer.current) clearTimeout(savedTimer.current);
       previous?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return (
     <div
       className="settings-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) {
+          // 既定の mousedown による focus 解除を防ぎ、unmount 時の previous.focus() を効かせる。
+          e.preventDefault();
+          onClose();
+        }
       }}
     >
       <section
