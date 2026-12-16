@@ -1,6 +1,6 @@
 # Windows の WebView2 E2E と CDP ポート
 
-- 最終確認日: 2026-12-16
+- 最終確認日: 2026-12-17
 
 ## 要点
 
@@ -9,7 +9,9 @@
 - CDP の口は `src-tauri/tauri.e2e.conf.json` の `additionalBrowserArgs` の `--remote-debugging-port=9223` で開く。
   `e2e-native/fixtures.ts` の `CDP_PORT` と **必ず揃える**。
 - E2E 用ビルドは identifier を `com.quiet-md.e2e` に差し替える。普段使いの Quiet の設定・single instance とぶつけないため。
-- 接続は固定時間待ちにせず、`/json/version` が応答するまで poll する。
+- 接続は固定時間待ちにせず、`/json/list` に type が page でアプリの URL（`http://tauri.localhost/…`）の target が現れるまで poll してからつなぐ（G-028）。
+  `/json/version` の応答だけでつなぐと、WebView2 の controller 作成と最初の画面遷移の前につないで窓を見失うことがある（run 49693843897）。
+- 窓を前面に出さずに回す方法は `e2e-native-without-stealing-focus.md`。
 
 ## ハマりどころ
 

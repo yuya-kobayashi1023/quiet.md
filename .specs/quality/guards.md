@@ -340,6 +340,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし（G-020 と同じファイルだが意図が逆。棚卸しで統合を検討してよい）
+
+### G-027 実アプリの E2E が利用者の画面のフォーカスを奪わない（check-drift）
+- 種類: スクリプト
+- 状態: 有効
+- 場所: `scripts/check-drift.mjs::実アプリの E2E が利用者の画面のフォーカスを奪わない`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `src-tauri/tauri.e2e.conf.json::"focus": false`, `src-tauri/src/window_focus.rs::fn e2e_config_keeps_windows_in_the_background`, `src-tauri/src/window_focus.rs::fn production_config_brings_windows_to_the_front`, `scripts/test-exceptions.json`, `npm run check:drift`
+- 防ぐもの: `npm run e2e:native` を手元で回すと、テストが利用者の使っている画面のフォーカスとキー入力を奪うこと。具体的には (1) e2e-native/ のコードが `bringToFront`・OS のキー入力（SendInput / SendKeys / keybd_event・robotjs など）・クリップボードを使う、(2) Frontend が Tauri の窓を `setFocus` する、(3) Rust が `window_focus::bring_to_front` を通さずに `set_focus` / `unminimize` する（tao の `set_focus` は前面化を拒まれると Alt キーを SendInput で送る）、(4) 新しい窓を作る Rust が `focused` を指定せず E2E の `focus: false` を引き継がない、(5) `tauri.e2e.conf.json` の窓が `focus: false` でない、または `--disable-features` が 2 つに割れて `CalculateNativeWinOcclusion` が効かない（作業域の外の窓で描画が止まる）
+- きっかけ: オーナー要求「実機の UI テストを、使っている画面のフォーカスを奪わずに動かす」（PR #82、AUTO-110）
+- 意図: 前面化を使わずに E2E を書けることは AUTO-110 で確かめた（Playwright は CDP でページの focus を模すので、窓が前面に無くても DOM の focus と入力は届く）。前面化の API を足すと、CI では通ったまま手元でだけ利用者の作業を乱すので、人の注意ではなく check-drift で止める。正当な例外は `scripts/test-exceptions.json` に `rule: "focus-steal"` と理由で書く。e2e-native を廃止するか、別デスクトップ・仮想マシンでしか回さない運用に替えたら削除してよい
+- 決定論的: はい（コメントを除いた AST の名前と文字列、Rust はコメント・文字列を除いた字句、設定は JSON で見る）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが利用者の作業の妨げで、テストの無効化と違うため項目は分けた）
+
+### G-028 実アプリの E2E は CDP へつなぐ前にアプリのページを待つ（check-drift）
+- 種類: スクリプト
+- 状態: 有効
+- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `e2e-native/fixtures.ts::/json/list`
+- 防ぐもの: `e2e-native/fixtures.ts` が CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる。一度見失うと 30 秒待っても戻らない）
+- きっかけ: E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` が 1 回だけ「Quiet の Window が見つからない」で失敗した（原因の調査ははいどろくん）。PR #82 で直した
+- 意図: 待ちの長さを延ばすのではなく、「`/json/list` に type が page でアプリの URL（tauri.localhost）の target が現れた」状態を待ってからつなぐ形を固定する。接続の仕方を tauri-driver などへ替えたら、この検査を替えるか削除する
+- 決定論的: はい（fixtures.ts の AST で、`connectOverCDP` を呼ぶ関数がその前に `type === "page"` を確かめ、ファイルが `/json/list` を見ていることを検査する）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし（G-027 と同じ節に同居。防ぐものが取りこぼしによる不安定な失敗で違うため項目は分けた）
 ---
 
 ## ガードではないもの

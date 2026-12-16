@@ -246,3 +246,13 @@ AC に項目の無い ADR 由来の挙動は `ADR-011:` のように ADR 番号�
 
 どちらも CI（`.github/workflows/e2e.yml`、windows-latest）で pull request と master への push に回る。
 固定時間の待ちは使わない。時間そのものを確かめる場合（Autosave delay）は Playwright の clock で時計を止めて進める。
+
+実アプリの E2E は、手元で回しても利用者が使っている画面のフォーカスを奪わない（AUTO-110、`guards.md` G-027）。
+
+- 窓は `tauri.e2e.conf.json` の `focus: false` と作業域の外の位置で開き、前面に出さない。新しい窓も同じ設定を引き継ぐ
+- 入力・クリックは CDP でページへ直接送る（Playwright の `keyboard` / `mouse` / `locator.click`、IME は `Input.imeSetComposition`）。
+  OS のキー入力・クリップボード・`page.bringToFront()` は使わない
+- 「Window を前面に出す」振る舞い（U-021 / ADR-018）は、アプリがページに残す前面化要求の回数（`e2e-native/fixtures.ts` の `focusRequests`）で確かめる。
+  `document.hasFocus()` は Playwright が CDP で focus を模すため常に true になり、判定に使えない
+- 見た目の規則（Accent の面積・focus ring・記号の色など）は、計算済みスタイルの数値でブラウザ版の E2E（`e2e/appearance.spec.ts`）に書く。
+  人の目に残すのは、OS が描くもの（ダイアログ・本物の IME）と実時間に左右されるもの（入力の速さ）だけ（`acceptance-criteria.md` の「実機確認」）

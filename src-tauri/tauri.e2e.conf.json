@@ -10,12 +10,15 @@
         "height": 820,
         "minWidth": 760,
         "minHeight": 520,
+        "x": -12000,
+        "y": -12000,
+        "focus": false,
         "resizable": true,
         "fullscreen": false,
         "decorations": false,
         "shadow": true,
         "dragDropEnabled": true,
-        "additionalBrowserArgs": "--remote-debugging-port=9223 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        "additionalBrowserArgs": "--remote-debugging-port=9223 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling"
       }
     ]
   }

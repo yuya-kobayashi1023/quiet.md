@@ -19,7 +19,7 @@ beforeEach(() => {
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
     '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
     'scripts/check-drift.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md',
-    '.specs/ideas/ideas.md', '.specs/org/growth.md']) {
+    '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json', 'e2e-native/fixtures.ts']) {
     copyFileSync(file, join(root, file));
   }
   for (const dir of ['docs/knowledge', 'docs/playbooks']) cpSync(dir, join(root, dir), { recursive: true });
@@ -248,4 +248,42 @@ it('アイデア台帳・育成台帳・技術ナレッジの欠けと PR テン
   expectErrors(/ideas\.md IDEA-\d+: 「判断理由」が無い/, /ideas\.md IDEA-\d+: 重さは/, /ideas\.md IDEA-\d+: 状態は/,
     /growth\.md .+: 初回受け入れ率は/, /growth\.md .+: 「苦手」が無い/, /growth\.md .+: 手順書 `docs\/playbooks\/missing\.md`/,
     /tauri-window-state-emit-to\.md: 「- 最終確認日/, /unindexed\.md が索引/, /pull_request_template\.md: 「## 学び/);
+});
+
+it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す', () => {
+  write('e2e-native/focus.spec.ts', [
+    '// コメントの bringToFront は見ない',
+    'test("例", async ({ page }) => {',
+    '  await page.bringToFront();',
+    '  await page.evaluate(() => navigator.clipboard.writeText("x"));',
+    '  spawnSync("powershell", ["-c", "$w.SendKeys(\'x\')"]);',
+    '  await page["bringToFront"]();',
+    '});',
+  ].join('\n'));
+  write('src/window.ts', 'export const raise = () => getCurrentWindow().setFocus();');
+  write('src-tauri/src/sample.rs', [
+    '// window.set_focus() はコメントなので見ない',
+    'fn raise(w: &WebviewWindow) { let _ = w.set_focus(); let _ = w.unminimize(); }',
+    'fn open(app: &AppHandle) { let _ = WebviewWindowBuilder::new(app, "x", url).build(); }',
+  ].join('\n'));
+  editJson('src-tauri/tauri.e2e.conf.json', (c) => {
+    c.app.windows[0].focus = true;
+    c.app.windows[0].additionalBrowserArgs += ' --disable-features=Other';
+  });
+  write('e2e-native/fixtures.ts', read('e2e-native/fixtures.ts').replaceAll(/t\.type === "page"/g, 'true'));
+  const stderr = expectErrors(/focus\.spec\.ts:3 bringToFront: .*focus-steal/, /focus\.spec\.ts:4 clipboard:/,
+    /focus\.spec\.ts:5 SendKeys:/, /focus\.spec\.ts:6 bringToFront:/, /src\/window\.ts:1 setFocus:/,
+    /sample\.rs:2 set_focus: .*bring_to_front/, /sample\.rs:2 unminimize:/, /sample\.rs:3 WebviewWindowBuilder: focused/,
+    /tauri\.e2e\.conf\.json: 窓 main が focus: false でない/, /tauri\.e2e\.conf\.json: .*CalculateNativeWinOcclusion/,
+    /fixtures\.ts:\d+ connectOverCDP の前に/);
+  expect(stderr).not.toMatch(/focus\.spec\.ts:1 /);
+  expect(stderr).not.toMatch(/sample\.rs:1 /);
+
+  // 理由つきの例外は通す。理由の無い例外は誤り。
+  write('scripts/test-exceptions.json', JSON.stringify([
+    { file: 'e2e-native/focus.spec.ts', rule: 'focus-steal', target: 'bringToFront', why: '例外の例' },
+    { file: 'src-tauri/src/sample.rs', rule: 'focus-steal', target: 'unminimize', why: '' },
+  ]));
+  const excepted = expectErrors(/focus\.spec\.ts:4 clipboard:/, /test-exceptions\.json: .* unminimize に why/);
+  expect(excepted).not.toMatch(/focus\.spec\.ts:\d+ bringToFront/);
 });
