@@ -81,10 +81,6 @@ export function CommandPalette({
   }, [commands, documents, query]);
 
   useEffect(() => {
-    setIndex(0);
-  }, [query]);
-
-  useEffect(() => {
     listRef.current
       ?.querySelector<HTMLElement>(`[data-index="${index}"]`)
       ?.scrollIntoView({ block: "nearest" });
@@ -110,7 +106,11 @@ export function CommandPalette({
           className="palette-input"
           placeholder="ファイル名で検索、または > でコマンド"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            // 絞り込み直後の Enter が古い行番号を使わないよう、候補と選択を同時に更新する。
+            setQuery(e.target.value);
+            setIndex(0);
+          }}
           // IME 変換中の Enter / Escape は横取りしない（ui/ime.ts）。
           onKeyDown={whenNotComposing((e) => {
             if (e.key === "Escape") {
