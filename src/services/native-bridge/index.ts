@@ -347,8 +347,9 @@ export async function onWindowMaximizeChange(
   if (!isNative()) return () => {};
   const win = await currentWindow();
   handler(await win.isMaximized());
-  return await win.onResized(async () => {
-    handler(await win.isMaximized());
+  return await win.onResized(() => {
+    // 閉じる途中などで取得できなければ、次の通知まで直前の表示を保つ。
+    void win.isMaximized().then(handler, () => {});
   });
 }
 

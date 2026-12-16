@@ -231,7 +231,7 @@ pub fn search_workspace(
     }
 
     // ヒット数の多い文書を先に出す。同数ならパス順（scan の並びを維持）。
-    files.sort_by(|a, b| b.match_count.cmp(&a.match_count));
+    files.sort_by_key(|file| std::cmp::Reverse(file.match_count));
 
     Ok(SearchResults {
         files,

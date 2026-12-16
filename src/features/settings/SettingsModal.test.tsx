@@ -189,7 +189,7 @@ describe("SettingsModal（AC-I / AC-M-3）", () => {
     expect(saved.classList.contains("is-visible")).toBe(true);
     expect(native.contextMenuStatus).toHaveBeenCalled();
 
-    act(() => vi.advanceTimersByTime(1100));
+    await act(() => vi.advanceTimersByTime(1100));
     expect(saved.textContent).toBe("");
     expect(saved.classList.contains("is-visible")).toBe(false);
   });

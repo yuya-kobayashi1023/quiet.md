@@ -8,9 +8,11 @@ import { resetFallback } from "@/services/native-bridge/browser-fallback";
 import { useDocumentClose } from "./use-document-close";
 
 // jsdom には dialog の開閉メソッドがない。フォーカスと Esc は実ブラウザで検証する。
+// oxlint-disable-next-line typescript/unbound-method -- jsdom の prototype への補完で、呼び出し時の this は dialog。
 HTMLDialogElement.prototype.showModal ??= function () {
   this.open = true;
 };
+// oxlint-disable-next-line typescript/unbound-method -- showModal と同じく prototype に定義するだけ。
 HTMLDialogElement.prototype.close ??= function () {
   this.open = false;
 };

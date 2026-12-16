@@ -245,6 +245,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
   windows: async ({ _session }, use) => use(_session.windows),
   crashAndRelaunch: async ({ _session }, use) => use(_session.crashAndRelaunch),
 
+  // oxlint-disable-next-line no-empty-pattern -- Playwright は依存 fixture が無くても第 1 引数の分割代入を要求する。
   appData: async ({}, use) => {
     await use(path.join(process.env.APPDATA ?? "", IDENTIFIER));
   },
