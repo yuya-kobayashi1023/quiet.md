@@ -297,13 +297,13 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
-### G-024 組織課題台帳の必須欄と PR テンプレートの引き継ぎメモ欄（check-drift）
+### G-024 組織の台帳（組織課題・アイデア・育成）・技術ナレッジの必須欄と PR テンプレートの引き継ぎメモ欄・学び欄（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs::組織課題台帳（.specs/org/issues.md）と PR テンプレート`, `.specs/org/issues.md`, `.github/pull_request_template.md::## 引き継ぎメモ`, `npm run check:drift`
-- 防ぐもの: 組織課題台帳（`.specs/org/issues.md`）の項目から「測る数字」「状態」「最終確認日」などの必須欄が抜け、月次ふりかえりで効果を測れない・放置がわからなくなること（ID の重複、状態の値・日付の形式の崩れも含む）。PR テンプレートから「引き継ぎメモ」欄（済んだこと / 次の一手 / 詰まっていること / 未コミットの変更）が消え、担当が止まったときの状況が GitHub に残らなくなること
-- きっかけ: 2026-12-16 に Codex と Gemini の担当が利用制限で止まり、状況が端末にしか無かった事故（ORG-001〜003）。本ガードの導入 PR
-- 意図: AGENTS.md §11 / §12 の運用ルールのうち、機械で確かめられる「欄があること」だけを決定論的に保証する（欄に書いたかは PR ごとの運用で、`npm run status` が表示する）。PR テンプレートや台帳を別の仕組み（issue form・外部の台帳）へ移したら、検査をそちらへ移すか削除する
+- 場所: `scripts/check-drift.mjs::組織課題台帳（.specs/org/issues.md）と PR テンプレート`, `.specs/org/issues.md`, `.github/pull_request_template.md::## 引き継ぎメモ`, `.github/pull_request_template.md::## 学び（ナレッジに足すもの）`, `scripts/check-drift.mjs::アイデア台帳・育成台帳・技術ナレッジ`, `.specs/ideas/ideas.md`, `.specs/org/growth.md`, `docs/knowledge/README.md::## 索引`, `scripts/check-drift.test.mjs::アイデア台帳・育成台帳・技術ナレッジの欠けと PR テンプレートの学び欄の欠けを検出する`, `npm run check:drift`
+- 防ぐもの: 組織課題台帳（`.specs/org/issues.md`）の項目から「測る数字」「状態」「最終確認日」などの必須欄が抜け、月次ふりかえりで効果を測れない・放置がわからなくなること（ID の重複、状態の値・日付の形式の崩れも含む）。PR テンプレートから「引き継ぎメモ」欄（済んだこと / 次の一手 / 詰まっていること / 未コミットの変更）が消え、担当が止まったときの状況が GitHub に残らなくなること。アイデア台帳（`.specs/ideas/ideas.md`）の項目から出どころ・判断理由・状態などが抜け、採否と理由が残らないこと。育成台帳（`.specs/org/growth.md`）から初回受け入れ率・次に任せる難しさ・手順書が抜けるか、存在しない手順書を指すこと。技術ナレッジ（`docs/knowledge/`）に最終確認日が無い・索引に載っていないファイルが増え、古い前提が見分けられなくなること。PR テンプレートから「学び」欄が消え、学びを残すか確かめる場が無くなること
+- きっかけ: 2026-12-16 に Codex と Gemini の担当が利用制限で止まり、状況が端末にしか無かった事故（ORG-001〜003）。本ガードの導入 PR（#68）。アイデア台帳・育成台帳・技術ナレッジ・学び欄への拡張は、製品と技術の底上げと育成のオーナー方針（AGENTS.md §14 / §15、PR #73）
+- 意図: AGENTS.md §11 / §12 / §14 / §15 の運用ルールのうち、機械で確かめられる「欄があること」だけを決定論的に保証する（欄に書いたか・中身が正しいかは PR ごとの運用とレビューで、引き継ぎメモの記入は `npm run status` が表示する）。PR テンプレートや台帳を別の仕組み（issue form・外部の台帳）へ移したら、検査をそちらへ移すか削除する
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが運用の欠けでコードのずれと違うため項目は分けた）
@@ -340,6 +340,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 決定論的: はい
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし（G-020 と同じファイルだが意図が逆。棚卸しで統合を検討してよい）
+
+### G-027 実アプリの E2E が利用者の画面のフォーカスを奪わない（check-drift）
+- 種類: スクリプト
+- 状態: 有効
+- 場所: `scripts/check-drift.mjs::実アプリの E2E が利用者の画面のフォーカスを奪わない`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `src-tauri/tauri.e2e.conf.json::"focus": false`, `src-tauri/src/window_focus.rs::fn e2e_config_keeps_windows_in_the_background`, `src-tauri/src/window_focus.rs::fn production_config_brings_windows_to_the_front`, `scripts/test-exceptions.json`, `npm run check:drift`
+- 防ぐもの: `npm run e2e:native` を手元で回すと、テストが利用者の使っている画面のフォーカスとキー入力を奪うこと。具体的には (1) e2e-native/ のコードが `bringToFront`・OS のキー入力（SendInput / SendKeys / keybd_event・robotjs など）・クリップボードを使う、(2) Frontend が Tauri の窓を `setFocus` する、(3) Rust が `window_focus::bring_to_front` を通さずに `set_focus` / `unminimize` する（tao の `set_focus` は前面化を拒まれると Alt キーを SendInput で送る）、(4) 新しい窓を作る Rust が `focused` を指定せず E2E の `focus: false` を引き継がない、(5) `tauri.e2e.conf.json` の窓が `focus: false` でない、または `--disable-features` が 2 つに割れて `CalculateNativeWinOcclusion` が効かない（作業域の外の窓で描画が止まる）
+- きっかけ: オーナー要求「実機の UI テストを、使っている画面のフォーカスを奪わずに動かす」（PR #82、AUTO-110）
+- 意図: 前面化を使わずに E2E を書けることは AUTO-110 で確かめた（Playwright は CDP でページの focus を模すので、窓が前面に無くても DOM の focus と入力は届く）。前面化の API を足すと、CI では通ったまま手元でだけ利用者の作業を乱すので、人の注意ではなく check-drift で止める。正当な例外は `scripts/test-exceptions.json` に `rule: "focus-steal"` と理由で書く。e2e-native を廃止するか、別デスクトップ・仮想マシンでしか回さない運用に替えたら削除してよい
+- 決定論的: はい（コメントを除いた AST の名前と文字列、Rust はコメント・文字列を除いた字句、設定は JSON で見る）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが利用者の作業の妨げで、テストの無効化と違うため項目は分けた）
+
+### G-028 実アプリの E2E は CDP へつなぐ前にアプリのページを待つ（check-drift）
+- 種類: スクリプト
+- 状態: 有効
+- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `e2e-native/fixtures.ts::/json/list`
+- 防ぐもの: `e2e-native/fixtures.ts` が CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる。一度見失うと 30 秒待っても戻らない）
+- きっかけ: E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` が 1 回だけ「Quiet の Window が見つからない」で失敗した（原因の調査ははいどろくん）。PR #82 で直した
+- 意図: 待ちの長さを延ばすのではなく、「`/json/list` に type が page でアプリの URL（tauri.localhost）の target が現れた」状態を待ってからつなぐ形を固定する。接続の仕方を tauri-driver などへ替えたら、この検査を替えるか削除する
+- 決定論的: はい（fixtures.ts の AST で、`connectOverCDP` を呼ぶ関数がその前に `type === "page"` を確かめ、ファイルが `/json/list` を見ていることを検査する）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし（G-027 と同じ節に同居。防ぐものが取りこぼしによる不安定な失敗で違うため項目は分けた）
 
 ### G-030 一時ファイルの同期中の外部変更と保存失敗
 - 種類: テスト

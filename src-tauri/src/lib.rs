@@ -11,6 +11,7 @@ pub mod pdf;
 pub mod settings;
 pub mod shell_integration;
 pub mod watcher;
+pub mod window_focus;
 
 use commands::AppState;
 use tauri::Manager;
