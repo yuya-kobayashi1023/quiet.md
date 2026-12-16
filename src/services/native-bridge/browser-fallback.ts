@@ -13,6 +13,7 @@ import { NativeError } from "@/domain/document/errors";
 import type {
   DiskRevision,
   DocumentSummary,
+  RecoverySnapshot,
   SearchFileResult,
   SearchMatch,
   SearchQuery,
@@ -163,6 +164,21 @@ function snapshot() {
       .map(summaryOf),
     truncated: false,
   };
+}
+
+/** Crash recovery の snapshot（U-014）。Rust 側の App Data の代わり。 */
+const recovery = new Map<string, RecoverySnapshot>();
+/** 破棄を選んで退避した snapshot（ADR-034）。 */
+const discardedRecovery: RecoverySnapshot[] = [];
+
+/** テスト用。前回クラッシュしたときに残った snapshot を模す。 */
+export function seedRecovery(path: string, content: string): void {
+  recovery.set(path, { path, content, savedAt: Date.now() });
+}
+
+/** テスト用。いま残っている snapshot と、破棄して退避したもの。 */
+export function recoveryState(): { live: RecoverySnapshot[]; discarded: RecoverySnapshot[] } {
+  return { live: [...recovery.values()], discarded: [...discardedRecovery] };
 }
 
 /** テスト用。IO が飛んでいる最中の状態を作るための遅延。 */
@@ -370,12 +386,29 @@ export async function browserFallback<T>(
       appSettings = arg("settingsJson");
       return undefined as T;
 
-    case "write_recovery_snapshot":
+    case "write_recovery_snapshot": {
+      const path = arg("path") as string;
+      recovery.set(path, { path, content: arg("content") as string, savedAt: Date.now() });
+      return undefined as T;
+    }
+
     case "clear_recovery_snapshot":
+      recovery.delete(arg("path") as string);
       return undefined as T;
 
+    case "read_recovery_snapshot":
+      return (recovery.get(arg("path") as string) ?? null) as T;
+
+    case "discard_recovery_snapshot": {
+      const path = arg("path") as string;
+      const snapshot = recovery.get(path);
+      if (snapshot) discardedRecovery.push(snapshot);
+      recovery.delete(path);
+      return undefined as T;
+    }
+
     case "list_recovery_snapshots":
-      return [] as T;
+      return [...recovery.values()] as T;
 
     case "allow_single_file":
       return arg("path") as T;
@@ -416,6 +449,8 @@ export function resetFallback(): void {
   files.set("/notes/b.md", { content: "# B\n", modifiedAt: 1000, createdAt: 1000 });
   metadata = { version: 1, archived: [], pinned: [], lastOpened: null, expandedFolders: [] };
   appSettings = null;
+  recovery.clear();
+  discardedRecovery.length = 0;
 }
 
 /** テスト用。外部プロセスによる書き換えを模す。 */
@@ -450,5 +485,7 @@ export function simulateExternalChange(path: string, content: string): void {
 if (import.meta.env.DEV && typeof window !== "undefined") {
   (window as unknown as { __quietFallback?: unknown }).__quietFallback = {
     externalChange: simulateExternalChange,
+    seedRecovery,
+    recoveryState,
   };
 }

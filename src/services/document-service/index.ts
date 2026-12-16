@@ -41,6 +41,11 @@ export interface DocumentState {
 
 const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
 
+/** 復元の banner の文言（ADR-034）。file-lifecycle.md §14 の "Recovered unsaved changes"。 */
+export const RECOVERED_MESSAGE =
+  "前回保存されなかった変更を復元しました。選ぶまでファイルには書き込みません。";
+const RECOVERED: DocumentProblem = { kind: "recovered", message: RECOVERED_MESSAGE };
+
 export class DocumentService {
   readonly store = new Store<DocumentState>(EMPTY);
 
@@ -66,9 +71,11 @@ export class DocumentService {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
     const doc = await native.readDocument(path);
+    const recovered = await this.findRecovery(doc.path, doc.content);
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
     if (request !== this.openRequest || !(await this.flush())) return false;
     if (request !== this.openRequest || !this.canLeave) return false;
+    if (!(await this.park()) || request !== this.openRequest) return false;
     this.clearTimers();
     this.store.set({
       loadId: ++this.loads,
@@ -76,33 +83,121 @@ export class DocumentService {
         path: doc.path,
         filename: doc.filename,
         title: titleOf(doc.filename),
-        text: doc.content,
+        text: recovered ?? doc.content,
         hasBom: doc.hasBom,
         lineEnding: doc.lineEnding,
         revision: doc.revision,
-        saveState: "clean",
-        problem: null,
+        saveState: recovered != null ? "recovered" : "clean",
+        problem: recovered != null ? RECOVERED : null,
       },
       incoming: null,
     });
     return true;
   }
 
+  /**
+   * 前回クラッシュしたときの未保存の本文（U-014 / ADR-034）。
+   *
+   * ディスクと同じ中身なら守るものが無いので、黙って片付ける。
+   * 読めなくても文書は開く（recovery は補助機能）。
+   */
+  private async findRecovery(path: string, disk: string): Promise<string | null> {
+    const snapshot = await native.readRecoverySnapshot(path).catch(() => null);
+    if (!snapshot) return null;
+    if (snapshot.content === disk) {
+      await native.clearRecoverySnapshot(path).catch(() => {});
+      return null;
+    }
+    return snapshot.content;
+  }
+
+  /**
+   * 復元した本文は、選ぶまでディスクへ書かない代わりに、文書を離れても snapshot に残す。
+   * 次に開いたときにもう一度出す（ADR-034）。残せなければ離れない。
+   */
+  private async park(): Promise<boolean> {
+    const session = this.session;
+    if (session?.saveState !== "recovered") return true;
+    try {
+      await native.writeRecoverySnapshot(session.path, session.text);
+    } catch {
+      return false;
+    }
+    // 書いている間に入力されたら、その版はまだ snapshot に無い。
+    return this.session === session;
+  }
+
   private get canLeave(): boolean {
-    return !this.renaming && (!this.session || this.session.saveState === "clean");
+    return (
+      !this.renaming &&
+      (!this.session ||
+        this.session.saveState === "clean" ||
+        this.session.saveState === "recovered")
+    );
   }
 
   /** 破棄の許可は確認画面に出した版だけに適用する。 */
   async close(discard?: DocumentSession): Promise<boolean> {
     if (discard) {
       if (this.session !== discard || this.renaming || !discard.problem) return false;
-    } else if (!(await this.flush()) || !this.canLeave) {
+    } else if (!(await this.flush()) || !this.canLeave || !(await this.park())) {
       return false;
     }
     ++this.openRequest;
     this.clearTimers();
     this.store.set(EMPTY);
-    if (discard) await native.clearRecoverySnapshot(discard.path).catch(() => {});
+    if (discard) await this.setAside(discard);
+    return true;
+  }
+
+  /**
+   * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-034）。
+   * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
+   */
+  private async setAside(session: DocumentSession): Promise<void> {
+    if (session.saveState !== "clean") {
+      await native.writeRecoverySnapshot(session.path, session.text).catch(() => {});
+    }
+    await native.discardRecoverySnapshot(session.path).catch(() => {});
+  }
+
+  /* ---------------------------------------------------------------- *
+   * Crash recovery（U-014 / ADR-034）
+   * ---------------------------------------------------------------- */
+
+  /** 復元した本文で続ける。ここで初めて通常の未保存（dirty）になり、autosave が書く。 */
+  acceptRecovered(): void {
+    if (this.session?.saveState !== "recovered") return;
+    this.patchSession({ saveState: "dirty", problem: null });
+    this.scheduleAutosave();
+    this.scheduleRecovery();
+  }
+
+  /**
+   * 復元した本文を捨ててディスクの版に戻す。snapshot は退避するだけで消さない。
+   * 戻した本文を返す（Toast の「元に戻す」で使う）。
+   */
+  async discardRecovered(): Promise<string | null> {
+    const session = this.session;
+    if (session?.saveState !== "recovered") return null;
+    await this.reloadFromDisk();
+    return this.session?.path === session.path && this.session.saveState === "clean"
+      ? session.text
+      : null;
+  }
+
+  /** 破棄の取り消し。ディスクの版を開いたままなら、捨てた本文をもう一度復元の状態で出す。 */
+  async undoDiscardRecovered(path: string, text: string): Promise<boolean> {
+    const session = this.session;
+    if (session?.path !== path || session.saveState !== "clean") return false;
+    await native.writeRecoverySnapshot(path, text);
+    if (this.session !== session) return false;
+    this.clearTimers();
+    this.store.set((prev) => ({
+      ...prev,
+      loadId: ++this.loads,
+      session: { ...session, text, saveState: "recovered", problem: RECOVERED },
+    }));
     return true;
   }
 
@@ -124,9 +219,11 @@ export class DocumentService {
         ? {
             ...prev.session,
             text,
-            // 競合・外部削除中の追記を自動でディスクへ戻さない。
+            // 競合・外部削除・復元の確認中の追記を自動でディスクへ戻さない。
             saveState:
-              prev.session.saveState === "conflict" || prev.session.saveState === "missing"
+              prev.session.saveState === "conflict" ||
+              prev.session.saveState === "missing" ||
+              prev.session.saveState === "recovered"
                 ? prev.session.saveState
                 : "dirty",
           }
@@ -199,6 +296,10 @@ export class DocumentService {
    * 直列化して、autosave と Ctrl+S が同時に走らないようにする。
    */
   save(): Promise<void> {
+    // 復元の確認中に Ctrl+S を押したら、復元した本文で続けると選んだものとみなす。
+    if (this.session?.saveState === "recovered") {
+      this.patchSession({ saveState: "dirty", problem: null });
+    }
     this.saveChain = this.saveChain.then(
       () => this.performSave(),
       () => this.performSave(),
@@ -292,8 +393,14 @@ export class DocumentService {
       return false;
     }
 
-    this.renaming = native.renameDocument(session.path, toFilename).then((result) => {
+    this.renaming = native.renameDocument(session.path, toFilename).then(async (result) => {
       this.patchSession({ path: result.path, filename: result.filename, title: result.title });
+      // 復元の確認中の本文は snapshot にしか無い。新しい名前の側へ付け替える（ADR-034）。
+      const current = this.session;
+      if (current?.saveState === "recovered") {
+        await native.writeRecoverySnapshot(current.path, current.text).catch(() => {});
+        await native.clearRecoverySnapshot(session.path).catch(() => {});
+      }
     });
     try {
       await this.renaming;
@@ -378,6 +485,10 @@ export class DocumentService {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
+    // 手元の未保存の本文を捨てる前に、最新の版を snapshot に残す（あとで退避する。ADR-034）。
+    if (session.saveState !== "clean") {
+      await native.writeRecoverySnapshot(session.path, session.text);
+    }
     const doc = await native.readDocument(session.path);
     if (request !== this.reloadRequest || this.session !== session) return;
     this.clearTimers();
@@ -394,7 +505,7 @@ export class DocumentService {
         problem: null,
       },
     });
-    void native.clearRecoverySnapshot(session.path).catch(() => {});
+    await native.discardRecoverySnapshot(session.path).catch(() => {});
   }
 
   /** save_error からの再試行。 */

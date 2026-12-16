@@ -206,6 +206,17 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-016 Crash recovery の snapshot を失わないテスト
+- 種類: テスト
+- 状態: 有効
+- 場所: `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src/services/document-service/recovery.test.ts::AC-O-1: 選ばずに別の文書へ移っても`, `src/services/document-service/recovery.test.ts::AC-O-1: snapshot を残せないときは文書を離れない`, `src/services/document-service/recovery.test.ts::AC-O-1: 確認中に Rename したら`, `src/services/document-service/recovery.test.ts::保存に失敗した文書を破棄して閉じても`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`
+- 防ぐもの: クラッシュ後に残った未保存の本文（recovery snapshot）を、正常 save 以外の経路で消すこと。復元を断る・選ばずに離れる・確認中の Rename・競合の再読込・保存失敗時の破棄のどれでも、snapshot は残るか App Data 内へ退避する。選ぶまでディスクの Markdown を書き換えないことも実アプリで見る
+- きっかけ: #46（復元 UI の実装。それまで snapshot は書くだけで、捨てる操作は snapshot を即座に消していた）
+- 意図: データ消失は仕様の最優先（principles §11(c)）。snapshot を消してよいのは正常 save のあとだけ、という不変条件（ADR-034）を経路ごとに固定する。G-014 と同じ層だが、守る対象が違う（ディスクの Markdown / App Data の snapshot）。消してよい条件は無い
+- 決定論的: はい（実アプリの E2E は G-006 と同じく実機・WebView2 に依存する）
+- 最終棚卸し: 2026-12-16
+- 統合・削除候補: なし
+
 ---
 
 ## ガードではないもの

@@ -418,6 +418,21 @@ pub fn clear_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
     Ok(())
 }
 
+/// 開いた文書に残っている snapshot（前回クラッシュしたときの未保存の本文）。
+#[tauri::command]
+pub fn read_recovery_snapshot(
+    app: AppHandle,
+    path: String,
+) -> Result<Option<settings::RecoverySnapshot>> {
+    Ok(settings::read_recovery(&app_data_dir(&app)?, Path::new(&path)))
+}
+
+/// ユーザーが破棄を選んだ snapshot を、消さずに退避する（ADR-034）。
+#[tauri::command]
+pub fn discard_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
+    settings::discard_recovery(&app_data_dir(&app)?, Path::new(&path))
+}
+
 #[tauri::command]
 pub fn list_recovery_snapshots(app: AppHandle) -> Result<Vec<settings::RecoverySnapshot>> {
     Ok(settings::list_recovery(&app_data_dir(&app)?))

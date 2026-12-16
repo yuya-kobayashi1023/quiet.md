@@ -11,7 +11,12 @@ export type SaveState =
   | "saving"
   | "save_error"
   | "conflict"
-  | "missing";
+  | "missing"
+  /**
+   * 前回クラッシュしたときの未保存の本文（recovery snapshot）を開いた。
+   * 本文は Editor に入っているが、ユーザーが選ぶまでディスクへ書かない（ADR-034）。
+   */
+  | "recovered";
 
 export interface DiskRevision {
   modifiedAt: number;
@@ -132,12 +137,12 @@ export interface DocumentSession {
   lineEnding: LineEnding;
   revision: DiskRevision | null;
   saveState: SaveState;
-  /** save_error / conflict のときの詳細。 */
+  /** save_error / conflict / missing / recovered のときの詳細。 */
   problem: DocumentProblem | null;
 }
 
 export interface DocumentProblem {
-  kind: "save_error" | "conflict" | "missing";
+  kind: "save_error" | "conflict" | "missing" | "recovered";
   message: string;
 }
 
