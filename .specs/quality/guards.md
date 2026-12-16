@@ -308,7 +308,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが運用の欠けでコードのずれと違うため項目は分けた）
 
-### G-025 複数 Window の書込みスコープ・外部変更監視の分離
+### G-026 複数 Window の書込みスコープ・外部変更監視の分離
 - 種類: テスト
 - 状態: 有効
 - 場所: `src-tauri/src/commands/mod.rs::fn window_scopes_are_independent_and_released_on_destroy`, `src/services/native-bridge/window.test.ts::AC-K-1: 外部変更は自分の Window 宛だけを購読し、グローバルな listen を使わない`, `e2e-native/new-window.spec.ts::AC-K-1 AC-K-2: 別フォルダを別窓で開いても両窓で外部変更を読み直す`, `e2e-native/new-window.spec.ts::AC-J-3 AC-J-15: 別フォルダを別窓で開いても両窓からそれぞれのファイルへ保存できる`
