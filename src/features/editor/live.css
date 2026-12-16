@@ -1,7 +1,7 @@
-/* Mist — 編集欄と Read が同じ幅でつながる (ADR-030)。 */
+/* Mist — Live の編集欄は編集カラム幅（760px）。Read は閲覧用の広い幅（860px、#33）を使う (ADR-030)。 */
 .workspace[data-typeface="sans"] { --font-prose: var(--font-prose-sans); }
 .workspace[data-live="true"] .editor-wrap {
-  width: min(var(--read-column), calc(100% - 112px));
+  width: min(var(--editor-column), calc(100% - 112px));
   padding-top: clamp(24px, 4.5vh, 48px);
 }
 .editor-header {

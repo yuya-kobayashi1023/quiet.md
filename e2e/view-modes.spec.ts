@@ -51,3 +51,10 @@ test("AC-E-11 AC-G-15: Preview に PREVIEW ラベルと Raw YAML を出さない
   await expect(app.preview).not.toContainText("status: draft");
   await expect(app.preview).not.toContainText("---");
 });
+
+test("AC-D-3: Read の本文幅は 860px（#33）", async ({ app }) => {
+  await app.viewTab("Read").click();
+  await expect(app.preview).toBeVisible();
+  const width = await app.preview.evaluate((el) => el.getBoundingClientRect().width);
+  expect(Math.round(width)).toBe(860);
+});

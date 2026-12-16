@@ -44,7 +44,7 @@
   --editor-column: 760px;
   --preview-column: 700px;
   /* Read はペインを独り占めするので、Split のプレビューより広く取る。18px で全角およそ 42 字。 */
-  --read-column: 760px;
+  --read-column: 860px;
 
   /* --- Radius（§5） --- */
   --radius: 7px;
