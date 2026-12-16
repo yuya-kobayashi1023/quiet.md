@@ -66,10 +66,10 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-B-26 Ctrl+クリックでファイル行の選択が増減し、ノートは開かない（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Ctrl+クリックで選択に足す`, `src/domain/document/selection.test.ts::Ctrl+クリックは選択済みの行を外す`
 - [x] AC-B-27 Shift+クリックで起点からその行までが選択される（上下どちらの向きでも同様）（ADR-024） — 根拠: `src/domain/document/selection.test.ts::Shift+クリックは起点からその行までを選ぶ`, `src/domain/document/selection.test.ts::Shift+クリックは起点より上の行へも効く`
 - [x] AC-B-28 修飾キーなしのクリックでノートを開き、選択を解除する（ADR-024） — 根拠: `src/domain/document/selection.test.ts::修飾キーなしのクリックは選択を解除する`
-- [ ] AC-B-29 選択中の行は Active 行と区別できる（ADR-024） — 実機確認 #53
-- [ ] AC-B-30 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024） — テストなし #53
-- [ ] AC-B-31 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024） — テストなし #53
-- [ ] AC-B-32 Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024） — テストなし #53
+- [x] AC-B-29 選択中の行は Active 行と区別できる（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-29 AC-B-30:`
+- [x] AC-B-30 選択範囲内を右クリックすると件数付きの一括メニューが表示され、選択範囲外を右クリックすると 1 件のメニューに戻る（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-29 AC-B-30:`
+- [x] AC-B-31 複数のノートを一括でアーカイブでき、Toast の「元に戻す」でその一覧だけが元に戻る（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-31:`
+- [x] AC-B-32 Escape キーの押下または Workspace の切り替えで選択が解除される（ADR-024） — 根拠: `e2e/sidebar-multi-select.spec.ts::AC-B-32:`
 
 ---
 
@@ -215,16 +215,16 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`
 - [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
 - [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`
-- [ ] AC-J-7 Save failureを明示通知 — テストなし #55
+- [x] AC-J-7 Save failureを明示通知 — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-7:`
 - [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`
 - [x] AC-J-9 保存時にline endingを変換しない（LF / CRLFを保持） — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_crlf_on_roundtrip`
 - [x] AC-J-10 保存時にUTF-8 BOMの有無を保持 — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_bom`
 - [x] AC-J-11 保存時に本文を無条件で再整形しない — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
 - [x] AC-J-12 Autosave delayが仕様値（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-12:`
 - [x] AC-J-13 Autosaveの前後でカーソル位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-13:`
-- [ ] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — テストなし #55
+- [x] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-14:`
 - [x] AC-J-15 自分のsaveがExternal changeとして扱われない（U-028） — 根拠: `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`
-- [ ] AC-J-16 Window blur / Document切替 / App close前に即時save — テストなし #55（文書切替は E2E、終了は単体テストあり。Window blur が無い）
+- [x] AC-J-16 Window blur / Document切替 / App close前に即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-16: Window の blur`, `e2e/workspace-and-save.spec.ts::AC-J-16: 文書を切り替えると`, `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
 
 ---
 

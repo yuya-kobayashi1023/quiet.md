@@ -9,7 +9,7 @@
  * 実ファイルには触らないので、ここでの save は memory 上だけで完結する。
  */
 
-import { NativeError } from "@/domain/document/errors";
+import { NativeError, type NativeErrorCode } from "@/domain/document/errors";
 import type {
   DiskRevision,
   DocumentSummary,
@@ -71,18 +71,45 @@ const files = new Map<string, FakeFile>([
   ["/notes/scratch.md", seed("scratch\n", 0)],
   ["/notes/docs/design.md", seed("# Design\n\nNested folder sample.\n", 5)],
   ["/notes/2026-archive-sample.md", seed("# Old note\n", 40)],
+  // 別 Workspace の切り替え確認用（ADR-016 / ADR-024）。
+  ["/work-notes/roadmap.md", seed("# Roadmap\n\nSecond workspace sample.\n", 2)],
+  ["/work-notes/scratch.md", seed("work scratch\n", 1)],
   // Workspace の外。Recent セクション（ADR-013）の確認用。
   ["/downloads/meeting-notes.md", seed("# Meeting notes\n\nOutside the workspace.\n", 1)],
   ["/repo/README.md", seed("# README\n", 90)],
 ]);
 
-let metadata: WorkspaceMetadata = {
+let currentRoot = "/notes";
+
+const emptyMetadata = (): WorkspaceMetadata => ({
   version: 1,
-  archived: ["2026-archive-sample.md"],
+  archived: [],
   pinned: [],
-  lastOpened: "designing-quieter-software.md",
-  expandedFolders: ["docs"],
-};
+  lastOpened: null,
+  expandedFolders: [],
+});
+
+const metadataByRoot = new Map<string, WorkspaceMetadata>([
+  [
+    "/notes",
+    {
+      version: 1,
+      archived: ["2026-archive-sample.md"],
+      pinned: [],
+      lastOpened: "designing-quieter-software.md",
+      expandedFolders: ["docs"],
+    },
+  ],
+]);
+
+function metadataFor(root = currentRoot): WorkspaceMetadata {
+  let current = metadataByRoot.get(root);
+  if (!current) {
+    current = emptyMetadata();
+    metadataByRoot.set(root, current);
+  }
+  return current;
+}
 
 /**
  * ブラウザ確認用の初期 App settings。
@@ -138,12 +165,13 @@ function revisionOf(file: FakeFile): DiskRevision {
   };
 }
 
-function summaryOf(path: string): DocumentSummary {
+function summaryOf(path: string, root = currentRoot): DocumentSummary {
   const file = files.get(path)!;
   const filename = path.slice(path.lastIndexOf("/") + 1);
   const dot = filename.lastIndexOf(".");
+  const prefix = `${root}/`;
   return {
-    relativePath: path.replace("/notes/", ""),
+    relativePath: path.startsWith(prefix) ? path.slice(prefix.length) : path,
     path,
     filename,
     title: dot > 0 ? filename.slice(0, dot) : filename,
@@ -153,14 +181,16 @@ function summaryOf(path: string): DocumentSummary {
   };
 }
 
-function snapshot() {
+function snapshot(root = currentRoot) {
+  const prefix = `${root}/`;
+  const name = root.slice(root.lastIndexOf("/") + 1) || root;
   return {
-    rootPath: "/notes",
-    name: "notes",
+    rootPath: root,
+    name,
     documents: [...files.keys()]
-      .filter((path) => path.startsWith("/notes/"))
+      .filter((path) => path.startsWith(prefix))
       .sort()
-      .map(summaryOf),
+      .map((path) => summaryOf(path, root)),
     truncated: false,
   };
 }
@@ -170,6 +200,13 @@ let artificialDelay = 0;
 
 export function setFallbackDelay(ms: number): void {
   artificialDelay = ms;
+}
+
+/** テスト用。保存の書き込み失敗を模す。 */
+let saveError: NativeErrorCode | null = null;
+
+export function setFallbackSaveError(code: NativeErrorCode | null): void {
+  saveError = code;
 }
 
 export async function browserFallback<T>(
@@ -183,33 +220,40 @@ export async function browserFallback<T>(
   }
 
   switch (cmd) {
-    case "open_workspace":
-      return { ...snapshot(), metadata } as T;
+    case "open_workspace": {
+      const requested = arg("path") as string | undefined;
+      if (requested) currentRoot = requested;
+      return { ...snapshot(currentRoot), metadata: metadataFor(currentRoot) } as T;
+    }
 
     case "list_documents":
-      return snapshot() as T;
+      return snapshot(currentRoot) as T;
 
     case "load_workspace_metadata":
-      return metadata as T;
+      return metadataFor(currentRoot) as T;
 
     case "save_workspace_metadata":
-      metadata = arg("metadata") as typeof metadata;
+      metadataByRoot.set(currentRoot, arg("metadata") as WorkspaceMetadata);
       return undefined as T;
 
     case "set_archived": {
       const relativePaths = arg("relativePaths") as string[];
       const archived = arg("archived") as boolean;
-      const rest = metadata.archived.filter((p) => !relativePaths.includes(p));
-      metadata = { ...metadata, archived: archived ? [...rest, ...relativePaths] : rest };
-      return metadata as T;
+      const current = metadataFor(currentRoot);
+      const rest = current.archived.filter((p) => !relativePaths.includes(p));
+      const next = { ...current, archived: archived ? [...rest, ...relativePaths] : rest };
+      metadataByRoot.set(currentRoot, next);
+      return next as T;
     }
 
     case "set_pinned": {
       const relativePaths = arg("relativePaths") as string[];
       const pinned = arg("pinned") as boolean;
-      const rest = metadata.pinned.filter((p) => !relativePaths.includes(p));
-      metadata = { ...metadata, pinned: pinned ? [...rest, ...relativePaths] : rest };
-      return metadata as T;
+      const current = metadataFor(currentRoot);
+      const rest = current.pinned.filter((p) => !relativePaths.includes(p));
+      const next = { ...current, pinned: pinned ? [...rest, ...relativePaths] : rest };
+      metadataByRoot.set(currentRoot, next);
+      return next as T;
     }
 
     /*
@@ -228,10 +272,12 @@ export async function browserFallback<T>(
       const results: SearchFileResult[] = [];
       let totalMatches = 0;
       let scannedFiles = 0;
+      const current = metadataFor(currentRoot);
+      const prefix = `${currentRoot}/`;
 
-      for (const path of [...files.keys()].sort()) {
-        const summary = summaryOf(path);
-        const isArchived = metadata.archived.includes(summary.relativePath);
+      for (const path of [...files.keys()].filter((p) => p.startsWith(prefix)).sort()) {
+        const summary = summaryOf(path, currentRoot);
+        const isArchived = current.archived.includes(summary.relativePath);
         if (isArchived && !query.includeArchived) continue;
         scannedFiles += 1;
 
@@ -289,6 +335,7 @@ export async function browserFallback<T>(
         content: string;
         expectedRevision: DiskRevision | null;
       };
+      if (saveError) throw new NativeError(saveError, { path: input.path });
       const file = files.get(input.path);
       if (!file && input.expectedRevision) throw new NativeError("NOT_FOUND");
       if (file && input.expectedRevision) {
@@ -311,14 +358,14 @@ export async function browserFallback<T>(
       const dot = requested.lastIndexOf(".");
       const stem = dot > 0 ? requested.slice(0, dot) : requested;
       const ext = dot > 0 ? requested.slice(dot) : ".md";
-      let candidate = `/notes/${stem}${ext}`;
+      let candidate = `${currentRoot}/${stem}${ext}`;
       let n = 2;
       while (files.has(candidate)) {
-        candidate = `/notes/${stem} ${n}${ext}`;
+        candidate = `${currentRoot}/${stem} ${n}${ext}`;
         n += 1;
       }
       files.set(candidate, { content: "", modifiedAt: Date.now(), createdAt: Date.now() });
-      return summaryOf(candidate) as T;
+      return summaryOf(candidate, currentRoot) as T;
     }
 
     case "rename_document": {
@@ -333,9 +380,10 @@ export async function browserFallback<T>(
       files.delete(from);
       files.set(to, file);
       const dot = toFilename.lastIndexOf(".");
+      const prefix = `${currentRoot}/`;
       return {
         path: to,
-        relativePath: to.replace("/notes/", ""),
+        relativePath: to.startsWith(prefix) ? to.slice(prefix.length) : to,
         filename: toFilename,
         title: dot > 0 ? toFilename.slice(0, dot) : toFilename,
       } as T;
@@ -414,8 +462,11 @@ export function resetFallback(): void {
   files.clear();
   files.set("/notes/a.md", { content: "# A\n", modifiedAt: 1000, createdAt: 1000 });
   files.set("/notes/b.md", { content: "# B\n", modifiedAt: 1000, createdAt: 1000 });
-  metadata = { version: 1, archived: [], pinned: [], lastOpened: null, expandedFolders: [] };
+  currentRoot = "/notes";
+  metadataByRoot.clear();
+  metadataByRoot.set("/notes", emptyMetadata());
   appSettings = null;
+  saveError = null;
 }
 
 /** テスト用。外部プロセスによる書き換えを模す。 */
@@ -450,5 +501,6 @@ export function simulateExternalChange(path: string, content: string): void {
 if (import.meta.env.DEV && typeof window !== "undefined") {
   (window as unknown as { __quietFallback?: unknown }).__quietFallback = {
     externalChange: simulateExternalChange,
+    setSaveError: setFallbackSaveError,
   };
 }
