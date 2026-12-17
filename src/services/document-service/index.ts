@@ -726,6 +726,17 @@ export class DocumentService {
     await this.save();
   }
 
+  /**
+   * 外部変更の読み込み失敗からの再試行（ADR-036 §2.2(B)）。
+   * ディスクの現在の版を外部変更の通知として扱い直す。clean なら読み直し、
+   * 失敗後に打鍵して dirty なら競合へ回し、「自分の変更を残す / ディスクから再読込」を明示的に選ばせる。
+   * 未保存の本文を確認なしにディスクの内容で置き換えない（reloadFromDisk を直接呼ばない）。
+   */
+  async retryExternalChange(path: string): Promise<void> {
+    const revision = await native.documentRevision(path);
+    await this.handleExternalChange(path, revision);
+  }
+
   /** 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。 */
   async reloadFromDisk(): Promise<void> {
     const { session } = this.store.get();

@@ -448,6 +448,71 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     expect(documentService.session?.text).toBe("# A\n外で更新された本文");
   });
 
+  it("外部変更の読み込み失敗のあと打鍵して dirty になってから「再読み込み」を押しても、本文を置き換えず競合バナーで明示的な選択を求める", async () => {
+    let emitFileChange!: (event: native.FileWatchEvent) => void;
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockImplementation(async (handler) => {
+      emitFileChange = handler;
+      return () => {};
+    });
+
+    await documentService.open("/notes/a.md");
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    const readSpy = vi
+      .spyOn(native, "readDocument")
+      .mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    externalWrite("/notes/a.md", "# A\n外で更新された本文");
+    await act(async () => {
+      emitFileChange({
+        type: "changed",
+        path: "/notes/a.md",
+        revision: { modifiedAt: 2000, size: 30, contentHash: "ext-1" },
+      });
+      await flushMicrotasks();
+    });
+    readSpy.mockRestore();
+
+    // 失敗バナーが出ている間に打鍵して dirty にする。
+    await act(async () => {
+      documentService.edit("# A\n打鍵した本文");
+    });
+    expect(documentService.session?.saveState).toBe("dirty");
+
+    const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
+    const reloadBtn = [...banner!.querySelectorAll("button")].find(
+      (b) => b.textContent === "再読み込み",
+    )!;
+    await act(async () => {
+      reloadBtn.click();
+      await flushMicrotasks();
+    });
+
+    // 本文は打鍵したまま。競合バナーで「自分の変更を残す / ディスクから再読込」を選ばせる。
+    expect(documentService.session?.text).toBe("# A\n打鍵した本文");
+    expect(documentService.session?.saveState).toBe("conflict");
+    const banners = [...host.querySelectorAll<HTMLElement>('.banner[role="alert"]')];
+    expect(banners.some((b) => b.textContent?.includes("外部の変更を読み込めませんでした"))).toBe(false);
+    const conflict = banners.find((b) => b.textContent?.includes("エディタの外で変更されました"));
+    expect(conflict).toBeDefined();
+    const labels = [...conflict!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(labels).toEqual(expect.arrayContaining(["自分の変更を残す", "ディスクから再読込"]));
+
+    // 明示的に「自分の変更を残す」を選ぶと、打鍵した本文がディスクへ書かれる。
+    const keepMine = [...conflict!.querySelectorAll("button")].find(
+      (b) => b.textContent === "自分の変更を残す",
+    )!;
+    await act(async () => {
+      keepMine.click();
+      await flushMicrotasks();
+    });
+    expect((await native.readDocument("/notes/a.md")).content).toBe("# A\n打鍵した本文");
+    expect(documentService.session?.saveState).toBe("clean");
+  });
+
   it("終了時の保存確認登録失敗（closeGuardError）はノート未選択の空状態でも role=alert の持続バナーで表示し、3秒後も消えず再試行と閉じるで解消する", async () => {
     vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
     let attempts = 0;

@@ -253,6 +253,37 @@ describe("DocumentService", () => {
     expect(service.session?.saveState).toBe("clean");
   });
 
+  it("外部変更の読み込み失敗からの再試行は、clean なら読み直し、失敗後に打鍵した dirty なら本文を置き換えず競合にする（ADR-036 §2.2(B)）", async () => {
+    const service = new DocumentService();
+    service.setAutosave(false);
+    await service.open("/notes/a.md");
+
+    // 1) 読み込みに失敗 → clean のまま再試行 → 読み直す。
+    externalWrite("/notes/a.md", "# from outside\n");
+    const revision = await native.documentRevision("/notes/a.md");
+    const failing = vi
+      .spyOn(native, "readDocument")
+      .mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await expect(service.handleExternalChange("/notes/a.md", revision)).rejects.toThrow();
+    failing.mockRestore();
+    expect(service.session?.saveState).toBe("clean");
+    await service.retryExternalChange("/notes/a.md");
+    expect(service.session?.text).toBe("# from outside\n");
+    expect(service.session?.saveState).toBe("clean");
+
+    // 2) 読み込みに失敗 → 打鍵して dirty → 再試行 → 本文は残り、競合で選ばせる。
+    externalWrite("/notes/a.md", "# again\n");
+    const again = await native.documentRevision("/notes/a.md");
+    vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await expect(service.handleExternalChange("/notes/a.md", again)).rejects.toThrow();
+    service.edit("# mine\n");
+    await service.retryExternalChange("/notes/a.md");
+    expect(service.session?.text).toBe("# mine\n");
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.problem?.kind).toBe("conflict");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("# again\n");
+  });
+
   it("ディスクから読み直したときだけ loadId が増え、自分の編集・保存では増えない", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");
