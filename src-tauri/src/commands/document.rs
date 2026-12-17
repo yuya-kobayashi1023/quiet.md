@@ -152,6 +152,34 @@ mod tests {
     }
 
     #[test]
+    fn ac_k_3_temp_creation_error_does_not_hide_conflict() {
+        let dir = std::env::temp_dir().join(format!("q-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // 原本名は 233 文字。一時名は時刻と拡張子で NTFS の 255 文字を超える。
+        let file = dir.join(format!("{}.md", "x".repeat(230)));
+        std::fs::write(&file, b"old").unwrap();
+        let path = paths::canonicalize(&file).unwrap();
+        let state = WindowState::default();
+        state.allow_file(&path);
+        let input = SaveInput {
+            path: path.display().to_string(),
+            content: "local".into(),
+            has_bom: false,
+            line_ending: LineEnding::Lf,
+            expected_revision: Some(filesystem::current_revision(&path).unwrap()),
+        };
+        std::fs::write(&file, b"ext").unwrap();
+        let result = save_document(state, input);
+        assert_eq!(std::fs::read(&file).unwrap(), b"ext");
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(
+            matches!(result, Err(NativeError::Conflict { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn saving_a_known_revision_does_not_recreate_a_removed_file() {
         let path = std::env::temp_dir().join(format!("quiet-removed-{}.md", std::process::id()));
         let state = WindowState::default();

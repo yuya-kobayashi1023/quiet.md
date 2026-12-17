@@ -64,12 +64,15 @@ fn write_with_sync(
     };
 
     // 同名の一時ファイルがあれば触らない。後始末は自分で作成できた場合だけ。
-    let mut file = std::fs::File::create_new(&tmp).map_err(|e| NativeError::from_io(&e, &tmp))?;
-    let written = file.write_all(bytes).and_then(|()| sync(&file));
-    drop(file);
+    let temp = std::fs::File::create_new(&tmp);
+    let created_temp = temp.is_ok();
+    let written = temp.and_then(|mut file| {
+        file.write_all(bytes)?;
+        sync(&file)
+    });
 
     let result = (|| {
-        written.map_err(|e| NativeError::from_io(&e, &tmp))?;
+        // 一時ファイルの作成・書込み・同期が失敗しても、原本の競合・削除を優先する。
         // U-028。最後の読取りと rename は不可分ではなく、その間の外部変更は防げない。
         if let Some(expected) = expected {
             if !super::matches_revision(path, expected)? {
@@ -78,10 +81,13 @@ fn write_with_sync(
                 });
             }
         }
+        written.map_err(|e| NativeError::from_io(&e, &tmp))?;
         std::fs::rename(&tmp, path).map_err(|e| NativeError::from_io(&e, path))
     })();
     if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
+        if created_temp {
+            let _ = std::fs::remove_file(&tmp);
+        }
         return Err(e);
     }
 
@@ -224,11 +230,20 @@ mod tests {
         let dir = temp_dir("atomic-sync-error");
         let path = dir.join("a.md");
         std::fs::write(&path, b"original").unwrap();
-        let result = write_with_sync(&path, b"local", None, temp_path_for(&path), |_| {
-            Err(std::io::Error::other("sync failed"))
-        });
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let save = || {
+            write_with_sync(&path, b"local", Some(&expected), temp_path_for(&path), |_| {
+                Err(std::io::Error::other("sync failed"))
+            })
+        };
+        let result = save();
         assert!(matches!(result, Err(NativeError::IoError { .. })));
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_no_temp(&dir);
+
+        std::fs::write(&path, b"external").unwrap();
+        assert!(matches!(save(), Err(NativeError::Conflict { .. })));
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
         assert_no_temp(&dir);
     }
 
