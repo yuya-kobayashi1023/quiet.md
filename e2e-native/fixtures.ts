@@ -27,6 +27,7 @@ import {
   CDP_PORT,
   EXE,
   IDENTIFIER,
+  type RunningProcess,
   appPage,
   appPages,
   cleanupAfterStartupFailure,
@@ -78,18 +79,27 @@ export interface NativeFixtures {
   appData: string;
 }
 
-interface Running {
+interface Running extends RunningProcess {
   app: QuietApp;
   browser: Browser;
-  child: ChildProcess;
-  exited: () => string | null;
+}
+
+type Starting = RunningProcess & { app?: QuietApp };
+
+interface LaunchState {
+  active?: Starting;
+  closing: boolean;
+  cleanup?: Promise<void>;
 }
 
 type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch" | "restart" | "openExternally">;
 
 /** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
-async function launch(workspace: string, log: string[], target: string | null = workspace): Promise<Running> {
+async function launch(
+  state: LaunchState, workspace: string, log: string[], target: string | null = workspace,
+): Promise<Running> {
   await waitForPortClosed(CDP_PORT);
+  if (state.closing) throw new Error("テスト終了後の再起動を中止しました");
   const child: ChildProcess = spawn(EXE, target ? [target] : [], { stdio: ["ignore", "pipe", "pipe"] });
   let exit: string | null = null;
   child.on("exit", (code, signal) => {
@@ -99,7 +109,9 @@ async function launch(workspace: string, log: string[], target: string | null = 
   child.on("error", (error) => (exit = String(error)));
   child.stdout?.on("data", (chunk) => log.push(String(chunk)));
   child.stderr?.on("data", (chunk) => log.push(String(chunk)));
-  const running = { child, exited: () => exit } as Running;
+  // 再起動中にテストが時間切れになると、launch の完了前に teardown が始まる（#110）。
+  const running: Starting = { child, exited: () => exit };
+  state.active = running;
   try {
     running.browser = await connect(CDP_PORT, () => exit, { pid: child.pid });
     const page = await appPage(running.browser, CDP_PORT, () => exit);
@@ -113,14 +125,20 @@ async function launch(workspace: string, log: string[], target: string | null = 
     await expect(expand.or(running.app.tree)).toBeVisible({ timeout: 30_000 });
     if (await expand.isVisible()) await running.app.expandSidebar();
     await expect(running.app.notesSection).toBeVisible();
-    return running;
+    return { child, exited: running.exited, browser: running.browser, app: running.app };
   } catch (error) {
+    // teardown によるページ切断なら、後続テストを巻き込む二重掃除をしない。
+    if (state.closing) throw error;
     let cleanupMessage: string | null = null;
     try {
-      await cleanupAfterStartupFailure(running, { port: CDP_PORT, log });
+      state.cleanup = cleanupAfterStartupFailure(running, { port: CDP_PORT, log });
+      await state.cleanup;
     } catch (err) {
       cleanupMessage = err instanceof Error ? err.message : String(err);
       log.push(`[cleanup-error] ${cleanupMessage}\n`);
+    } finally {
+      state.active = undefined;
+      state.cleanup = undefined;
     }
     if (cleanupMessage !== null) {
       throw new Error(`${String(error)}\n[cleanup failed] ${cleanupMessage}`, { cause: error });
@@ -191,18 +209,18 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
     }
 
     const logs: string[] = [];
-    let running: Running | undefined;
+    const state: LaunchState = { closing: false };
     try {
-      running = await launch(workspace, logs);
+      let running = await launch(state, workspace, logs);
       const crashAndRelaunch = async () => {
         // taskkill /F はクラッシュと同じく、終了時の保存も後片付けも走らせない。
-        await forceKill(running!, { port: CDP_PORT });
+        await forceKill(running, { port: CDP_PORT });
         logs.push("--- crash & relaunch ---\n");
-        running = await launch(workspace, logs);
+        running = await launch(state, workspace, logs);
         return running.app;
       };
       const restart: NativeFixtures["restart"] = async (exit, prepare, target) => {
-        const current = running!;
+        const current = running;
         if (exit === "close") {
           await current.app.page.locator(".window-btn--close").click();
           await expect.poll(current.exited, { timeout: 15_000 }).toBe("code=0 signal=null");
@@ -212,7 +230,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         }
         logs.push(`--- ${exit} & restart ---\n`);
         await prepare?.();
-        running = await launch(workspace, logs, target ?? null);
+        running = await launch(state, workspace, logs, target ?? null);
         return running.app;
       };
       const openExternally = async (target: string) => {
@@ -226,24 +244,27 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         logs.push(`--- open externally: ${target} (exit ${code}) ---\n`);
         // 2 つめのプロセスは Window を作らずに引数を渡して終わる（ADR-013）。
         expect(code).toBe(0);
-        expect(running!.exited()).toBeNull();
+        expect(running.exited()).toBeNull();
       };
       await use({
         app: running.app,
-        windows: () => appPages(running!.browser),
+        windows: () => appPages(running.browser),
         crashAndRelaunch,
         restart,
         openExternally,
       });
-      if (testInfo.status !== testInfo.expectedStatus) {
+      state.closing = true;
+      if (testInfo.status !== testInfo.expectedStatus && state.active?.app && !state.cleanup) {
         await testInfo.attach("screenshot", {
-          body: await running.app.page.screenshot().catch(() => Buffer.alloc(0)),
+          body: await state.active.app.page.screenshot().catch(() => Buffer.alloc(0)),
           contentType: "image/png",
         });
       }
     } finally {
       try {
-        if (running) await gracefulClose(running, { port: CDP_PORT, log: logs });
+        state.closing = true;
+        if (state.cleanup) await state.cleanup;
+        else if (state.active) await gracefulClose(state.active, { port: CDP_PORT, log: logs });
       } finally {
         await testInfo.attach("quiet.log", { body: logs.join("") });
       }

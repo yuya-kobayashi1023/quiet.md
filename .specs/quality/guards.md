@@ -93,7 +93,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 状態: 有効
 - 場所: `.github/workflows/e2e.yml#web`, `npm run e2e`, `playwright.config.ts::forbidOnly`, `e2e/`, `scripts/check-drift.mjs::ブラウザ E2E の決定論性と差分計算の Worker 退避`, `src/features/compare/compute-compare.test.ts::AC-T-13: 差分計算の Worker 実行とキャンセル（computeCompare）`, `e2e/compare-view.spec.ts::AC-T-13: 5 MB の差分は Worker で計算し、結果を受け取る前に閉じて編集へ戻れる`
 - 防ぐもの: UI の流れ（開く・保存・検索・Front Matter・表示モードなど）の退行。`forbidOnly` で `test.only` の混入（他のテストが黙って飛ぶこと）を CI で止める。テスト名の先頭に AC-ID を付ける規約で仕様との対応を保つ。`check-drift`（§10）で `e2e/` での壁時計・固定タイマー依存（`waitForTimeout` / `performance.now` / `Date.now` / `setInterval` / `setTimeout`）と、`src/` 本体（定義元と `compare-worker.ts` 以外）からの重い差分関数（`computeConflictDiff` / `buildCompareModel` / `runCompareJob`。`runCompareJob` は Worker が使えないときに使う `compute-compare.ts` だけ例外）の直接の import・呼び出し、`compute-compare.ts` の module Worker 起動の記述の欠落を静的に止める（別名・文字列で渡すコードなどの回り道と `e2e-native/` は対象外）。AC-T-13 は、単体テスト（Worker への委譲・StrictMode の二重送信抑止・abort 時の `terminate` と回復）と、実ブラウザ E2E（実 Worker で 5 MB の差分を計算すること・結果を受け取る前に `Esc` で閉じて編集へ戻れること）で確かめる。**守っていない範囲**: 計算中に UI thread が止まらないこと（応答の遅れ）は自動では検査しない。`compute-compare.ts` の外（`CompareView` など）にメインスレッドを繰り返し止める処理が入っても、E2E は通る（PR #101 の独立レビューで、200ms ずつ止め続ける退行が 3/3 通過した）。時間のしきい値が要り、共有ランナーで揺れるため置いていない
-- きっかけ: PR #36、run 49979396688 att.1（`AC-T-13` が共有 2-vCPU ランナー × 4 workers 下の `lazy()` 読み込み・StrictMode 二重 `postMessage` で壁時計 `setInterval(16)` 遅延 `172.5ms` 超過により失敗し再実行で通過）
+- きっかけ: PR #36、run 49979396688 att.1（`AC-T-13` が共有 2-vCPU ランナー × 4 workers 下の `lazy()` 読み込み・StrictMode 二重 `postMessage` で壁時計 `setInterval(16)` 遅延 `172.5ms` 超過により失敗し再実行で通過）、AC-T-13 E2E の `page.on("worker")` 件数検査が非同期イベントの到着前に数えて時々落ちた件（手元 2/20 失敗。terminate 前と完了後に `expect.poll` で待つ形へ直し 30/30 通過）
 - 意図: 単体テストでは見えない、実ブラウザ上の画面の振る舞いの検証。IO はメモリ上のフォールバックなので、ディスクに残る結果は G-006 が見る。共有ランナーの CPU 揺らぎで落ちる壁時計タイマー検査を構造・因果順序検査へ置き換え、再発を AST ガードで止める
 - 決定論的: はい（固定時間の待ち・壁時計タイマーを `check-drift` で禁止し、時間は Playwright の clock または因果順序で検証する。test-strategy.md §12）
 - 最終棚卸し: 2026-12-17
@@ -419,15 +419,15 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが利用者の作業の妨げで、テストの無効化と違うため項目は分けた）
 
-### G-028 実アプリの E2E の WebView2 事前ウォームアップ・CDP 接続前待機・失敗時 EBWebView クリーンアップ（check-drift）
+### G-028 実アプリの E2E の WebView2 事前ウォームアップ・CDP 接続前待機・失敗時 EBWebView クリーンアップ（check-drift・Vitest）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査・起動失敗時 EBWebView クリーンアップの欠落を検出し、正当な形は通す`, `playwright.native.config.ts::globalSetup`, `e2e-native/global-setup.ts`, `e2e-native/runtime.ts::/json/list`, `e2e-native/runtime.ts::cleanupAfterStartupFailure`, `e2e-native/fixtures.ts::cleanupAfterStartupFailure`
-- 防ぐもの: (1) `e2e-native/` 配下のいずれかのコードが CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる）、(2) `playwright.native.config.ts` から `globalSetup`（WebView2 事前ウォームアップ）が消えて新品 CI VM の初回コールドスタートが先頭テストの 30 秒タイムアウトに直撃すること、(3) 起動失敗の `catch` 経路（`fixtures.ts` の `launch()` および `globalSetup`）から `%LOCALAPPDATA%\com.quiet-md.e2e\EBWebView` のクリーンアップが抜けて、初期化途中の `taskkill /F` で壊れたプロファイルを次テストへ引き継ぎ連鎖タイムアウトを起こすこと
-- きっかけ: E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` 失敗（PR #82 で CDP 接続前待機を導入）、および master run 49832310511 の `external-open.spec.ts` Test #1・#2 連鎖タイムアウト（初回 WebView2 コールドスタート 30 秒超過＋初期化途中 `taskkill /F` 後の汚染 `EBWebView` 引き継ぎ。本 PR で `globalSetup` ウォームアップ・通常終了のグレースフル化・起動失敗時 `EBWebView` クリーンアップへ拡張）
-- 意図: 待ち時間や `retries` で確率的にやり過ごすのではなく、(1) `globalSetup` で初回コールドスタートを全テストから切り離し、(2) `e2e-native/` 配下のすべての `connectOverCDP` で `/json/list` の `type === "page"` を待ち、(3) 起動失敗時に `LOCALAPPDATA` 側の `EBWebView` を確実にリセットする構造を静的に固定する。接続方式を tauri-driver 等へ替えたら、この検査を替えるか削除する
+- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査・起動失敗時 EBWebView クリーンアップの欠落を検出し、正当な形は通す`, `scripts/native-session.test.mjs::再起動で設定復元を待ち、起動中の中断でも新しいプロセスを終了する`, `scripts/native-session.test.mjs::起動失敗の掃除に失敗しても元の例外を保ち、終了処理を重ねない`, `playwright.native.config.ts::globalSetup`, `e2e-native/global-setup.ts`, `e2e-native/runtime.ts::/json/list`, `e2e-native/runtime.ts::cleanupAfterStartupFailure`, `e2e-native/fixtures.ts::cleanupAfterStartupFailure`
+- 防ぐもの: (1) `e2e-native/` 配下のいずれかのコードが CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる）、(2) `playwright.native.config.ts` から `globalSetup`（WebView2 事前ウォームアップ）が消えて新品 CI VM の初回コールドスタートが先頭テストの 30 秒タイムアウトに直撃すること、(3) 起動失敗の `catch` 経路（`fixtures.ts` の `launch()` および `globalSetup`）から `%LOCALAPPDATA%\com.quiet-md.e2e\EBWebView` のクリーンアップが抜けて、初期化途中の `taskkill /F` で壊れたプロファイルを次テストへ引き継ぎ連鎖タイムアウトを起こすこと、(4) 再起動時の設定復元前にサイドバーを操作し、中断時に旧プロセスを終了対象として新しい CDP を残すこと
+- きっかけ: #110（run 50076384612 の再起動中断）、E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` 失敗（PR #82 で CDP 接続前待機を導入）、および master run 49832310511 の `external-open.spec.ts` Test #1・#2 連鎖タイムアウト（初回 WebView2 コールドスタート 30 秒超過＋初期化途中 `taskkill /F` 後の汚染 `EBWebView` 引き継ぎ。本 PR で `globalSetup` ウォームアップ・通常終了のグレースフル化・起動失敗時 `EBWebView` クリーンアップへ拡張）
+- 意図: 待ち時間や `retries` で確率的にやり過ごすのではなく、(1) `globalSetup` で初回コールドスタートを全テストから切り離し、(2) `e2e-native/` 配下のすべての `connectOverCDP` で `/json/list` の `type === "page"` を待ち、(3) 起動失敗時に `LOCALAPPDATA` 側の `EBWebView` を確実にリセットする構造を静的に固定する。再起動途中の後片付けは実際の fixture に偽の子プロセスを渡して検証する。接続方式を tauri-driver 等へ替えたら、この検査を替えるか削除する
 - 決定論的: はい（AST で `playwright.native.config.ts` の `globalSetup` 実在、`e2e-native/` 全ファイルの `connectOverCDP` 前の `type === "page"` と `/json/list`、および `launch()` / `globalSetup` の `catch` 経路から `LOCALAPPDATA` + `EBWebView` + `rm` への到達を検査する）
-- 最終棚卸し: 2026-12-17
+- 最終棚卸し: 2026-12-18
 - 統合・削除候補: なし（G-027 と同じ節に同居。防ぐものが WebView2 起動・接続の不安定と連鎖失敗でフォーカス奪取と違うため項目は分けた）
 
 ### G-029 実アプリの E2E で、入力の直後に「点が無い」ことだけで保存を待たない（check-drift）
