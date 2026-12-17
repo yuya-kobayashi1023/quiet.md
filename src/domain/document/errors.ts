@@ -8,7 +8,9 @@ export type NativeErrorCode =
   | "CONFLICT"
   | "UNSUPPORTED_ENCODING"
   | "OUT_OF_SCOPE"
-  | "IO_ERROR";
+  | "IO_ERROR"
+  | "EXTERNAL_NOT_KEPT"
+  | "EXTERNAL_TOO_LARGE";
 
 export class NativeError extends Error {
   readonly code: NativeErrorCode;
@@ -42,6 +44,10 @@ function messageFor(code: NativeErrorCode, detail: Record<string, unknown>): str
       return "UTF-8 として読めないファイルです。";
     case "OUT_OF_SCOPE":
       return "Workspace の外にあるため操作できません。";
+    case "EXTERNAL_NOT_KEPT":
+      return "外部の版を履歴に残せませんでした。";
+    case "EXTERNAL_TOO_LARGE":
+      return "外部の版が大きすぎて履歴に残せません。";
     case "IO_ERROR":
     default:
       return path ? `読み書きに失敗しました: ${path}` : "読み書きに失敗しました。";
@@ -57,6 +63,8 @@ const CODES: NativeErrorCode[] = [
   "UNSUPPORTED_ENCODING",
   "OUT_OF_SCOPE",
   "IO_ERROR",
+  "EXTERNAL_NOT_KEPT",
+  "EXTERNAL_TOO_LARGE",
 ];
 
 export function toNativeError(raw: unknown): NativeError {

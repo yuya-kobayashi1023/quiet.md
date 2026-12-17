@@ -24,6 +24,12 @@ pub enum NativeError {
     OutOfScope { path: String },
     #[serde(rename = "IO_ERROR")]
     IoError { message: String },
+    /// 競合の解消で、上書きの前に外部の版を履歴に残せなかった。原本は書いていない（ADR-038 §3）。
+    #[serde(rename = "EXTERNAL_NOT_KEPT")]
+    ExternalNotKept { path: String },
+    /// 外部の版が 1 版の上限を超え、履歴に残せない。再試行しても残せない（ADR-038 §3）。
+    #[serde(rename = "EXTERNAL_TOO_LARGE")]
+    ExternalTooLarge { path: String },
 }
 
 impl NativeError {
@@ -55,6 +61,12 @@ impl std::fmt::Display for NativeError {
             NativeError::UnsupportedEncoding { path } => write!(f, "unsupported encoding: {path}"),
             NativeError::OutOfScope { path } => write!(f, "out of workspace scope: {path}"),
             NativeError::IoError { message } => write!(f, "io error: {message}"),
+            NativeError::ExternalNotKept { path } => {
+                write!(f, "external revision not kept in history: {path}")
+            }
+            NativeError::ExternalTooLarge { path } => {
+                write!(f, "external revision too large for history: {path}")
+            }
         }
     }
 }

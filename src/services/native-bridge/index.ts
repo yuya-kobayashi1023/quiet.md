@@ -201,6 +201,11 @@ export interface SaveDocumentInput {
   lineEnding: LineEnding;
   hasBom: boolean;
   expectedRevision: DiskRevision | null;
+  /**
+   * 競合の解消（「自分の変更を残す」）で true。上書きの前に expectedRevision の外部の版を履歴に必ず残し、
+   * 残せなければ原本を書かずに EXTERNAL_NOT_KEPT / EXTERNAL_TOO_LARGE を返す（ADR-038 §3）。
+   */
+  keepExternal?: boolean;
 }
 
 export const saveDocument = (input: SaveDocumentInput) =>

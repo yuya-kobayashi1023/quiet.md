@@ -7,8 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentService, AUTOSAVE_DELAY } from "./index";
 import {
   externalWrite,
+  fallbackKeptExternals,
   resetFallback,
   setFallbackDelay,
+  setFallbackExternalKeepError,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
 
@@ -348,6 +350,152 @@ describe("DocumentService", () => {
 
     expect(service.session?.saveState).toBe("clean");
     expect((await native.readDocument("/notes/a.md")).content).toBe("mine");
+  });
+
+  it("AC-T-6: keep mine は外部の版を保存 command の中で履歴に残してから上書きする", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "theirs");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    const save = vi.spyOn(native, "saveDocument");
+
+    await service.keepMine();
+    await settle();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]![0]).toMatchObject({ keepExternal: true });
+    expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "theirs" }]);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("mine");
+  });
+
+  it.each([
+    ["EXTERNAL_NOT_KEPT", "failed", "外部の版を履歴に残せませんでした。"],
+    ["EXTERNAL_TOO_LARGE", "too_large", "外部の版が大きすぎて履歴に残せません。"],
+  ] as const)(
+    "AC-T-6: 外部の版を残せない（%s）なら上書きせず、B のまま競合に戻る",
+    async (code, notKept, message) => {
+      const service = new DocumentService();
+      await service.open("/notes/a.md");
+      const base = service.session!.revision;
+      service.edit("mine");
+      externalWrite("/notes/a.md", "theirs");
+      const b = await native.documentRevision("/notes/a.md");
+      await service.handleExternalChange("/notes/a.md", b);
+      setFallbackExternalKeepError(code);
+
+      await service.keepMine();
+      await settle();
+
+      expect((await native.readDocument("/notes/a.md")).content).toBe("theirs");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem).toEqual({ kind: "conflict", message, notKept });
+      expect(service.session?.text).toBe("mine");
+      expect(service.store.get().incoming?.revision.contentHash).toBe(b.contentHash);
+      // B は照合にだけ使い、基準版にしない（復旧用の控えが B を元にしたことにならない）。
+      expect(service.session?.revision).toEqual(base);
+      // 競合のまま autosave も走らない。
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY * 3);
+      expect((await native.readDocument("/notes/a.md")).content).toBe("theirs");
+
+      // 残せるようになれば「もう一度試す」（= keepMine）で B を残してから書ける。
+      setFallbackExternalKeepError(null);
+      await service.keepMine();
+      await settle();
+      expect((await native.readDocument("/notes/a.md")).content).toBe("mine");
+      expect(service.session?.saveState).toBe("clean");
+      expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "theirs" }]);
+    },
+  );
+
+  /**
+   * 保存 command の応答の直前に、watcher の通知を 1 回挟む（実時間に頼らず順序を固定する）。
+   * keepMine の保存は incoming を消して基準版 A のまま進むので、B の重複通知を A と比べると新しい変更と誤る。
+   */
+  async function keepMineWithNotificationDuringSave(
+    keepError: "EXTERNAL_NOT_KEPT" | "EXTERNAL_TOO_LARGE" | null,
+    during: "B" | "C",
+  ) {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const base = service.session!.revision;
+    service.edit("mine");
+    externalWrite("/notes/a.md", "B");
+    const b = await native.documentRevision("/notes/a.md");
+    await service.handleExternalChange("/notes/a.md", b);
+    setFallbackExternalKeepError(keepError);
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      if (during === "B") {
+        await service.handleExternalChange("/notes/a.md", b);
+      } else {
+        externalWrite("/notes/a.md", "C");
+        await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      }
+      return real(input);
+    });
+    await service.keepMine();
+    await settle();
+    return { service, base, b };
+  }
+
+  it("AC-T-6: 保存中に B の重複通知が届いても、成功した保存を競合で覆わない", async () => {
+    const { service } = await keepMineWithNotificationDuringSave(null, "B");
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe("mine");
+    expect(service.session?.saveState).toBe("clean");
+    expect(service.session?.problem).toBeNull();
+    expect(service.session?.revision?.contentHash).toBe(
+      (await native.documentRevision("/notes/a.md")).contentHash,
+    );
+    expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "B" }]);
+  });
+
+  it.each([
+    ["EXTERNAL_NOT_KEPT", "failed", "外部の版を履歴に残せませんでした。"],
+    ["EXTERNAL_TOO_LARGE", "too_large", "外部の版が大きすぎて履歴に残せません。"],
+  ] as const)(
+    "AC-T-6: 保存中に B の重複通知が届いても、外部の版を残せない理由（%s）を隠さない",
+    async (code, notKept, message) => {
+      const { service, base, b } = await keepMineWithNotificationDuringSave(code, "B");
+
+      expect((await native.readDocument("/notes/a.md")).content).toBe("B");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem).toEqual({ kind: "conflict", message, notKept });
+      expect(service.store.get().incoming?.revision.contentHash).toBe(b.contentHash);
+      expect(service.session?.revision).toEqual(base);
+    },
+  );
+
+  it("AC-T-8: 保存中に新しい C が届いたら、C を上書きせず競合のままにする", async () => {
+    const { service, base } = await keepMineWithNotificationDuringSave(null, "C");
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.problem?.notKept).toBeUndefined();
+    expect(service.store.get().incoming?.revision.contentHash).toBe(
+      (await native.documentRevision("/notes/a.md")).contentHash,
+    );
+    expect(service.session?.revision).toEqual(base);
+    expect(fallbackKeptExternals()).toEqual([]);
+  });
+
+  it("AC-T-8: keep mine は競合を知らせた版 B にだけ書き、あとから届いた C を上書きしない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "B");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    // C の通知が届く前に選ぶ。
+    externalWrite("/notes/a.md", "C");
+
+    await service.keepMine();
+    await settle();
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+    expect(fallbackKeptExternals()).toEqual([]);
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.problem?.message).toBe("ファイルが外で再び変更されました。もう一度選んでください。");
   });
 
   it("conflict から reload すると disk の内容になる", async () => {

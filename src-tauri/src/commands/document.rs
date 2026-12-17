@@ -8,6 +8,7 @@ use crate::errors::{NativeError, Result};
 use crate::filesystem::{
     self, assets, atomic, paths, scan, DiskRevision, DocumentContent, LineEnding,
 };
+use crate::history::ExternalNotKept;
 use crate::settings;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,10 @@ pub struct SaveInput {
     pub has_bom: bool,
     /// 直前に読み書きした版。None なら競合チェックを行わない（新規作成時）。
     pub expected_revision: Option<DiskRevision>,
+    /// 競合の解消（「自分の変更を残す」）で true。上書きの前に `expected_revision` の外部の版を
+    /// 履歴に `external` として必ず残し、残せなければ原本を書かずに失敗を返す（ADR-038 §3・AC-T-6）。
+    #[serde(default)]
+    pub keep_external: bool,
 }
 
 #[tauri::command]
@@ -50,7 +55,11 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
 
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
     let expected = input.expected_revision.as_ref();
-    keep_before_overwrite(state, &path, expected)?;
+    if input.keep_external {
+        keep_external_before_overwrite(state, &path, expected)?;
+    } else {
+        keep_before_overwrite(state, &path, expected)?;
+    }
     let before_write = started.elapsed();
     // 履歴の記録と一時ファイルの同期を終えてから、置換直前に照合する（U-028）。
     let revision = atomic::write_atomic_checked(&path, &bytes, expected)?;
@@ -114,6 +123,34 @@ fn keep_before_overwrite(
     Ok(())
 }
 
+/// 競合の解消で上書きする直前に、照合した外部の版 B を履歴に必ず残す（ADR-038 §3・AC-T-6/T-8）。
+///
+/// B（`expected`）が無い・ディスクが B でない・版を残せない、のどれでも原本を書かせない。
+/// 版を書いている間にディスクが変わっていないかは、原本の置換直前の照合（`write_atomic_checked`）で確かめる。
+fn keep_external_before_overwrite(
+    state: &WindowState,
+    path: &Path,
+    expected: Option<&DiskRevision>,
+) -> Result<()> {
+    let conflict = || NativeError::Conflict {
+        path: path.display().to_string(),
+    };
+    // 照合する B が無いまま「記録が必須」で上書きすることはしない。
+    let expected = expected.ok_or_else(conflict)?;
+    let current = std::fs::read(path).map_err(|e| NativeError::from_io(&e, path))?;
+    if filesystem::hash_bytes(&current) != expected.content_hash {
+        return Err(conflict());
+    }
+    let p = path.display().to_string();
+    state
+        .history
+        .keep_external(path, &current)
+        .map_err(|reason| match reason {
+            ExternalNotKept::TooLarge => NativeError::ExternalTooLarge { path: p },
+            ExternalNotKept::Failed => NativeError::ExternalNotKept { path: p },
+        })
+}
+
 /// 退避用。通常の保存スコープは広げず、OS で選んだ保存先にだけ書く。
 #[tauri::command]
 pub async fn save_markdown_copy(window: tauri::WebviewWindow, input: SaveInput) -> Result<bool> {
@@ -171,6 +208,7 @@ mod tests {
         let source = dir.join("original.md");
         let target = dir.join("copy.markdown");
         let input = SaveInput {
+            keep_external: false,
             path: source.display().to_string(),
             content: "a\nb".into(),
             has_bom: true,
@@ -200,6 +238,7 @@ mod tests {
         // 同サイズ・同一 mtime の条件でも hash が異なれば保存を拒否する（U-028）。
         expected.modified_at = filesystem::current_revision(&path).unwrap().modified_at;
         let input = SaveInput {
+            keep_external: false,
             path: path.display().to_string(),
             content: "未保存の本文".into(),
             has_bom: false,
@@ -269,6 +308,7 @@ mod tests {
 
             fn save(&self, path: &Path, content: &str) -> DiskRevision {
                 let input = SaveInput {
+                    keep_external: false,
                     path: path.display().to_string(),
                     content: content.into(),
                     has_bom: true,
@@ -365,6 +405,7 @@ mod tests {
                 ..fx.state.clone()
             };
             let input = SaveInput {
+                keep_external: false,
                 path: note.display().to_string(),
                 content: "mine".into(),
                 has_bom: false,
@@ -379,6 +420,157 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&note).unwrap(), "外部版C");
             // 照合した版（開いたときの内容）は履歴に残っている。
             assert_eq!(fx.versions(&note), vec![(Trigger::Open, b"opened".to_vec())]);
+        }
+
+        /// 競合の解消（keep_external）の保存。B は照合済みの外部の版。
+        fn keep_mine(state: &WindowState, path: &Path, expected: DiskRevision) -> Result<DiskRevision> {
+            save_checked(
+                state,
+                SaveInput {
+                    path: path.display().to_string(),
+                    content: "mine".into(),
+                    has_bom: false,
+                    line_ending: LineEnding::Lf,
+                    expected_revision: Some(expected),
+                    keep_external: true,
+                },
+            )
+        }
+
+        /// 履歴の置き場所を差し替えた state。
+        fn with_history(fx: &Fixture, root: PathBuf, limits: Limits) -> WindowState {
+            WindowState {
+                history: Arc::new(History::new(root, Arc::new(|| T0), limits)),
+                ..fx.state.clone()
+            }
+        }
+
+        /// AC-T-6: 「自分の変更を残す」は、上書きの直前に外部の版 B を external として残してから書く。
+        /// B が Quiet の前に書いた内容と同じでも（ふだんの保存なら残さない）、必ず残す。
+        #[test]
+        fn ac_t_6_keep_mine_records_external_before_overwrite() {
+            let fx = Fixture::new("keep-external");
+            let note = fx.note("note.md", b"opened");
+            fx.save(&note, "# mine");
+            fx.tick(1000);
+            std::fs::write(&note, b"# B\n").unwrap();
+            let b = filesystem::current_revision(&note).unwrap();
+
+            keep_mine(&fx.state, &note, b).unwrap();
+
+            assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+            assert!(fx
+                .versions(&note)
+                .contains(&(Trigger::External, b"# B\n".to_vec())));
+
+            // B が Quiet の最後に書いた内容と同じでも external として残す（重複でも間引かない。AC-S-6）。
+            fx.tick(1000);
+            let same = filesystem::current_revision(&note).unwrap();
+            let before = fx.versions(&note).len();
+            keep_mine(&fx.state, &note, same).unwrap();
+            let versions = fx.versions(&note);
+            assert_eq!(versions.len(), before + 1);
+            assert_eq!(versions.last().unwrap(), &(Trigger::External, b"mine".to_vec()));
+        }
+
+        /// AC-T-6: 外部の版を履歴に残せなければ、原本を書かずに EXTERNAL_NOT_KEPT を返す。
+        /// 履歴の置き場所がファイルで塞がれている（ディレクトリを作れない）ときで再現する。
+        #[test]
+        fn ac_t_6_external_not_kept_does_not_overwrite() {
+            let fx = Fixture::new("keep-external-fail");
+            let note = fx.note("note.md", b"# B\n");
+            let blocked = fx.base.join("blocked");
+            std::fs::write(&blocked, b"not a directory").unwrap();
+            let state = with_history(&fx, blocked.join("history"), Limits::DEFAULT);
+            let b = filesystem::current_revision(&note).unwrap();
+
+            assert!(matches!(
+                keep_mine(&state, &note, b.clone()),
+                Err(NativeError::ExternalNotKept { .. })
+            ));
+            assert_eq!(std::fs::read(&note).unwrap(), b"# B\n");
+
+            // 履歴の置き場所が無い（App Data を決められない）ときも上書きしない。
+            let none = WindowState {
+                history: Arc::new(History::default()),
+                ..fx.state.clone()
+            };
+            assert!(matches!(
+                keep_mine(&none, &note, b),
+                Err(NativeError::ExternalNotKept { .. })
+            ));
+            assert_eq!(std::fs::read(&note).unwrap(), b"# B\n");
+        }
+
+        /// AC-T-6: 外部の版が 1 版の上限を超えるときは EXTERNAL_TOO_LARGE を返し、原本を書かない。
+        #[test]
+        fn ac_t_6_external_too_large_does_not_overwrite() {
+            let fx = Fixture::new("keep-external-large");
+            let note = fx.note("note.md", b"# large B\n");
+            let limits = Limits {
+                max_version_bytes: 4,
+                ..Limits::DEFAULT
+            };
+            let state = with_history(&fx, fx.history_root.clone(), limits);
+            let b = filesystem::current_revision(&note).unwrap();
+
+            assert!(matches!(
+                keep_mine(&state, &note, b),
+                Err(NativeError::ExternalTooLarge { .. })
+            ));
+            assert_eq!(std::fs::read(&note).unwrap(), b"# large B\n");
+
+            // 履歴の置き場所が無くても、上限を超える版は TooLarge（再試行を出さない）にする。
+            let huge = vec![b'a'; (Limits::DEFAULT.max_version_bytes + 1) as usize];
+            let big = fx.note("big.md", &huge);
+            let none = WindowState {
+                history: Arc::new(History::default()),
+                ..fx.state.clone()
+            };
+            let b = filesystem::current_revision(&big).unwrap();
+            assert!(matches!(
+                keep_mine(&none, &big, b),
+                Err(NativeError::ExternalTooLarge { .. })
+            ));
+            assert_eq!(std::fs::read(&big).unwrap(), huge);
+        }
+
+        /// AC-T-8: B に対してだけ書く。B のあとに届いた C は、記録も上書きもしない（競合のまま）。
+        /// 版を書いている間に C が届いたとき（退避の書き込み中のディスクの再変更）も同じ。
+        #[test]
+        fn ac_t_8_keep_mine_writes_only_against_b() {
+            let fx = Fixture::new("keep-external-b");
+            let note = fx.note("note.md", b"# B\n");
+            let b = filesystem::current_revision(&note).unwrap();
+            std::fs::write(&note, "# C\n").unwrap();
+
+            assert!(matches!(
+                keep_mine(&fx.state, &note, b.clone()),
+                Err(NativeError::Conflict { .. })
+            ));
+            assert_eq!(std::fs::read(&note).unwrap(), b"# C\n");
+            assert!(fx.versions(&note).is_empty());
+
+            // 照合のあと、B を履歴に書いている瞬間に C が届く。
+            std::fs::write(&note, "# B\n").unwrap();
+            let racing = note.clone();
+            let state = WindowState {
+                history: Arc::new(History::new(
+                    fx.history_root.clone(),
+                    Arc::new(move || {
+                        std::fs::write(&racing, "# C\n").unwrap();
+                        T0
+                    }),
+                    Limits::DEFAULT,
+                )),
+                ..fx.state.clone()
+            };
+            assert!(matches!(
+                keep_mine(&state, &note, b),
+                Err(NativeError::Conflict { .. })
+            ));
+            assert_eq!(std::fs::read(&note).unwrap(), b"# C\n");
+            assert_eq!(fx.versions(&note), vec![(Trigger::External, b"# B\n".to_vec())]);
         }
 
         /// AC-S-1: 保存の成功のあと、最新の版から 10 分以上たっていれば保存した内容を残す。
@@ -482,6 +674,7 @@ mod tests {
         // 履歴用の先行読取りを省く自己保存後の経路で、一時ファイルの作成まで進める。
         state.self_writes.record(&path, &filesystem::hash_bytes(b"old"));
         let input = SaveInput {
+            keep_external: false,
             path: path.display().to_string(),
             content: "local".into(),
             has_bom: false,
@@ -506,6 +699,7 @@ mod tests {
         let path = paths::canonicalize(&path).unwrap();
         state.allow_file(&path);
         let input = SaveInput {
+            keep_external: false,
             path: path.display().to_string(),
             content: "local".into(),
             has_bom: false,
