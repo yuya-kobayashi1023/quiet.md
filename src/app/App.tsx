@@ -1234,16 +1234,10 @@ export function App() {
 
   const onConflictDecided = useCallback(
     (outcome: ConflictOutcome, content: string | null) => {
-      if (outcome === "changed") {
-        // B 以降に外で変わった。差分を今のディスクの版で作り直し、選び直させる（AC-T-8）。
-        void openConflictDiff(CONFLICT_CHANGED_MESSAGE);
-        return;
-      }
-      // 失敗したときは閉じて、競合の banner に理由を見せる（原本も Editor も変えていない）。
-      setConflictView(null);
-      if (outcome !== "resolved") return;
-      // 部分的な取り込みは、原本に書けてから Editor に 1 回の変更として入れる（Ctrl+Z で決める前に戻せる）。
-      // content は書いたあとに読み直していないときだけ届く（decideConflict の apply）。今の本文と違えば流さない。
+      // 部分的な取り込みの結果が本文になったら、結果に関わらず Editor を同じ本文にそろえる（1 回の変更なので
+      // Ctrl+Z で決める前に戻せる）。書けたあとで競合に戻った（外で変わった・確かめられない）ときも、
+      // 本文と控えは結果なので、画面だけ古い本文のままにしない（PR #117 再々々レビュー P1）。
+      // content は読み直していないときだけ届く（decideConflict の apply）。今の本文と違えば流さない。
       const view = editorView.current;
       if (content != null && view && documentService.session?.text === content) {
         const { bodyOffset } = detectFrontmatter(content);
@@ -1253,6 +1247,15 @@ export function App() {
           view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body } });
         }
       }
+      if (outcome === "changed") {
+        // B 以降に外で変わった。差分を今のディスクの版で作り直し、選び直させる（AC-T-8）。
+        // 作り直しに失敗したら古い比較を閉じ、競合の banner に理由を残す（例外を外へ出さない）。
+        openConflictDiff(CONFLICT_CHANGED_MESSAGE).catch(() => setConflictView(null));
+        return;
+      }
+      // 失敗したときは閉じて、競合の banner に理由を見せる。
+      setConflictView(null);
+      if (outcome !== "resolved") return;
       // 決めたあとの通知は出さない。支援技術にだけ伝える（ADR-038 §3・AC-R-6）。
       notifyQuiet("競合を解決しました");
     },

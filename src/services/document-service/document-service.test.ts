@@ -691,63 +691,26 @@ describe("DocumentService", () => {
     expect(service.session?.text).toBe("mine");
   });
 
-  it.each(["keepMine", "partial"] as const)(
-    "#116: 書き込みのあと保存の応答が返る前に B が書き戻されたら（%s）、画面だけを保存済みにせず、ディスクの B に合わせる",
+  it.each(["keepMine", "partial", "save"] as const)(
+    "#116: 書き込みのあと保存の応答が返る前に同じ本文が書き戻されたら（%s）、保存済みにも黙った読み直しにもせず、書いた本文で競合にする",
     async (kind) => {
-      const service = new DocumentService();
-      await service.open("/notes/a.md");
-      service.edit("mine");
-      externalWrite("/notes/a.md", "B");
-      const b = await native.documentRevision("/notes/a.md");
-      await service.handleExternalChange("/notes/a.md", b);
-      const real = native.saveDocument;
-      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
-        // 1. 結果をディスクに書き、まだ応答を返さない。
-        const written = await real(input);
-        // 2. 外で B と同じ本文を書き戻し、その通知が先に届く。
-        vi.setSystemTime(Date.now() + 1000);
-        externalWrite("/notes/a.md", "B");
-        await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
-        // 3. 保存の応答を返す。
-        return written;
-      });
-
-      if (kind === "keepMine") await service.keepMine();
-      else {
-        const compare = (await service.openConflictCompare())!;
-        const decided = await service.decideConflict(compare.revision, { content: "結果" });
-        // 書いた結果は読み直しで置き換わった。古い結果を Editor に流さない。
-        expect(decided.apply).toBeNull();
-      }
-      await settle();
-
-      expect((await native.readDocument("/notes/a.md")).content).toBe("B");
-      expect(service.session?.text).toBe("B");
-      expect(service.session?.saveState).toBe("clean");
+      const { service, back, apply, written } = await saveWithWriteBack(kind, {});
+      expect((await native.readDocument("/notes/a.md")).content).toBe(back);
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem?.message).toBe(
+        "保存したあと、ファイルが外で変更されました。差分を見て、残す内容を選んでください。",
+      );
+      // 書いたばかりの本文を画面からも控えからも消さない。Editor にも同じ本文を入れる（部分決定の apply）。
+      expect(service.session?.text).toBe(written);
+      expect(recoveryState().live.map((r) => r.content)).toEqual([written]);
+      expect(apply).toBe(kind === "partial" ? written : null);
+      expect(service.store.get().incoming?.revision.contentHash).toBe(
+        (await native.documentRevision("/notes/a.md")).contentHash,
+      );
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY * 2);
+      expect((await native.readDocument("/notes/a.md")).content).toBe(back);
     },
   );
-
-  it("書き込みのあと保存の応答が返る前に、基準の本文が書き戻されたら（ふだんの保存）、画面だけを保存済みにしない", async () => {
-    const service = new DocumentService();
-    await service.open("/notes/a.md");
-    const base = (await native.readDocument("/notes/a.md")).content;
-    service.edit("新しい本文");
-    const real = native.saveDocument;
-    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
-      const written = await real(input);
-      vi.setSystemTime(Date.now() + 1000);
-      externalWrite("/notes/a.md", base);
-      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
-      return written;
-    });
-
-    await service.save();
-    await settle();
-
-    expect((await native.readDocument("/notes/a.md")).content).toBe(base);
-    expect(service.session?.text).toBe(base);
-    expect(service.session?.saveState).toBe("clean");
-  });
 
   it("書き込みの前に基準の本文が書き直されても（ふだんの保存）、保存は成功し、画面とディスクは新しい本文", async () => {
     const service = new DocumentService();
@@ -809,30 +772,78 @@ describe("DocumentService", () => {
     return { service, back, apply, written: kind === "save" ? "新しい本文" : kind === "keepMine" ? "mine" : "結果" };
   }
 
-  it.each(["keepMine", "partial", "save"] as const)(
-    "確かめられないとき: 応答のあとの版の再照合に失敗したら（%s）、覚えた通知で読み直し、保存済みにしない",
-    async (kind) => {
-      const { service, back, apply } = await saveWithWriteBack(kind, { revision: true });
-      expect((await native.readDocument("/notes/a.md")).content).toBe(back);
-      expect(service.session?.text).toBe(back);
-      expect(apply).toBeNull();
-    },
-  );
-
-  it.each(["keepMine", "partial", "save"] as const)(
-    "確かめられないとき: 再照合も読み直しも失敗したら（%s）、clean にせず競合にし、本文と控えを残す",
-    async (kind) => {
-      const { service, written, apply } = await saveWithWriteBack(kind, { revision: true, read: true });
+  it.each([
+    ["keepMine", false],
+    ["partial", false],
+    ["save", false],
+    ["keepMine", true],
+    ["partial", true],
+    ["save", true],
+  ] as const)(
+    "確かめられないとき: 応答のあとの版の再照合に失敗したら（%s・読み直しも失敗 %s）、clean にせず書いた本文で競合にし、控えを残す",
+    async (kind, read) => {
+      const { service, written, apply } = await saveWithWriteBack(kind, { revision: true, read });
       expect(service.session?.saveState).toBe("conflict");
       expect(service.session?.problem?.message).toBe(
-        "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見るか、もう一度選んでください。",
+        "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見て、残す内容を選んでください。",
       );
       expect(service.session?.text).toBe(written);
       expect(recoveryState().live.map((r) => r.content)).toEqual([written]);
-      expect(apply).toBeNull();
+      expect(apply).toBe(kind === "partial" ? written : null);
       // autosave も走らない（ディスクの書き戻しを上書きしない）。
       await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY * 2);
       expect(service.session?.saveState).toBe("conflict");
+    },
+  );
+
+  it.each(["keepMine", "save"] as const)(
+    "確かめているあいだに閉じても（%s）、確かめ終わるまで離れず、失敗したら競合と控えを残す",
+    async (kind) => {
+      const service = new DocumentService();
+      await service.open("/notes/a.md");
+      const base = (await native.readDocument("/notes/a.md")).content;
+      let back = base;
+      if (kind === "save") service.edit("新しい本文");
+      else {
+        service.edit("mine");
+        externalWrite("/notes/a.md", "B");
+        await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        back = "B";
+      }
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const real = native.saveDocument;
+      let closing: Promise<boolean> | null = null;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        const written = await real(input);
+        vi.setSystemTime(Date.now() + 1000);
+        externalWrite("/notes/a.md", back);
+        await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        // 再照合を止め、その間に閉じる操作を始める。
+        vi.spyOn(native, "documentRevision").mockImplementationOnce(async () => {
+          closing = service.close();
+          await gate;
+          throw new native.NativeError("IO_ERROR");
+        });
+        return written;
+      });
+      const saving = kind === "save" ? service.save() : service.keepMine();
+      for (let i = 0; i < 50 && !closing; i += 1) await vi.advanceTimersByTimeAsync(0);
+      expect(closing).not.toBeNull();
+      // 確かめている間は離れない（close は保存の完了を待っている）。
+      let left: boolean | null = null;
+      void closing!.then((v) => (left = v));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(left).toBeNull();
+      release();
+      await saving;
+      expect(await closing!).toBe(false);
+      expect(service.session?.saveState).toBe("conflict");
+      const written = kind === "save" ? "新しい本文" : "mine";
+      expect(service.session?.text).toBe(written);
+      expect(recoveryState().live.map((r) => r.content)).toEqual([written]);
     },
   );
 

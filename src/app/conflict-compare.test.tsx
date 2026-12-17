@@ -6,6 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import { App } from "./App";
 import { appCommands, type AppCommandActions } from "./AppCommandPalette";
 import { documentService } from "@/services/document-service";
@@ -210,6 +211,61 @@ describe("競合の差分（ADR-038）", () => {
     expect((document.activeElement as HTMLElement).closest(".compare-hunk")?.getAttribute("data-hunk")).toBe("1");
     await key(document.activeElement!, { key: "Escape" });
     expect(compare()).toBeNull();
+  });
+
+  it("書けたあとに確かめられず競合に戻っても、Editor・本文・控えを書いた結果にそろえ、追記も結果に足す", async () => {
+    await openConflictCompare();
+    const result = "# A\n前\n外部の一\n1\n2\n3\n4\n5\n6\n7\n8\n自分の二\n後";
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      // 書いたあと応答の前に外部の版が書き戻され、そのあとの再照合も読み直しもできない。
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      externalWrite(PATH, THEIRS);
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+      vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      return written;
+    });
+    await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
+    await click(button(compare()!, "この内容で決める"));
+    await until(() => compare() == null, "比べる画面が閉じる");
+
+    expect(documentService.session?.saveState).toBe("conflict");
+    expect(documentService.session?.text).toBe(result);
+    expect(recoveryState().live.map((r) => r.content)).toEqual([result]);
+    expect(conflictBanner()?.textContent).toContain("保存したあと、ファイルの今の内容を確かめられませんでした。");
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).not.toBe("競合を解決しました");
+    const view = EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(view.state.doc.toString()).toBe(result);
+    // 1 文字足すと、決める前の本文ではなく結果に足される。
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } });
+    });
+    await tick(50);
+    expect(documentService.session?.text).toBe(`${result}!`);
+  });
+
+  it("選び直しのための比べ直しに失敗しても、例外を外へ出さず、古い比較を閉じて競合の banner に戻る", async () => {
+    await openConflictCompare();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      externalWrite(PATH, "# A\nC の本文");
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+    });
+    // 決めると changed になり、App が比べ直しに行く。その読み込みを失敗させる。
+    let reads = 0;
+    vi.spyOn(native, "readDocument").mockImplementation(async () => {
+      reads += 1;
+      throw new native.NativeError("IO_ERROR");
+    });
+    await click(button(compare()!, "すべて自分の版"));
+    await until(() => compare() == null, "古い比較が閉じる");
+    expect(reads).toBeGreaterThan(0);
+    expect(conflictBanner()).not.toBeNull();
+    expect(documentService.session?.saveState).toBe("conflict");
+    expect((await native.documentRevision(PATH)).contentHash).toBeTruthy();
+    vi.mocked(native.readDocument).mockRestore();
   });
 
   it("P0: 部分的な取り込みのあと控えの削除待ちに外部の版で読み直したら、古い結果を Editor に流さず、autosave でも外部の版を上書きしない", async () => {

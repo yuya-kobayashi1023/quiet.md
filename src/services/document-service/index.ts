@@ -77,7 +77,8 @@ export type ConflictOutcome = "resolved" | "changed" | "unresolved";
 export interface ConflictDecision {
   outcome: ConflictOutcome;
   /**
-   * Editor に 1 回の変更として入れる本文（部分的な取り込みで原本に書いた結果）。
+   * Editor に 1 回の変更として入れる本文（部分的な取り込みで原本に書いた結果）。結果（outcome）に関わらず、
+   * 本文がこの結果になっていれば返す（書けたあとで競合に戻ったときも、Editor・本文・控えをそろえる）。
    * 書いたあとに外部変更で読み直した（Editor を作り直した）・本文が替わったときは null。古い結果を流さない（PR #117 レビュー P0）。
    */
   apply: string | null;
@@ -85,7 +86,9 @@ export interface ConflictDecision {
 
 /** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
 /** 保存のあとディスクを確かめられなかったときの banner の文言。保存済みとは扱わない。 */
-export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見るか、もう一度選んでください。";
+export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見て、残す内容を選んでください。";
+/** 保存のあと、応答が返る前に外で書き戻されたときの banner の文言。 */
+export const WRITTEN_BACK_MESSAGE = "保存したあと、ファイルが外で変更されました。差分を見て、残す内容を選んでください。";
 
 export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
@@ -162,6 +165,8 @@ export class DocumentService {
    * （書き込みのあとに同じ本文が書き戻されていたら外部変更として扱い直す。PR #117 再レビュー P1）。
    */
   private inFlight: { path: string; deferred: DiskRevision | null } | null = null;
+  /** 開いている文書の無いパスに届いた最後の通知。open() の読み込み中に届いた変更を取りこぼさない。 */
+  private unopened: { path: string; revision: DiskRevision } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -261,6 +266,7 @@ export class DocumentService {
     const request = ++this.openRequest;
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
+    this.unopened = null;
     const doc = await native.readDocument(path);
     const snapshot = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
@@ -296,6 +302,12 @@ export class DocumentService {
       },
       incoming: null,
     });
+    // 読み込みのあいだ（まだ文書が無いあいだ）に届いた通知が、読んだ版と違えば扱い直す（黙って古い本文を保存済みにしない）。
+    const missed = this.unopened as { path: string; revision: DiskRevision } | null;
+    this.unopened = null;
+    if (missed?.path === doc.path && !sameRevision(missed.revision, doc.revision)) {
+      await this.handleExternalChange(doc.path, missed.revision);
+    }
     return true;
   }
 
@@ -692,17 +704,56 @@ export class DocumentService {
         // 退避できた外部版は保存時の照合だけに使い、原稿の基準版にはしない。
         expectedRevision: backedUpRevision ?? session.revision,
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
-      }).finally(() => {
-        if (this.inFlight === flight) this.inFlight = null;
       });
       if (resolution && this.resolving?.path === session.path) this.resolving.saved = true;
 
+      // 応答待ちに「同じ本文・違う版」の通知を覚えていたら、書き込みのあとに書き戻されたかを確かめる。
+      // 確かめ終わるまで状態は saving のまま（離れられない。PR #117 再々々レビュー P1）。
+      // 版を読めなければ、違っていたのと同じに扱う（確かめていないのに保存済みにしない）。
+      // 確かめている間に届いた通知も覚え直し、新しく覚えたものが無くなるまで確かめる（状態を公開するまで inFlight を保つ）。
+      let after: { message: string; revision: DiskRevision } | null = null;
+      while (flight.deferred && !after) {
+        const deferred = flight.deferred;
+        flight.deferred = null;
+        const now = await native.documentRevision(session.path).catch(() => null);
+        if (!now) after = { message: UNVERIFIED_MESSAGE, revision: deferred };
+        else if (!sameRevision(now, revision)) after = { message: WRITTEN_BACK_MESSAGE, revision: now };
+      }
+      if (this.inFlight === flight) this.inFlight = null;
+
       const current = currentSave();
-      if (!current) return;
-      if (current.saveState === "conflict" || current.saveState === "missing") return;
+      if (!current || current.saveState === "missing") return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
       const textChanged = current.text !== (resolution?.content != null ? session.text : snapshot);
+      // 書けた結果（部分決定なら組み立てた本文）。保存中の追記があればそちらを残す。
+      const writtenText = resolution?.content != null && !textChanged ? snapshot : current.text;
+
+      // 書けたが、そのあと外で変わった・確かめられない・競合の通知が届いた。保存済みにせず、
+      // 書いた本文（と保存中の追記）で競合にし、Editor・本文・控えを同じ本文にそろえる。黙って読み直さない
+      // （読み直すと書いたばかりの本文が画面からもディスクからも消える）。
+      if (after || current.saveState === "conflict") {
+        const incoming = current.saveState === "conflict" ? this.store.get().incoming?.revision ?? after?.revision : after!.revision;
+        this.cancelAutosave();
+        this.store.set((prev) => ({
+          ...prev,
+          incoming: incoming ? { revision: incoming } : prev.incoming,
+          session: {
+            ...current,
+            text: writtenText,
+            saveState: "conflict",
+            problem:
+              current.saveState === "conflict" && current.problem
+                ? current.problem
+                : { kind: "conflict", message: after?.message ?? CONFLICT_CHANGED_MESSAGE },
+          },
+        }));
+        await this.queueRecovery(async () => {
+          const latest = this.session;
+          if (latest?.path === session.path) await this.writeSnapshot(latest.path, latest.text, latest.revision);
+        }).catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
+        return;
+      }
       const hasPending = this.hasPendingEditFor(current.path);
       const stillDirty = textChanged || hasPending;
       // 未同期分（pendingEdit）を除く session.text が保存完了していれば、
@@ -719,22 +770,6 @@ export class DocumentService {
         ...(resolution?.content != null && !textChanged ? { text: snapshot } : {}),
       });
 
-      // 応答前に覚えた通知が、書き込みのあとの書き戻しだったか。ディスクが書いた版のままでなければ、
-      // 今のディスクの版を外部変更として扱い直す（clean なら読み直し、dirty なら競合）。
-      // 確かめられない（版を読めない）ときも、違ったときと同じく安全側に倒す: 覚えた通知を外部変更として扱い直す。
-      // それも失敗したら（読み直せない）、保存済みにせず競合にして本文と控えを残す（PR #117 再々レビュー P1）。
-      if (flight.deferred) {
-        const deferred = flight.deferred;
-        const now = await native.documentRevision(session.path).catch(() => null);
-        if (!now || !sameRevision(now, revision)) {
-          const handled = await this.handleExternalChange(session.path, now ?? deferred).then(
-            () => true,
-            () => false,
-          );
-          if (!handled) await this.holdUnverified(session.path, now ?? deferred);
-        }
-      }
-
       if (textChanged) {
         this.scheduleAutosave();
       } else if (!stillDirty && this.session?.path === session.path && this.session.saveState === "clean") {
@@ -742,6 +777,7 @@ export class DocumentService {
         await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
+      if (this.inFlight?.path === session.path) this.inFlight = null;
       const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
       // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
       // 外部の版を履歴に残せなかったときは原本を書いていない。照合した B のまま競合へ戻す（ADR-038 §3）。
@@ -834,7 +870,10 @@ export class DocumentService {
    */
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
     const { session, incoming } = this.store.get();
-    if (!session || session.path !== path) return;
+    if (!session || session.path !== path) {
+      this.unopened = { path, revision };
+      return;
+    }
     // 同じ版に戻った通知も、再読込の開始後に届いたことが分かるようにする。
     this.lastNotification = { revision };
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
@@ -1017,31 +1056,10 @@ export class DocumentService {
     return {
       outcome,
       apply:
-        outcome === "resolved" && content != null && loadId === this.decidingLoadId && session?.text === content
+        content != null && loadId === this.decidingLoadId && session?.text === content
           ? content
           : null,
     };
-  }
-
-  /**
-   * 保存のあとディスクを確かめられなかった（読めない）。保存済みにせず競合にし、autosave を止めて、
-   * 今の本文を recovery snapshot に残す。利用者は banner から差分を見る・選び直す・再読込できる。
-   */
-  private async holdUnverified(path: string, revision: DiskRevision): Promise<void> {
-    const latest = this.session;
-    if (latest?.path !== path) return;
-    this.cancelAutosave();
-    this.store.set((prev) => ({
-      ...prev,
-      incoming: { revision },
-      session: prev.session
-        ? { ...prev.session, saveState: "conflict", problem: { kind: "conflict", message: UNVERIFIED_MESSAGE } }
-        : null,
-    }));
-    await this.queueRecovery(async () => {
-      const current = this.session;
-      if (current?.path === path) await this.writeSnapshot(path, current.text, current.revision);
-    }).catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
   }
 
   /** decideConflict を始めたときの loadId。書いたあとに読み直したら、組み立てた結果を Editor に入れない。 */
