@@ -22,11 +22,16 @@
 - **通知の静的検査（G-003）は場所を見る。** `direct_response_exception` は許可した関数（`notifyPdfDone`・`showReadingTime`）の中だけ、`legacy_info_only` は `scripts/notification-exceptions.json` のファイル名と 1 対 1、`actions` の無い `action_required` は `catch` 節か `.catch(...)` の引数の中だけ。Toast を別モジュールへ移したら、許可一覧と台帳の `file` も直す。`.then(成功, 失敗)` の第 2 引数は失敗経路と認められない。`.catch(...)` で書く。
 - **単体テストは遅延読み込みを待つ。** `act(() => vi.waitFor(...))` は act が React の描き直しを止めたまま待つので終わらない。`await act(async () => { await import("./X"); })` か `await act(() => Component.preload())` で読み込みを済ませてから確かめる（`TopBar.test.tsx`・`Sidebar.test.tsx`）。
 - **E2E で「先読みが済んだ」を待つときは、固定時間でなく User Timing の mark を待つ。** `preloadWhenIdle(..., "app")` は全部読み終えると `quiet:preloaded:app` を残す（`e2e/command-palette.spec.ts`）。resource timing だけを見ると、モジュールの評価前に進んで並列実行でまれに落ちる。
+- **ローカルで通ったのに、master を取り込むと超える** → 並行する PR が同じ予算を少しずつ使っている（#84 は 110.40 → 109.70 kB、#87 は 109.66 kB、#93 は 109.99 kB と、上限ぎりぎりが続いた）。
+  取り込んだあとに `check:bundle` をやり直し、PR 本文の数字を実測値に直す。遅延読み込みで減らせないデータ保全の修正などで正当に超えたときは、
+  理由と実測値を PR に書いて上限を上げる（#89 で 110 → 112 kB。#95 で 98.6 kB に減らして 110 kB に戻した）。黙って上げない。
+- **`lazy()` にした部品の CSS が効かなくなる** → CSS の import も一緒に遅れる。最初から要る要素（#87 の `moreMenu`）の CSS は元のファイルに import を残す。
+- **動的 import のあとに古い状態を使う** → `await` の間に文書やモードが変わる。読み込んだあとに対象（Read モードかどうか、今の本文）を取り直す（#84）。
 - 別のビルドを比べるために作業場を足すとき、`node_modules` を junction で共有した worktree を `git worktree remove --force` すると、junction の先（元の `node_modules`）の中身が消える。比べるビルドは `git stash` を使わず、WIP コミットと `git checkout <sha> -- src` で行う。
 
 ## 根拠
 
-- PR #95（Entry JS 111.47 kB → 98.6 kB、上限 112 kB → 110 kB）
+- PR #84（読了時間の動的 import）、#87（`SidebarContextMenus` の `lazy()`）、#89（上限を 112 kB に）、#95（Entry JS 111.47 kB → 98.6 kB、上限 112 kB → 110 kB）
 - `.specs/quality/guards.md` の G-010（バンドルサイズの上限）・G-003（通知の統一ルール）
 - `src/ui/preloadable.tsx`、`src/app/App.tsx::preloadWhenIdle`、`scripts/check-bundle-size.mjs::VENDOR_CHUNK_NAMES`
 - React の `lazy`: https://react.dev/reference/react/lazy
