@@ -849,8 +849,9 @@ impl History {
 
 fn maintenance_loop(rx: mpsc::Receiver<Job>, limits: Limits, io: Arc<Mutex<()>>) {
     while let Ok(first) = rx.recv() {
-        // 続けて届いた依頼は 1 回にまとめる。まとめた依頼で残した版はどれも消さない。
-        let mut root: Option<PathBuf> = None;
+        // 続けて届いた依頼は 1 回にまとめる。文書ごとの掃除では、まとめた依頼で残した版をどれも消さない。
+        // 全体の上限で守るのは最後に残した版だけ（まとめて守ると上限を超えたままになりうる）。
+        let mut latest: Option<(PathBuf, PathBuf)> = None;
         let mut by_dir: HashMap<PathBuf, (u64, Vec<PathBuf>)> = HashMap::new();
         let mut barriers = Vec::new();
         let mut job = Some(first);
@@ -860,23 +861,21 @@ fn maintenance_loop(rx: mpsc::Receiver<Job>, limits: Limits, io: Arc<Mutex<()>>)
                     if let Some(dir) = file.parent() {
                         let entry = by_dir.entry(dir.to_path_buf()).or_insert((now, Vec::new()));
                         entry.0 = entry.0.max(now);
-                        entry.1.push(file);
+                        entry.1.push(file.clone());
                     }
-                    root = Some(r);
+                    latest = Some((r, file));
                 }
                 Job::Barrier(done) => barriers.push(done),
             }
             job = rx.try_recv().ok();
         }
-        let mut protect = HashSet::new();
         for (dir, (now, files)) in by_dir {
             let _guard = io.lock().unwrap_or_else(|e| e.into_inner());
             let keep: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
             prune_recent(&dir, now, &limits, &keep);
-            protect.extend(files);
         }
-        if let Some(root) = root {
-            enforce_total_size(&root, limits.max_total_bytes, &protect);
+        if let Some((root, file)) = latest {
+            enforce_total_size(&root, limits.max_total_bytes, &HashSet::from([file]));
         }
         for done in barriers {
             let _ = done.send(());
