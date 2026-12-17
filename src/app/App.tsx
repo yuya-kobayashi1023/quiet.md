@@ -1506,22 +1506,24 @@ export function App() {
     [showToast],
   );
 
-  const retryExternalReload = useCallback(async (path: string) => {
+  const retryExternalReload = useCallback(async () => {
+    if (!externalChangeError) return;
+    // 同じパスでも次の失敗は別の警告。押した時点の警告だけを解消・更新する。
     try {
       // reloadFromDisk を直接呼ぶと、失敗後に打鍵した未保存の本文が確認なしに置き換わる。
       // 外部変更の通知として扱い直し、dirty なら競合バナーの明示的な選択に回す。
-      await documentService.retryExternalChange(path);
-      setExternalChangeError(null);
+      await documentService.retryExternalChange(externalChangeError.path);
+      setExternalChangeError((current) => (current === externalChangeError ? null : current));
     } catch (error) {
-      setExternalChangeError((current) => ({
-        path: documentService.session?.path ?? current?.path ?? "",
-        message:
-          error instanceof NativeError
-            ? `外部の変更を読み込めませんでした（${error.message}）。現在の表示は古い内容の可能性があります。`
-            : "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。",
-      }));
+      const message =
+        error instanceof NativeError
+          ? `外部の変更を読み込めませんでした（${error.message}）。現在の表示は古い内容の可能性があります。`
+          : "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。";
+      setExternalChangeError((current) =>
+        current === externalChangeError ? { ...current, message } : current,
+      );
     }
-  }, []);
+  }, [externalChangeError]);
 
   const problem = session?.problem ?? null;
   const problemActions = useMemo(() => {
@@ -1604,7 +1606,7 @@ export function App() {
       <ProblemBanner
         problem={{ message: externalChangeError.message }}
         actions={[
-          { label: "再読み込み", onClick: () => void retryExternalReload(externalChangeError.path) },
+          { label: "再読み込み", onClick: () => void retryExternalReload() },
           { label: "閉じる", onClick: () => setExternalChangeError(null) },
         ]}
       />
