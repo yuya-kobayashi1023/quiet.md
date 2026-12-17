@@ -1,5 +1,5 @@
 import { PALETTES, type AppSettings } from "@/services/settings-service";
-import { CheckIcon } from "@/ui/components/deferred-icons";
+import { CheckIcon } from "@/ui/components/icons";
 
 const MODES = [
   { id: "system", name: "システム", path: "M1.5 2.5h13v9h-13zM8 11.5v2.5m-3 0h6" },

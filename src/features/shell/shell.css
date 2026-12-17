@@ -292,6 +292,50 @@
   color: var(--text-muted);
 }
 
+/* Status bar 端の静かな一時インジケータ（約 2 秒・明度/不透明度遷移。ADR-036 §2.1 / §2.3）。 */
+.status-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  animation: status-cue-fade 2000ms var(--ease) both;
+}
+
+.status-cue::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+@keyframes status-cue-fade {
+  0% {
+    opacity: 0;
+    color: var(--text-subtle);
+  }
+  10% {
+    opacity: 1;
+    color: var(--text-primary);
+  }
+  75% {
+    opacity: 1;
+    color: var(--text-subtle);
+  }
+  100% {
+    opacity: 0;
+    color: var(--text-subtle);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-cue {
+    animation: none;
+    color: var(--text-primary);
+  }
+}
+
 /* ------------------------------------------------------------------ *
  * Empty state — 大きな illustration を置かない（ui-spec.md §14）
  * ------------------------------------------------------------------ */

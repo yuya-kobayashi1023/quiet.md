@@ -324,7 +324,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [x] AC-Q-1 フォーカスモード・タイプライターモード・集中表示は既定で off。ふだんの画面に切り替えのボタンが無い — 根拠: `e2e/focus-modes.spec.ts::AC-Q-1:`, `src/services/settings-service/theme.test.ts::3 つとも既定は off`
 - [x] AC-Q-2 コマンドパレットと設定（エディタ › 集中して書く）から、3 つを個別に切り替えられる — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e/focus-modes.spec.ts::AC-Q-2: 設定`
-- [x] AC-Q-3 F8 / F9 / Ctrl+Shift+. で切り替えられ、結果が Toast で返る — 根拠: `e2e/focus-modes.spec.ts::AC-Q-3:`, `src/features/shell/shortcuts.test.ts::F8 / F9 / Ctrl+Shift+. を切り替えへ対応させる`
+- [x] AC-Q-3 F8 / F9 / Ctrl+Shift+. で切り替えられ、Toast を出さずに静かな変化（Read モード等で本文が変わらないときは Status bar 端の約 2 秒表示）と支援技術向け通知で返る（ADR-036） — 根拠: `e2e/focus-modes.spec.ts::AC-Q-3:`, `src/features/shell/shortcuts.test.ts::F8 / F9 / Ctrl+Shift+. を切り替えへ対応させる`
 - [x] AC-Q-4 フォーカスモードでは、カーソルのある段落（ブロック）以外の行が `--text-subtle` で表示され、カーソルを移すと追従する — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `src/domain/document/focus-mode.test.ts::カーソルのある段落は複数行でも`, `src/features/editor/focus-typewriter.test.ts::カーソルの段落以外を薄め`
 - [x] AC-Q-5 薄めた文字は全配色の Light / Dark で背景に対して 4.5:1 以上あり、本文より薄い（本文とのコントラスト比が 1.4 倍以上） — 根拠: `src/ui/tokens/palettes.test.ts::フォーカスモードの薄めた文字が読めて`
 - [x] AC-Q-6 選択範囲と Find bar の検索ヒットの行は薄めない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-6:`, `src/domain/document/focus-mode.test.ts::選択範囲が段落をまたぐと`

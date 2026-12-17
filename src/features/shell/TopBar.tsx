@@ -218,6 +218,7 @@ export function StatusBar({
   countMode,
   lineEnding,
   tabWidth,
+  cue,
   onToggleCountMode,
 }: {
   line: number;
@@ -226,6 +227,7 @@ export function StatusBar({
   countMode: "characters" | "words";
   lineEnding: "lf" | "crlf";
   tabWidth: number;
+  cue?: readonly [seq: number, text: string] | null;
   onToggleCountMode: () => void;
 }) {
   return (
@@ -242,6 +244,11 @@ export function StatusBar({
         >
           {countMode === "characters" ? `${count} 文字` : `${count} words`}
         </button>
+        {cue ? (
+          <span key={cue[0]} className="status-cue" aria-hidden="true">
+            {cue[1]}
+          </span>
+        ) : null}
       </div>
       <div className="status-group">
         <span>UTF-8</span>

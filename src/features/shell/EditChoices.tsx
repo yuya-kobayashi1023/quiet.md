@@ -6,7 +6,7 @@
 
 import { useLayoutEffect, useRef } from "react";
 import type { EditMode } from "@/services/settings-service";
-import { CheckIcon } from "@/ui/components/deferred-icons";
+import { CheckIcon } from "@/ui/components/icons";
 import { ViewIcon } from "./ViewIcon";
 
 const EDIT_MODES = [

@@ -17,12 +17,22 @@ import * as native from "@/services/native-bridge";
 
 export interface SidebarActionDeps {
   showToast: ShowToast;
+  notifyQuiet: (msg: string, cue?: string | true, paths?: readonly string[]) => void;
   openDocument: (doc: DocumentSummary) => Promise<boolean>;
   beginRename: (title: string) => void;
   openPath: (path: string) => Promise<boolean>;
   openWorkspacePath: (path: string) => Promise<void>;
   openWorkspaceEntry: (entry: WorkspaceEntry) => Promise<void>;
   clearSelection: () => void;
+}
+
+async function copyPath(
+  deps: SidebarActionDeps,
+  text: string,
+  paths?: readonly string[],
+): Promise<void> {
+  await navigator.clipboard.writeText(text);
+  deps.notifyQuiet("パスをコピーしました", true, paths);
 }
 
 export async function runWorkspaceAction(
@@ -40,8 +50,7 @@ export async function runWorkspaceAction(
         await native.openWorkspaceInNewWindow(entry.path);
         break;
       case "copy-path":
-        await navigator.clipboard.writeText(entry.path);
-        showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
+        await copyPath(deps, entry.path);
         break;
       case "reveal":
         await native.revealPath(entry.path);
@@ -75,14 +84,14 @@ export async function runFileAction(
       case "rename":
         if (await deps.openDocument(doc)) deps.beginRename(doc.title);
         break;
-      case "duplicate":
-        await native.duplicateDocument(doc.path);
+      case "duplicate": {
+        const duplicatedPath = await native.duplicateDocument(doc.path);
         await workspaceService.refresh();
-        showToast({ urgency: "legacy_info_only", message: `${doc.filename} を複製しました` });
+        deps.notifyQuiet(`${doc.filename} を複製しました`, undefined, [duplicatedPath]);
         break;
+      }
       case "copy-path":
-        await navigator.clipboard.writeText(doc.path);
-        showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
+        await copyPath(deps, doc.path, [doc.path]);
         break;
       case "reveal":
         await native.revealInFileManager(doc.path);
@@ -102,18 +111,15 @@ export async function runFileAction(
         break;
       case "restore":
         await workspaceService.setArchived([doc.relativePath], false);
-        showToast({ urgency: "legacy_info_only", message: `${doc.filename} を戻しました` });
+        deps.notifyQuiet(`${doc.filename} を戻しました`, undefined, [doc.relativePath]);
         break;
       case "pin":
         await workspaceService.setPinned([doc.relativePath], true);
-        showToast({ urgency: "legacy_info_only", message: `${doc.filename} をピン止めしました` });
+        deps.notifyQuiet(`${doc.filename} をピン止めしました`, undefined, [doc.relativePath]);
         break;
       case "unpin":
         await workspaceService.setPinned([doc.relativePath], false);
-        showToast({
-          urgency: "legacy_info_only",
-          message: `${doc.filename} のピン止めを外しました`,
-        });
+        deps.notifyQuiet(`${doc.filename} のピン止めを外しました`, undefined, [doc.relativePath]);
         break;
     }
   } catch (error) {
@@ -156,25 +162,19 @@ export async function runMultiAction(
       case "restore": {
         const targets = paths.filter((path) => workspaceService.isArchived(path));
         await workspaceService.setArchived(targets, false);
-        showToast({ urgency: "legacy_info_only", message: `${targets.length} 件を戻しました` });
+        deps.notifyQuiet(`${targets.length} 件を戻しました`, undefined, targets);
         break;
       }
       case "pin": {
         const targets = paths.filter((path) => !workspaceService.isPinned(path));
         await workspaceService.setPinned(targets, true);
-        showToast({
-          urgency: "legacy_info_only",
-          message: `${targets.length} 件をピン止めしました`,
-        });
+        deps.notifyQuiet(`${targets.length} 件をピン止めしました`, undefined, targets);
         break;
       }
       case "unpin": {
         const targets = paths.filter((path) => workspaceService.isPinned(path));
         await workspaceService.setPinned(targets, false);
-        showToast({
-          urgency: "legacy_info_only",
-          message: `${targets.length} 件のピン止めを外しました`,
-        });
+        deps.notifyQuiet(`${targets.length} 件のピン止めを外しました`, undefined, targets);
         break;
       }
       case "copy-path": {
@@ -183,8 +183,7 @@ export async function runMultiAction(
           const doc = documents.find((d) => d.relativePath === path);
           return doc ? [doc.path] : [];
         });
-        await navigator.clipboard.writeText(full.join("\n"));
-        showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
+        await copyPath(deps, full.join("\n"), paths);
         break;
       }
     }
@@ -239,8 +238,7 @@ export async function runRecentAction(
         break;
       }
       case "copy-path":
-        await navigator.clipboard.writeText(file.path);
-        showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
+        await copyPath(deps, file.path, [file.path]);
         break;
       case "reveal":
         // Reveal は Workspace 内か、明示的に開いたファイルにしか使えない。

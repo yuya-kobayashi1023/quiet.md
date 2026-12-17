@@ -10,12 +10,14 @@
 
 import { useEffect, useRef } from "react";
 import type { DocumentProblem } from "@/domain/document/types";
-import { WarningIcon } from "@/ui/components/icons";
+import { CheckIcon, WarningIcon } from "@/ui/components/icons";
 import "./banner.css";
 
 export interface BannerAction {
   label: string;
   onClick: () => void;
+  /** 完了後のローカルフィードバック文言（例: コピー保存完了。ADR-036）。 */
+  done?: string;
 }
 
 /**
@@ -29,15 +31,8 @@ export type ToastUrgency =
   | "data_risk_supplement"
   | "direct_response_exception";
 
-/**
- * 段階移行中の既存過剰通知 13 件だけを通す一時型（ADR-036 §2.2(A) / §3.2）。
- * `scripts/notification-exceptions.json` に登録された箇所のみ `check-drift` が許可する。
- * 13 件の是正が完了し台帳が 0 件になったら、この一時型ごと削除する。
- */
-export type LegacyToastUrgency = "legacy_info_only";
-
 export interface ToastRequest {
-  urgency: ToastUrgency | LegacyToastUrgency;
+  urgency: ToastUrgency;
   message: string;
   actions?: BannerAction[];
 }
@@ -59,8 +54,20 @@ export function ProblemBanner({
         <p className="banner-message">{problem.message}</p>
         <div className="banner-actions">
           {actions.map((action) => (
-            <button key={action.label} type="button" onClick={action.onClick}>
-              {action.label}
+            <button
+              key={action.label}
+              type="button"
+              className={action.done ? "is-done" : undefined}
+              onClick={action.onClick}
+            >
+              {action.done ? (
+                <>
+                  <CheckIcon className="banner-action-check" />
+                  {action.done}
+                </>
+              ) : (
+                action.label
+              )}
             </button>
           ))}
         </div>
@@ -112,6 +119,18 @@ export function Toast({
           {action.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+/**
+ * 視覚ノイズを出さずに支援技術へだけ伝える単一のライブリージョン（ADR-036 §2.3）。
+ * 集中表示（zenMode）で Status bar が隠れても機能するよう、App 外側に常設する。
+ */
+export function QuietStatus({ message, seq }: { message: string; seq: number }) {
+  return (
+    <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {message ? <span key={seq}>{message}</span> : null}
     </div>
   );
 }

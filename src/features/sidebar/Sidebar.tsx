@@ -71,6 +71,8 @@ interface SidebarProps {
   compact: boolean;
   /** ファイル行の右端に作成日時を添える（ADR-019 §4）。Recent には出さない。 */
   showCreatedAt: boolean;
+  /** 静かなトーン遷移を当てる対象パス（ADR-036）。 */
+  flash?: readonly string[];
   onToggleCollapsed: () => void;
   onSelect: (doc: DocumentSummary) => void;
   onSelectionChange: (selection: SidebarSelection) => void;
@@ -106,6 +108,7 @@ function FileRow({
   row,
   active,
   selected,
+  flash,
   saveState,
   showCreatedAt,
   onFileClick,
@@ -114,6 +117,7 @@ function FileRow({
   row: Extract<TreeRow, { kind: "file" }>;
   active: boolean;
   selected: boolean;
+  flash?: boolean;
   saveState: SaveState;
   showCreatedAt: boolean;
   onFileClick: (doc: DocumentSummary, click: SelectionClick) => void;
@@ -127,7 +131,7 @@ function FileRow({
         type="button"
         className={`tree-row tree-row--file${active ? " is-active" : ""}${
           selected ? " is-selected" : ""
-        }`}
+        }${flash ? " is-quiet-flash" : ""}`}
         style={{ paddingLeft: `${8 + row.depth * 13}px` }}
         aria-current={active ? "true" : undefined}
         // Shift+クリックの前に、行をまたぐ文字選択が始まらないようにする。
@@ -165,6 +169,7 @@ function Section({
   rows,
   activePath,
   selectedPaths,
+  flash,
   saveState,
   showCreatedAt,
   onFileClick,
@@ -177,6 +182,7 @@ function Section({
   rows: TreeRow[];
   activePath: string | null;
   selectedPaths: ReadonlySet<string>;
+  flash?: readonly string[];
   saveState: SaveState;
   showCreatedAt: boolean;
   onFileClick: (doc: DocumentSummary, click: SelectionClick) => void;
@@ -244,6 +250,10 @@ function Section({
               row={row}
               active={row.document.path === activePath}
               selected={selectedPaths.has(row.document.relativePath)}
+              flash={
+                flash?.includes(row.document.path) ||
+                flash?.includes(row.document.relativePath)
+              }
               saveState={saveState}
               showCreatedAt={showCreatedAt}
               onFileClick={onFileClick}
@@ -272,6 +282,7 @@ export function Sidebar(props: SidebarProps) {
     collapsed,
     compact,
     showCreatedAt,
+    flash,
     onToggleCollapsed,
     onSelect,
     onSelectionChange,
@@ -484,6 +495,7 @@ export function Sidebar(props: SidebarProps) {
           rows={notes}
           activePath={activePath}
           selectedPaths={selectedSet}
+          flash={flash}
           saveState={saveState}
           showCreatedAt={showCreatedAt}
           onFileClick={onFileClick}
@@ -503,6 +515,7 @@ export function Sidebar(props: SidebarProps) {
         rows={archiveRows}
         activePath={activePath}
         selectedPaths={selectedSet}
+        flash={flash}
         saveState={saveState}
         showCreatedAt={showCreatedAt}
         onFileClick={onFileClick}
@@ -533,6 +546,7 @@ export function Sidebar(props: SidebarProps) {
                 recents={recents}
                 expanded={recentExpanded}
                 activePath={activePath}
+                flash={flash}
                 saveState={saveState}
                 onToggleExpanded={() => setRecentExpanded((expanded) => !expanded)}
                 onSelect={onSelectRecent}

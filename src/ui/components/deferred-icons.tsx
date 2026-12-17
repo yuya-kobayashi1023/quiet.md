@@ -14,12 +14,6 @@ export const CopyIcon = ({ className }: IconProps) => (
   </svg>
 );
 
-export const CheckIcon = ({ className }: IconProps) => (
-  <svg {...box} className={className}>
-    <path d="m3.5 8.5 3 3 6-7" />
-  </svg>
-);
-
 export const ArrowUpIcon = ({ className }: IconProps) => (
   <svg {...box} className={className}>
     <path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7" />

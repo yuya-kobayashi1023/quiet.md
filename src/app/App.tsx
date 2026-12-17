@@ -31,6 +31,7 @@ import type { SearchHit } from "@/features/search/SearchAllPanel";
 import type { TableTarget } from "@/features/editor/table-edit";
 import {
   ProblemBanner,
+  QuietStatus,
   Toast,
   type ShowToast,
   type ToastState,
@@ -70,7 +71,7 @@ import * as native from "@/services/native-bridge";
 import { NativeError } from "@/domain/document/errors";
 import { resolveShortcut } from "@/features/shell/shortcuts";
 import {
-  FOCUS_TOGGLES,
+  focusToggleFeedback,
   sidebarToggle,
   type FocusToggle,
 } from "@/features/shell/focus-toggles";
@@ -135,6 +136,21 @@ const SyncScroll = lazy(() =>
 const EditorContextMenu = lazy(() =>
   import("@/features/editor/EditorContextMenu").then((m) => ({ default: m.EditorContextMenu })),
 );
+
+const COPY_SAVED_MSG = "コピーを保存しました";
+const OPEN_FILE_ERR = "ファイルを開けません";
+const OPEN_FOLDER_ERR = "フォルダを開けません";
+
+const errorMessage = (error: unknown, fallback = "操作に失敗しました"): string =>
+  error instanceof NativeError ? error.message : fallback;
+
+type QuietTuple = readonly [
+  seq: number,
+  srMessage: string,
+  statusCue?: string,
+  flashPaths?: readonly string[],
+  bannerCopyPath?: string,
+];
 
 function useStore<T>(store: { get: () => T; subscribe: (fn: () => void) => () => void }): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -201,6 +217,9 @@ export function App() {
   const [pdfExport, setPdfExport] = useState<{ path: string } | null>(null);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [quiet, setQuiet] = useState<QuietTuple | null>(null);
+  const quietSeq = useRef(0);
+  const quietTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
   const [externalChangeError, setExternalChangeError] = useState<{
     path: string;
@@ -259,16 +278,40 @@ export function App() {
 
   useEffect(
     () =>
-      preloadWhenIdle([
-        CommandPalette.preload,
-        FindBar.preload,
-        SearchAllPanel.preload,
-        SettingsModal.preload,
-        TableDialog.preload,
-        MoreMenu.preload,
-        loadDeferredEditing,
-        loadSidebarActions,
-      ], "app"),
+      preloadWhenIdle(
+        [
+          CommandPalette.preload,
+          FindBar.preload,
+          SearchAllPanel.preload,
+          SettingsModal.preload,
+          TableDialog.preload,
+          MoreMenu.preload,
+          loadDeferredEditing,
+          loadSidebarActions,
+        ],
+        "app",
+      ),
+    [],
+  );
+
+  /** 緊急でない完了・切替の静かなフィードバック（ADR-036）。約 2 秒で自動消去する。 */
+  const notifyQuiet = useCallback(
+    (msg: string, cue?: string | true, paths?: readonly string[], copyPath?: string) => {
+      if (quietTimer.current) clearTimeout(quietTimer.current);
+      const seq = ++quietSeq.current;
+      setQuiet([seq, msg, cue === true ? msg : cue, paths, copyPath]);
+      quietTimer.current = setTimeout(() => {
+        quietTimer.current = null;
+        setQuiet(null);
+      }, 2000);
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (quietTimer.current) clearTimeout(quietTimer.current);
+    },
     [],
   );
 
@@ -375,7 +418,7 @@ export function App() {
           if (!forgetMissingWorkspace(owner, error)) {
             showToast({
               urgency: "action_required",
-              message: error instanceof NativeError ? error.message : "フォルダを開けません",
+              message: errorMessage(error, OPEN_FOLDER_ERR),
             });
           }
         }
@@ -427,7 +470,7 @@ export function App() {
           // 関連付けから開いたファイルが無い・読めない場合。黙って空の画面にしない。
           showToast({
             urgency: "action_required",
-            message: error instanceof NativeError ? error.message : "ファイルを開けません",
+            message: errorMessage(error, OPEN_FILE_ERR),
           });
         });
         return;
@@ -468,7 +511,7 @@ export function App() {
           await openFileTarget(target.path).catch((error: unknown) => {
             showToast({
               urgency: "action_required",
-              message: error instanceof NativeError ? error.message : "ファイルを開けません",
+              message: errorMessage(error, OPEN_FILE_ERR),
             });
           });
         })();
@@ -744,7 +787,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+        message: errorMessage(error, OPEN_FILE_ERR),
       });
       return false;
     }
@@ -774,7 +817,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+        message: errorMessage(error, OPEN_FILE_ERR),
       });
     }
   }, [openPath, showToast]);
@@ -799,7 +842,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "作成できません",
+        message: errorMessage(error, "作成できません"),
       });
     }
   }, [beginRename, openDocument, showToast, workspace.snapshot]);
@@ -833,7 +876,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "フォルダを開けません",
+        message: errorMessage(error, OPEN_FOLDER_ERR),
       });
     }
   }, [openWorkspacePath, showToast]);
@@ -851,7 +894,7 @@ export function App() {
         if (forgetMissingWorkspace(entry, error)) return;
         showToast({
           urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "フォルダを開けません",
+          message: errorMessage(error, OPEN_FOLDER_ERR),
         });
       }
     },
@@ -875,7 +918,7 @@ export function App() {
       setTitleError(null);
     } catch (error) {
       // 失敗したら元の名前へ戻す（AC-N）。
-      setTitleError(error instanceof NativeError ? error.message : "名前を変更できません");
+      setTitleError(errorMessage(error, "名前を変更できません"));
     }
   }, [session, titleDraft]);
 
@@ -950,6 +993,7 @@ export function App() {
   ) => {
     const deps: SidebarActionDeps = {
       showToast,
+      notifyQuiet,
       openDocument,
       beginRename,
       openPath,
@@ -1009,17 +1053,17 @@ export function App() {
    * Commands / Shortcuts（U-029）
    * ---------------------------------------------------------------- */
 
-  /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034）。結果は Toast で短く返す。 */
+  /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034 / ADR-036）。Toast は使わない。 */
   const toggleFocusSetting = useCallback(
     (key: FocusToggle) => {
-      const next = !settingsService.get()[key];
+      const current = settingsService.get();
+      const next = !current[key];
       settingsService.update({ [key]: next });
-      showToast({
-        urgency: "legacy_info_only",
-        message: `${FOCUS_TOGGLES[key].label}を${next ? "オン" : "オフ"}にしました`,
-      });
+      notifyQuiet(
+        ...focusToggleFeedback(key, next, current.viewMode, documentService.session != null),
+      );
     },
-    [showToast],
+    [notifyQuiet],
   );
 
   /** Ctrl+B / サイドバーの表示切替。集中表示中なら、集中表示を解いてサイドバーを一覧まで開く（ADR-034）。 */
@@ -1137,7 +1181,7 @@ export function App() {
       } catch (error) {
         showToast({
           urgency: "data_risk_supplement",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+          message: errorMessage(error),
         });
       }
     },
@@ -1162,32 +1206,38 @@ export function App() {
   }, []);
 
   const problem = session?.problem ?? null;
+  const copySaved = quiet?.[4] === sessionPath && sessionPath != null;
   const problemActions = useMemo(() => {
     if (!problem || !sessionPath) return [];
     const copy = () =>
       void handleProblem(async () => {
         const current = documentService.session;
         if (current && (await saveCopy(current))) {
-          showToast({ urgency: "legacy_info_only", message: "コピーを保存しました" });
+          notifyQuiet(COPY_SAVED_MSG, undefined, undefined, current.path);
         }
       });
+    const copyAction = (label: string) => ({
+      label,
+      onClick: copy,
+      done: copySaved ? COPY_SAVED_MSG : undefined,
+    });
     const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
     switch (problem.kind) {
       case "conflict":
         return [
           { label: "自分の変更を残す", onClick: () => void handleProblem(() => documentService.keepMine()) },
           { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
-          { label: "コピーを保存…", onClick: copy },
+          copyAction("コピーを保存…"),
         ];
       case "save_error":
         return [
           { label: "再試行", onClick: () => void documentService.retry() },
-          { label: "名前を付けて保存…", onClick: copy },
+          copyAction("名前を付けて保存…"),
           close,
         ];
       case "missing":
         return [
-          { label: "コピーを保存…", onClick: copy },
+          copyAction("コピーを保存…"),
           close,
         ];
       // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
@@ -1215,7 +1265,7 @@ export function App() {
         ];
       }
     }
-  }, [problem, sessionPath, closeDocument, handleProblem, showToast]);
+  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast]);
 
   const closeGuardBanner = closeGuardError ? (
     <ProblemBanner
@@ -1270,6 +1320,7 @@ export function App() {
           collapsed={settings.sidebarCollapsed}
           compact={settings.compactSidebar}
           showCreatedAt={settings.showCreatedAt}
+          flash={quiet?.[3]}
           onToggleCollapsed={() =>
             settingsService.update({ sidebarCollapsed: !settings.sidebarCollapsed })
           }
@@ -1530,6 +1581,7 @@ export function App() {
             countMode={settings.countMode}
             lineEnding={session?.lineEnding ?? "lf"}
             tabWidth={settings.tabWidth}
+            cue={quiet?.[2] ? [quiet[0], quiet[2]] : null}
             onToggleCountMode={() =>
               settingsService.update({
                 countMode: settings.countMode === "characters" ? "words" : "characters",
@@ -1552,6 +1604,7 @@ export function App() {
         </Suspense>
       ) : null}
 
+      <QuietStatus message={quiet?.[1] ?? ""} seq={quiet?.[0] ?? 0} />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {closeDialog}
 

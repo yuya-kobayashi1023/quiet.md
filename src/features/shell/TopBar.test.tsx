@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { TopBar } from "./TopBar";
+import { StatusBar, TopBar } from "./TopBar";
 
 it("Live の選択メニューをキーボード操作でき、Split / Read も直接選べる", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -57,6 +57,51 @@ it("Live の選択メニューをキーボード操作でき、Split / Read も�
     act(() => split!.click());
     act(() => read!.click());
     expect(onViewMode.mock.calls).toEqual([["split"], ["read"]]);
+  } finally {
+    act(() => root.unmount());
+    parent.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("StatusBar は一時インジケータが渡されたときだけ端に静かな文字を描画し、通常時は何も足さない（ADR-036）", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const parent = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(parent);
+  try {
+    act(() =>
+      root.render(
+        <StatusBar
+          line={1}
+          column={1}
+          count={10}
+          countMode="characters"
+          lineEnding="lf"
+          tabWidth={2}
+          cue={null}
+          onToggleCountMode={vi.fn()}
+        />,
+      ),
+    );
+    expect(parent.querySelector(".status-cue")).toBeNull();
+
+    act(() =>
+      root.render(
+        <StatusBar
+          line={1}
+          column={1}
+          count={10}
+          countMode="characters"
+          lineEnding="lf"
+          tabWidth={2}
+          cue={[1, "フォーカスモード オン"]}
+          onToggleCountMode={vi.fn()}
+        />,
+      ),
+    );
+    const cue = parent.querySelector<HTMLElement>(".status-cue");
+    expect(cue?.textContent).toBe("フォーカスモード オン");
+    expect(cue?.getAttribute("aria-hidden")).toBe("true");
   } finally {
     act(() => root.unmount());
     parent.remove();

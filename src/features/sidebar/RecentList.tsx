@@ -20,12 +20,14 @@ import { SaveDot } from "./SaveDot";
 function RecentRow({
   file,
   active,
+  flash,
   saveState,
   onSelect,
   onContextMenu,
 }: {
   file: RecentFile;
   active: boolean;
+  flash?: boolean;
   saveState: SaveState;
   onSelect: (file: RecentFile) => void;
   onContextMenu: (file: RecentFile, position: { x: number; y: number }) => void;
@@ -36,7 +38,9 @@ function RecentRow({
     <>
       <button
         type="button"
-        className={`tree-row tree-row--file${active ? " is-active" : ""}`}
+        className={`tree-row tree-row--file${active ? " is-active" : ""}${
+          flash ? " is-quiet-flash" : ""
+        }`}
         style={{ paddingLeft: "8px" }}
         aria-current={active ? "true" : undefined}
         onClick={() => onSelect(file)}
@@ -61,6 +65,7 @@ export function RecentList({
   recents,
   expanded,
   activePath,
+  flash,
   saveState,
   onToggleExpanded,
   onSelect,
@@ -70,6 +75,7 @@ export function RecentList({
   /** More で全件を出しているか。Sidebar が持つ（区分を畳み直しても保つ）。 */
   expanded: boolean;
   activePath: string | null;
+  flash?: readonly string[];
   saveState: SaveState;
   onToggleExpanded: () => void;
   onSelect: (file: RecentFile) => void;
@@ -83,6 +89,7 @@ export function RecentList({
             key={file.path}
             file={file}
             active={file.path === activePath}
+            flash={flash?.includes(file.path)}
             saveState={saveState}
             onSelect={onSelect}
             onContextMenu={onContextMenu}

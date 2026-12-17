@@ -51,7 +51,9 @@ test("AC-Q-2 AC-Q-4 AC-Q-14: コマンドパレットからフォーカスモー
   await expect(app.dirtyDot).toHaveCount(0);
 
   await runCommand(app, page, "フォーカスモードの切替");
-  await expect(app.toast).toContainText("フォーカスモードをオンにしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toHaveCount(0);
+  await expect(app.srStatus).toContainText("フォーカスモードをオンにしました");
   await expect(dimmedLines(page).first()).toBeVisible();
 
   const bright = page.locator(".cm-line:not(.cm-focus-dim)", { hasText: "段落 4" });
@@ -94,18 +96,23 @@ test("AC-Q-2: 設定（エディタ › 集中して書く）からも個別に�
   await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(0);
 });
 
-test("AC-Q-3: F8 / F9 / Ctrl+Shift+. で切り替え、結果を Toast で返す", async ({ app, page }) => {
+test("AC-Q-3: F8 / F9 / Ctrl+Shift+. で切り替え、Toast を出さず静かに伝える（Read モード時は Status bar 端に約 2 秒表示）", async ({ app, page }) => {
   await app.editor.click();
   await page.keyboard.press("F8");
-  await expect(app.toast).toContainText("フォーカスモードをオンにしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toHaveCount(0);
+  await expect(app.srStatus).toContainText("フォーカスモードをオンにしました");
   await expect(dimmedLines(page).first()).toBeAttached();
 
   await page.keyboard.press("F9");
-  await expect(app.toast).toContainText("タイプライターモードをオンにしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toHaveCount(0);
+  await expect(app.srStatus).toContainText("タイプライターモードをオンにしました");
   await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(1);
 
   await page.keyboard.press("Control+Shift+Period");
-  await expect(app.toast).toContainText("集中表示をオンにしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("集中表示をオンにしました");
   await expect(page.locator(".app")).toHaveAttribute("data-zen", "true");
 
   await page.keyboard.press("F8");
@@ -114,6 +121,15 @@ test("AC-Q-3: F8 / F9 / Ctrl+Shift+. で切り替え、結果を Toast で返す
   await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(0);
   await page.keyboard.press("Control+Shift+Period");
   await expect(page.locator(".app")).not.toHaveAttribute("data-zen", /.*/);
+
+  // Read モード中など本文の見た目が変わらない切替に限り、Status bar 端に約 2 秒間だけ静かに表示する（ADR-036 方針 2）。
+  await app.viewTab("Read").click();
+  await expect(app.preview).toBeVisible();
+  await page.keyboard.press("F8");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toContainText("フォーカスモード オン");
+  await expect(app.srStatus).toContainText("フォーカスモードをオンにしました");
+  await expect(app.statusCue).toHaveCount(0, { timeout: 4000 });
 });
 
 test("AC-Q-6: 検索ヒット（選択範囲）の行は薄めない", async ({ app, page }) => {

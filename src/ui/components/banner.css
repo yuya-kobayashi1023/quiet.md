@@ -53,14 +53,33 @@
 }
 
 .banner-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--accent-text);
   font-size: 12px;
   border-bottom: 1px solid transparent;
-  transition: border-color var(--duration-hover) var(--ease);
+  transition:
+    color var(--duration-active) var(--ease),
+    border-color var(--duration-hover) var(--ease);
 }
 
 .banner-actions button:hover {
   border-bottom-color: var(--accent-text);
+}
+
+.banner-actions button.is-done {
+  color: var(--success);
+}
+
+.banner-action-check {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /*

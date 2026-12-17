@@ -39,6 +39,8 @@ test("AC-N-10: Archive 区分から Restore できる", async ({ app, page }) =>
 
   await expect(app.noteRow("2026-archive-sample.md")).toBeVisible();
   await expect(app.archiveRow("2026-archive-sample.md")).toHaveCount(0);
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("2026-archive-sample.md を戻しました");
 });
 
 test("AC-B-24: Archive 内のノートを開くと Archive 区分が開いたまま、その文書が表示される", async ({ app, page }) => {
@@ -63,9 +65,13 @@ test("ADR-020: ピン止めすると区分の先頭へ寄り、外すと元の�
   await page.getByRole("menuitem", { name: "ピン止め", exact: true }).click();
   await expect(app.noteRow("editor-principles.md").locator(".tree-pin")).toBeVisible();
   await expect(fileLabels.first()).toHaveText("editor-principles.md");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("editor-principles.md をピン止めしました");
 
   await app.noteRow("editor-principles.md").click({ button: "right" });
   await page.getByRole("menuitem", { name: "ピン止めを外す" }).click();
   await expect(app.noteRow("editor-principles.md").locator(".tree-pin")).toHaveCount(0);
   await expect(fileLabels).toHaveText(before);
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("editor-principles.md のピン止めを外しました");
 });

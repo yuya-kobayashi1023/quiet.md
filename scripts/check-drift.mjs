@@ -738,15 +738,22 @@ exceptions.forEach((e, i) => {
 //   - alert / confirm / prompt 呼び出しを禁止する
 //   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
 //   - direct_response_exception は固定 2 箇所の許可リスト（PrintSheet.tsx の notifyPdfDone・AppCommandPalette.tsx の showReadingTime）に限定する
-//   - legacy_info_only は縮小専用許可台帳（scripts/notification-exceptions.json）と 1 対 1 照合し、未使用を残さない
+//   - info_only / legacy_info_only の Toast は全面禁止とし、scripts/notification-exceptions.json は空配列 [] のまま維持する
 //   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
 //   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
 {
   const NOTIFICATION_EXCEPTIONS_FILE = 'scripts/notification-exceptions.json';
-  const notificationExceptions = exists(NOTIFICATION_EXCEPTIONS_FILE)
-    ? JSON.parse(read(NOTIFICATION_EXCEPTIONS_FILE))
-    : [];
-  const usedNotificationExceptions = new Set();
+  if (exists(NOTIFICATION_EXCEPTIONS_FILE)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(read(NOTIFICATION_EXCEPTIONS_FILE));
+    } catch {
+      parsed = null;
+    }
+    if (!Array.isArray(parsed) || parsed.length > 0) {
+      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: 移行完了済みのため空配列 [] でなければならない（legacy_info_only / info_only 例外は再追加禁止。ADR-036 §3.2、G-003）`);
+    }
+  }
 
   const DIRECT_RESPONSE_ALLOWLIST = [
     // どちらも遅延読み込みのモジュールにある（Entry JS に置かない。#95）。
@@ -783,7 +790,6 @@ exceptions.forEach((e, i) => {
     'action_required',
     'data_risk_supplement',
     'direct_response_exception',
-    'legacy_info_only',
   ]);
   const BANNED_DIALOG_APIS = new Set(['alert', 'confirm', 'prompt']);
   const GLOBAL_DIALOG_RECEIVERS = new Set(['window', 'globalThis', 'self']);
@@ -794,13 +800,6 @@ exceptions.forEach((e, i) => {
     node && (node.type === 'Literal' || node.type === 'StringLiteral') && typeof node.value === 'string'
       ? node.value
       : null;
-
-  const messageKeyOf = (node, source) => {
-    const str = staticStringOf(node);
-    if (str !== null) return str;
-    if (node?.type === 'TemplateLiteral') return source.slice(node.start + 1, node.end - 1);
-    return null;
-  };
 
   const enclosingOwnerName = (ancestors) => {
     for (let i = ancestors.length - 1; i >= 0; i--) {
@@ -1010,7 +1009,9 @@ exceptions.forEach((e, i) => {
           } else {
             const urgencyNode = propOf(arg, 'urgency');
             const urgency = staticStringOf(urgencyNode);
-            if (!urgency || !ALLOWED_URGENCIES.has(urgency)) {
+            if (urgency === 'legacy_info_only' || urgency === 'info_only') {
+              errors.push(`${file}:${lineOf(node)} showToast: 知らせるだけ（${urgency}）の Toast は禁止（移行完了済み。ADR-036 §3.2、G-003）`);
+            } else if (!urgency || !ALLOWED_URGENCIES.has(urgency)) {
               errors.push(`${file}:${lineOf(node)} showToast: urgency は許可された静的文字列リテラルで書く（ADR-036 §3.2、G-003）`);
             } else if (urgency === 'direct_response_exception') {
               const owner = enclosingOwnerName(ancestors);
@@ -1021,20 +1022,6 @@ exceptions.forEach((e, i) => {
                 errors.push(`${file}:${lineOf(node)} showToast: direct_response_exception は許可された固定 2 箇所のみ（${owner ?? '<無名>'} は未許可。ADR-036 §3.2、G-003）`);
               } else {
                 usedDirectResponses.add(idx);
-              }
-            } else if (urgency === 'legacy_info_only') {
-              const msgKey = messageKeyOf(propOf(arg, 'message'), source);
-              if (msgKey === null) {
-                errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only は静的な message で許可台帳と照合する必要がある（ADR-036 §3.2、G-003）`);
-              } else {
-                const idx = notificationExceptions.findIndex(
-                  (entry, i) => !usedNotificationExceptions.has(i) && entry.file === file && entry.message === msgKey,
-                );
-                if (idx < 0) {
-                  errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only「${msgKey}」は ${NOTIFICATION_EXCEPTIONS_FILE} に未登録（ADR-036 §3.2、G-003）`);
-                } else {
-                  usedNotificationExceptions.add(idx);
-                }
               }
             } else if (urgency === 'action_required') {
               const actionsNode = propOf(arg, 'actions');
@@ -1146,14 +1133,6 @@ exceptions.forEach((e, i) => {
     };
     walk(program, []);
   }
-
-  notificationExceptions.forEach((e, i) => {
-    if (!e.file?.trim() || !e.message?.trim() || !e.why?.trim()) {
-      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: index ${i} に file / message / why の欠けがある（ADR-036 §3.2、G-003）`);
-    } else if (!usedNotificationExceptions.has(i)) {
-      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: ${e.file}「${e.message}」はもう使われていない（消す。ADR-036 §3.2、G-003）`);
-    }
-  });
 }
 
 if (errors.length) {

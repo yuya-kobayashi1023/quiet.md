@@ -288,15 +288,14 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
   expect(excepted).not.toMatch(/focus\.spec\.ts:\d+ bringToFront/);
 });
 
-it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す', () => {
+it('通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_info_only の禁止を検出し、正当な形は通す', () => {
   mkdirSync(join(root, 'src/app'), { recursive: true });
   mkdirSync(join(root, 'src/ui/components'), { recursive: true });
   mkdirSync(join(root, 'src/features/custom'), { recursive: true });
 
-  // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、許可済み legacy_info_only、catch/guard 内の action_required、許可済み通知基盤 UI
+  // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、catch/guard 内の action_required、許可済み通知基盤 UI、空の notification-exceptions.json
   write('src/app/App.tsx', [
     '// alert("コメント内の文字は検出しない") role="alert" showToast("コメント")',
-    'const copyPath = () => { showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" }); };',
     'const onSave = async () => {',
     '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
     '  try { await run(); } catch { showToast({ urgency: "action_required", message: "失敗しました" }); }',
@@ -311,9 +310,7 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     'async function showReadingTime() { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); }');
   write('src/ui/components/Banner.tsx', 'export const Banner = () => <div role="alert" aria-live="polite" />;');
   write('.specs/quality/guards.md', read('.specs/quality/guards.md') + '\n- `scripts/notification-exceptions.json` — fixture');
-  write('scripts/notification-exceptions.json', JSON.stringify([
-    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
-  ]));
+  write('scripts/notification-exceptions.json', '[]\n');
   const ok = check();
   expect(ok.status, ok.stderr).toBe(0);
 
@@ -327,15 +324,14 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     '  showToast({ urgency: dyn, message: "動的 urgency" });',
     '  showToast({ ...req });',
     '  showToast({ urgency: "direct_response_exception", message: "未許可の直接応答" });',
-    '  showToast({ urgency: "legacy_info_only", message: "未登録の移行例外" });',
+    '  showToast({ urgency: "legacy_info_only", message: "移行済み例外の再使用" });',
+    '  showToast({ urgency: "info_only", message: "知らせるだけの Toast" });',
     '  showToast({ urgency: "action_required", message: "通常完了に action_required" });',
     '  return <dialog><div role="status" aria-live="polite"><span role="alert">x</span></div></dialog>;',
     '}',
   ].join('\n'));
   write('scripts/notification-exceptions.json', JSON.stringify([
-    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
-    { file: 'src/app/App.tsx', message: 'もう消された通知', why: '未使用例外' },
-    { file: 'src/app/App.tsx', message: '理由なしの例外', why: '' },
+    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '再追加の試み' },
   ]));
   // 許可ファイル（AppCommandPalette.tsx）内でも未許可関数での direct_response_exception を検出する。
   write('src/app/AppCommandPalette.tsx', read('src/app/AppCommandPalette.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
@@ -348,15 +344,15 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     /Bad\.tsx:6 showToast: urgency は許可された静的文字列リテラル/,
     /Bad\.tsx:7 showToast: スプレッドで urgency/,
     /Bad\.tsx:8 showToast: direct_response_exception は許可された固定 2 箇所のみ/,
-    /Bad\.tsx:9 showToast: legacy_info_only「未登録の移行例外」は/,
-    /Bad\.tsx:10 showToast: actions の無い action_required を通常完了経路に置けない/,
-    /Bad\.tsx:11 <dialog>: 許可一覧外のファイルで/,
-    /Bad\.tsx:11 role="status": 許可一覧外のファイルで/,
-    /Bad\.tsx:11 aria-live: 許可一覧外のファイルで/,
-    /Bad\.tsx:11 role="alert": 許可一覧外のファイルで/,
+    /Bad\.tsx:9 showToast: 知らせるだけ（legacy_info_only）の Toast は禁止/,
+    /Bad\.tsx:10 showToast: 知らせるだけ（info_only）の Toast は禁止/,
+    /Bad\.tsx:11 showToast: actions の無い action_required を通常完了経路に置けない/,
+    /Bad\.tsx:12 <dialog>: 許可一覧外のファイルで/,
+    /Bad\.tsx:12 role="status": 許可一覧外のファイルで/,
+    /Bad\.tsx:12 aria-live: 許可一覧外のファイルで/,
+    /Bad\.tsx:12 role="alert": 許可一覧外のファイルで/,
     /AppCommandPalette\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
-    /notification-exceptions\.json: src\/app\/App\.tsx「もう消された通知」はもう使われていない/,
-    /notification-exceptions\.json: index 2 に file \/ message \/ why の欠けがある/,
+    /notification-exceptions\.json: 移行完了済みのため空配列 \[\] でなければならない/,
   );
   expect(stderr).not.toMatch(/Banner\.tsx/);
   expect(stderr).not.toMatch(/App\.tsx:1 /);
