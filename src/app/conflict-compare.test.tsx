@@ -1,0 +1,236 @@
+// @vitest-environment jsdom
+/**
+ * 競合の差分（ADR-038、v0.3.0 PR5）の入口から決めるまでを、App を通して確かめる。
+ * 比べる画面の差分は jsdom では Worker が無いので、1 フレーム後に UI thread で計算する経路になる。
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App";
+import { appCommands, type AppCommandActions } from "./AppCommandPalette";
+import { documentService } from "@/services/document-service";
+import * as native from "@/services/native-bridge";
+import { externalWrite, fallbackKeptExternals, recoveryState, resetFallback } from "@/services/native-bridge/browser-fallback";
+import { settingsService } from "@/services/settings-service";
+import { workspaceService } from "@/services/workspace-service";
+
+// jsdom の Range には getClientRects が無く、CodeMirror の計測 rAF が未処理例外になる。
+if (!("getClientRects" in Range.prototype)) {
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    value: () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }),
+  });
+}
+if (!("showModal" in HTMLDialogElement.prototype)) {
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", { value() { this.open = true; } });
+  Object.defineProperty(HTMLDialogElement.prototype, "close", { value() { this.open = false; } });
+}
+
+const PATH = "/notes/a.md";
+const MINE = "# A\n前\n自分の一\n1\n2\n3\n4\n5\n6\n7\n8\n自分の二\n後";
+const THEIRS = "# A\n前\n外部の一\n1\n2\n3\n4\n5\n6\n7\n8\n外部の二\n後";
+
+let host: HTMLDivElement;
+let root: Root;
+let prepareClose: (() => Promise<boolean>) | null;
+
+const tick = (ms = 10) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+async function until(check: () => boolean, label: string) {
+  for (let i = 0; i < 100; i += 1) {
+    if (check()) return;
+    await tick();
+  }
+  throw new Error(`待ちきれなかった: ${label}`);
+}
+
+const buttons = (scope: ParentNode) => [...scope.querySelectorAll<HTMLButtonElement>("button")];
+const button = (scope: ParentNode, label: string) => {
+  const found = buttons(scope).find((b) => b.textContent === label);
+  if (!found) throw new Error(`ボタンが無い: ${label}`);
+  return found;
+};
+const conflictBanner = () =>
+  [...host.querySelectorAll<HTMLElement>('.banner[role="alert"]')].find((b) =>
+    buttons(b).some((x) => x.textContent === "コピーを保存…"),
+  ) ?? null;
+const compare = () => host.querySelector<HTMLElement>(".compare");
+const hunkStates = () => [...host.querySelectorAll(".compare-hunk-state")].map((e) => e.textContent);
+
+async function click(el: HTMLElement) {
+  await act(async () => {
+    el.click();
+  });
+  await tick();
+}
+
+/** dirty の文書に外部変更 B が来て競合し、banner の「差分を見る」で比べる画面を開く。 */
+async function openConflictCompare() {
+  await documentService.open(PATH);
+  await act(async () => {
+    root.render(<App />);
+  });
+  await tick();
+  await act(async () => {
+    documentService.edit(MINE);
+    externalWrite(PATH, THEIRS);
+    await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+  });
+  await until(() => conflictBanner() != null, "競合の banner");
+  await click(button(conflictBanner()!, "差分を見る"));
+  await until(() => hunkStates().length === 2, "かたまりの表示");
+}
+
+describe("競合の差分（ADR-038）", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    resetFallback();
+    settingsService.update({ openLastNoteOnLaunch: false, lastWorkspace: null, viewMode: "write" });
+    vi.spyOn(settingsService, "load").mockResolvedValue();
+    vi.spyOn(native, "takeLaunchTarget").mockResolvedValue(null);
+    vi.spyOn(native, "registerDocumentWindow").mockResolvedValue();
+    vi.spyOn(native, "onOpenTarget").mockResolvedValue(() => {});
+    vi.spyOn(native, "onDropRejected").mockResolvedValue(() => {});
+    prepareClose = null;
+    vi.spyOn(native, "onWindowClose").mockImplementation(async (prepare) => {
+      prepareClose = prepare;
+      return () => {};
+    });
+    vi.spyOn(workspaceService, "open").mockResolvedValue({
+      rootPath: "/notes",
+      name: "notes",
+      documents: [],
+      truncated: false,
+    });
+    vi.spyOn(workspaceService, "refresh").mockResolvedValue();
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    // 競合のままだと close が文書を閉じられない。外部の版を採って片付ける。
+    if (documentService.session?.saveState === "conflict") await documentService.reloadFromDisk();
+    await documentService.close();
+  });
+
+  it("AC-T-1: 競合の banner の先頭に「差分を見る」があり、Command Palette には競合の間だけ出る", async () => {
+    await openConflictCompare();
+    expect(buttons(conflictBanner()!).map((b) => b.textContent)).toEqual([
+      "差分を見る",
+      "自分の変更を残す",
+      "ディスクから再読込",
+      "コピーを保存…",
+    ]);
+    const base = {} as AppCommandActions;
+    expect(appCommands({ ...base, openConflictDiff: () => {} }).map((c) => c.label)).toContain("差分を見る");
+    expect(appCommands(base).map((c) => c.label)).not.toContain("差分を見る");
+  });
+
+  it("AC-T-1: missing の banner には「差分を見る」が無い", async () => {
+    await documentService.open(PATH);
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      documentService.edit("自分");
+      documentService.handleExternalDelete(PATH);
+    });
+    const banner = host.querySelector<HTMLElement>('.banner[role="alert"]')!;
+    expect(buttons(banner).map((b) => b.textContent)).not.toContain("差分を見る");
+    await act(async () => {
+      externalWrite(PATH, "戻した");
+      await documentService.close(documentService.session!);
+    });
+  });
+
+  it("AC-T-4 AC-T-5 AC-R-6: かたまりをキーボードとボタンで選び、決めると原本と Editor が結果になり、支援技術にだけ伝える", async () => {
+    await openConflictCompare();
+    // 開いた直後はすべて「自分」。開いた時点で recovery snapshot を書いている（AC-T-11）。
+    expect(hunkStates()).toEqual(["自分の版を使う", "自分の版を使う"]);
+    expect(recoveryState().live.map((s) => s.content)).toEqual([MINE]);
+
+    // Alt+↓ で最初のかたまりへ、Enter で切り替える。
+    const section = compare()!;
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+    });
+    await act(async () => {
+      section.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(hunkStates()).toEqual(["外部の版を使う", "自分の版を使う"]);
+    // ボタンでも切り替えられる（往復）。
+    await click(button(host.querySelector('.compare-hunk[data-hunk="1"]')!, "外部の版にする"));
+    expect(hunkStates()).toEqual(["外部の版を使う", "外部の版を使う"]);
+    await click(button(host.querySelector('.compare-hunk[data-hunk="1"]')!, "自分の版に戻す"));
+    expect(hunkStates()).toEqual(["外部の版を使う", "自分の版を使う"]);
+    // 決めるまで原本は変わらない。
+    expect((await native.readDocument(PATH)).content).toBe(THEIRS);
+
+    await click(button(compare()!, "この内容で決める"));
+    await until(() => compare() == null, "比べる画面が閉じる");
+
+    const result = "# A\n前\n外部の一\n1\n2\n3\n4\n5\n6\n7\n8\n自分の二\n後";
+    expect((await native.readDocument(PATH)).content).toBe(result);
+    expect(fallbackKeptExternals()).toEqual([{ path: PATH, content: THEIRS }]);
+    expect(recoveryState().discarded.map((s) => s.content)).toEqual([MINE]);
+    expect(documentService.session?.saveState).toBe("clean");
+    expect(host.querySelector(".cm-content")?.textContent).toContain("外部の一");
+    expect(host.querySelector(".cm-content")?.textContent).toContain("自分の二");
+    expect(conflictBanner()).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("競合を解決しました");
+    expect(host.querySelector(".toast")).toBeNull();
+  });
+
+  it("AC-T-9: 閉じると何も決めずに Editor に戻り、banner は残り、autosave は止まったまま", async () => {
+    await openConflictCompare();
+    await click(button(compare()!, "閉じる（Esc）"));
+    expect(compare()).toBeNull();
+    expect(conflictBanner()).not.toBeNull();
+    await tick(1500);
+    expect(documentService.session?.saveState).toBe("conflict");
+    expect((await native.readDocument(PATH)).content).toBe(THEIRS);
+  });
+
+  it("AC-T-8: 比べている間に C が届いたら、決めても C を上書きせず、C で作り直して選び直させる", async () => {
+    await openConflictCompare();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      externalWrite(PATH, "# A\nC の本文");
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+    });
+    await click(button(compare()!, "すべて自分の版"));
+    await until(() => host.querySelector(".compare-notice") != null, "選び直しの一文");
+
+    expect((await native.readDocument(PATH)).content).toBe("# A\nC の本文");
+    expect(host.querySelector(".compare-notice")?.textContent).toBe(
+      "ファイルが外で再び変更されました。もう一度選んでください。",
+    );
+    await until(() => host.querySelector(".compare-line--theirs")?.textContent === "C の本文", "C との差分");
+    expect(documentService.session?.saveState).toBe("conflict");
+    expect(fallbackKeptExternals()).toEqual([]);
+  });
+
+  it("AC-T-12: 比べる画面を開いたままの終了では、競合と同じ終了確認を出し、確認なしに閉じない", async () => {
+    await openConflictCompare();
+    expect(prepareClose).not.toBeNull();
+    let settled: boolean | null = null;
+    void prepareClose!().then((leave) => {
+      settled = leave;
+    });
+    await until(() => host.querySelector(".close-dialog") != null, "終了確認");
+    expect(settled).toBeNull();
+    await click(button(host.querySelector(".close-dialog")!, "キャンセル"));
+    await until(() => settled !== null, "終了の取り消し");
+    expect(settled).toBe(false);
+    expect(compare()).not.toBeNull();
+    expect(documentService.session?.text).toBe(MINE);
+    // 文書の切り替えも、競合のままでは行わない。
+    expect(await documentService.open("/notes/b.md")).toBe(false);
+    expect(documentService.session?.path).toBe(PATH);
+  });
+});

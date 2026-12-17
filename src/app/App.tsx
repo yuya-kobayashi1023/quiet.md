@@ -64,7 +64,12 @@ import {
 import { workspaceForPath, type WorkspaceEntry } from "@/domain/document/workspaces";
 import { EMPTY_SELECTION, type SidebarSelection } from "@/domain/document/selection";
 import type { SidebarActionDeps } from "./sidebar-actions";
-import { documentService } from "@/services/document-service";
+import {
+  CONFLICT_CHANGED_MESSAGE,
+  documentService,
+  type ConflictCompare as ConflictVersions,
+  type ConflictOutcome,
+} from "@/services/document-service";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
 import * as native from "@/services/native-bridge";
@@ -129,6 +134,7 @@ const SearchAllPanel = preloadable(() =>
 );
 // 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
 const CompareView = lazy(() => import("@/features/compare/CompareView"));
+const ConflictCompare = lazy(() => import("@/features/compare/ConflictCompare"));
 const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
 const SyncScroll = lazy(() =>
   import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
@@ -207,9 +213,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
-  // 比べる画面。入口（競合の banner・Palette）は PR5 / PR6。開発時だけ E2E から直接開ける。
+  // 比べる画面（履歴の入口は PR6）。開発時だけ E2E から直接開ける。競合の比べる画面は conflictView。
   const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
   if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
+  /** 競合の比べる画面（ADR-038）。入口は競合の banner と Command Palette の「差分を見る」。 */
+  const [conflictView, setConflictView] = useState<{ versions: ConflictVersions; notice?: string; seq: number } | null>(null);
   const [searchAllOpen, setSearchAllOpen] = useState(false);
   /** Search All から飛んできた行き先。文書を開いた後に消費する。 */
   const [pendingHit, setPendingHit] = useState<SearchHit | null>(null);
@@ -1087,6 +1095,8 @@ export function App() {
     startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
     showToast,
     editorView: () => editorView.current,
+    // 競合の間だけ候補に出す（ADR-038 §1）。
+    openConflictDiff: session?.problem?.kind === "conflict" ? () => void handleProblem(() => openConflictDiff()) : undefined,
   };
 
   const setView = (mode: ViewMode) => {
@@ -1207,6 +1217,57 @@ export function App() {
     }
   }, [externalChangeError]);
 
+  /**
+   * 競合の比べる画面を開く（ADR-038 §1 / §4）。IME の変換中は開かず、確定か取り消しのあと、同期した本文で開く（AC-T-10）。
+   * 開く直前の入力は documentService が recovery snapshot にすぐ書く（AC-T-11）。
+   */
+  const openConflictDiff = useCallback(async (notice?: string) => {
+    const view = editorView.current;
+    if (view?.composing) {
+      await new Promise<void>((resolve) =>
+        view.contentDOM.addEventListener("compositionend", () => setTimeout(resolve, 0), { once: true }),
+      );
+    }
+    const versions = await documentService.openConflictCompare();
+    if (versions) setConflictView((c) => ({ versions, notice, seq: (c?.seq ?? 0) + 1 }));
+  }, []);
+
+  const onConflictDecided = useCallback(
+    (outcome: ConflictOutcome, content: string | null) => {
+      if (outcome === "changed") {
+        // B 以降に外で変わった。差分を今のディスクの版で作り直し、選び直させる（AC-T-8）。
+        void openConflictDiff(CONFLICT_CHANGED_MESSAGE);
+        return;
+      }
+      // 失敗したときは閉じて、競合の banner に理由を見せる（原本も Editor も変えていない）。
+      setConflictView(null);
+      if (outcome !== "resolved") return;
+      // 部分的な取り込みは、原本に書けてから Editor に 1 回の変更として入れる（Ctrl+Z で決める前に戻せる）。
+      const view = editorView.current;
+      if (content != null && view) {
+        const { bodyOffset } = detectFrontmatter(content);
+        const body = content.slice(bodyOffset);
+        frontmatterPrefix.current = content.slice(0, bodyOffset);
+        if (view.state.doc.toString() !== body) {
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body } });
+        }
+      }
+      // 決めたあとの通知は出さない。支援技術にだけ伝える（ADR-038 §3・AC-R-6）。
+      notifyQuiet("競合を解決しました");
+    },
+    [openConflictDiff, notifyQuiet],
+  );
+
+  // 比べている文書が替わった・ほかの経路で競合が解けたら閉じる（決めずに閉じても両方の本文は残っている）。
+  const conflictPath = conflictView?.versions.path ?? null;
+  const conflictSaveState = session?.saveState;
+  useEffect(() => {
+    if (conflictPath == null) return;
+    if (sessionPath !== conflictPath || conflictSaveState === "clean" || conflictSaveState === "missing") {
+      setConflictView(null);
+    }
+  }, [conflictPath, sessionPath, conflictSaveState]);
+
   const problem = session?.problem ?? null;
   const copySaved = quiet?.[4] === sessionPath && sessionPath != null;
   const problemActions = useMemo(() => {
@@ -1227,16 +1288,20 @@ export function App() {
     switch (problem.kind) {
       case "conflict": {
         const keepMine = () => void handleProblem(() => documentService.keepMine());
+        // 迷ったときにまず押すものを先頭に置く（ADR-038 §1）。
+        const diff = { label: "差分を見る", onClick: () => void handleProblem(() => openConflictDiff()) };
         // 外部の版を履歴に残せなかった（ADR-038 §3・AC-T-6）。控えなしで上書きする操作は出さない。
         // 「もう一度試す」も外部の版を残してから書く。大きすぎて残せないときは再試行しても残せないので出さない。
         if (problem.notKept) {
           return [
+            diff,
             ...(problem.notKept === "failed" ? [{ label: "もう一度試す", onClick: keepMine }] : []),
             { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
             copyAction("コピーを保存…"),
           ];
         }
         return [
+          diff,
           { label: "自分の変更を残す", onClick: keepMine },
           { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
           copyAction("コピーを保存…"),
@@ -1278,7 +1343,7 @@ export function App() {
         ];
       }
     }
-  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast]);
+  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast, openConflictDiff]);
 
   const closeGuardBanner = closeGuardError ? (
     <ProblemBanner
@@ -1561,6 +1626,17 @@ export function App() {
                 {compare && (
                   <Suspense>
                     <CompareView {...compare} onClose={() => setCompare(null)} />
+                  </Suspense>
+                )}
+                {conflictView && (
+                  <Suspense>
+                    <ConflictCompare
+                      key={conflictView.seq}
+                      versions={conflictView.versions}
+                      notice={conflictView.notice}
+                      onDecided={onConflictDecided}
+                      onClose={() => setConflictView(null)}
+                    />
                   </Suspense>
                 )}
               </>

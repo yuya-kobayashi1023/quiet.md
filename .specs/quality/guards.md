@@ -386,15 +386,15 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし（G-040 系の通知の静的ガードは「どう知らせるか」、こちらは「何を常設するか」）
 
-### G-063 競合の解消で外部の版を残せなければ上書きしない
+### G-063 競合の解消で外部の版を残せなければ上書きしない・B 以外に書かない
 - 種類: テスト
 - 状態: 有効
-- 場所: `src-tauri/src/commands/document.rs::fn ac_t_6_keep_mine_records_external_before_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_not_kept_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_too_large_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_8_keep_mine_writes_only_against_b`, `src/services/document-service/document-service.test.ts::AC-T-6:`, `src/app/App.test.tsx::AC-T-6:`
-- 防ぐもの: 「自分の変更を残す」で、ほかに控えの無い外部の版 B を履歴に残さずに上書きすること。残せなかったのに banner に控えなしで上書きする操作が出ること。B のあとに届いた C を、B と照合した結果で上書きすること。残せずに競合へ戻ったとき、原稿の基準版が B に替わり、復旧用の控えから B を控えなしで上書きできるようになること。保存中に届いた B の重複通知を新しい変更と誤り、成功した保存や記録できなかった理由（10 MB 超で再試行を出さないこと）を競合で覆うこと（PR #112 のレビュー。`saveDocument` の応答前に通知を挟んで順序を固定する。C は競合のまま）。履歴の置き場所が無いとき、上限超過を再試行できる失敗として返すこと
-- きっかけ: v0.3.0 PR4（ADR-038 §3「残せなかったら上書きしない」、AC-T-6 / AC-T-8）
+- 場所: `src-tauri/src/commands/document.rs::fn ac_t_6_keep_mine_records_external_before_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_not_kept_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_too_large_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_8_keep_mine_writes_only_against_b`, `src/services/document-service/document-service.test.ts::AC-T-6:`, `src/app/App.test.tsx::AC-T-6:`, `src/services/document-service/document-service.test.ts::AC-T-8:`, `src/services/document-service/document-service.test.ts::AC-T-5:`, `src/services/document-service/document-service.test.ts::#116:`, `src/app/conflict-compare.test.tsx::AC-T-8:`
+- 防ぐもの: 「自分の変更を残す」で、ほかに控えの無い外部の版 B を履歴に残さずに上書きすること。残せなかったのに banner に控えなしで上書きする操作が出ること。B のあとに届いた C を、B と照合した結果で上書きすること。残せずに競合へ戻ったとき、原稿の基準版が B に替わり、復旧用の控えから B を控えなしで上書きできるようになること。保存中に届いた B の重複通知を新しい変更と誤り、成功した保存や記録できなかった理由（10 MB 超で再試行を出さないこと）を競合で覆うこと（PR #112 のレビュー。`saveDocument` の応答前に通知を挟んで順序を固定する。C は競合のまま）。履歴の置き場所が無いとき、上限超過を再試行できる失敗として返すこと。比べる画面からの決定（すべて自分・すべて外部・部分的な取り込み）で、開いたときの B のあとに届いた C、通知の届かない C、退避の書き込み中に替わった C を上書き・読込すること。部分的な取り込みで、退避・記録・書き込みのどれかが失敗したのに原本や本文を替えること。B の重複通知を無視する照合が、保存の成功後（控えの削除待ち）に外で B と同じ本文が書き直された本物の変更まで捨てること（#116。照合を本文のハッシュから mtime・大きさを含む版の一致に広げた）
+- きっかけ: v0.3.0 PR4（ADR-038 §3「残せなかったら上書きしない」、AC-T-6 / AC-T-8）、v0.3.0 PR5（比べる画面からの決定、#116）
 - 意図: 記録と上書きを同じ保存 command の中に置き、記録の失敗をエラーで返す。ふだんの保存（G-061）は止めない向きなので、`keepExternal` の有無で経路を分けて両方を固定する。履歴の置き場所は「ファイルで塞ぐ」「置き場所なし」、上限は `Limits` の注入で再現する
-- 決定論的: はい（時刻は注入。一時ディレクトリと browser fallback だけを使う）
-- 最終棚卸し: 2026-12-17
+- 決定論的: はい（時刻は注入。一時ディレクトリと browser fallback だけを使う。#116 は fake timers の時刻を進めて mtime だけを替える）
+- 最終棚卸し: 2026-12-18
 - 統合・削除候補: なし
 
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト

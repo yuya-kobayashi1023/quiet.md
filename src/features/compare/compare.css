@@ -176,3 +176,42 @@
 .compare-fold:hover {
   color: var(--text-primary);
 }
+
+/* 見出しの下の一文（「もう一度選んでください」など）。色だけに頼らず文で伝える。 */
+.compare-notice {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-primary);
+  font: 13px/1.5 var(--font-ui);
+}
+
+/* かたまりの頭。選んだ側を文字で示し、切り替えのボタンを置く（ADR-038 §3）。 */
+.compare-hunk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0 2px;
+  color: var(--text-muted);
+  font: 12px/1.5 var(--font-ui);
+}
+
+.compare-hunk[data-current] .compare-hunk-state {
+  color: var(--text-primary);
+}
+
+.compare-hunk-toggle {
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+}
+
+.compare-hunk-toggle:hover {
+  color: var(--text-primary);
+}
+
+.compare-actions button:disabled {
+  opacity: 0.5;
+}

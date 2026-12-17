@@ -48,7 +48,34 @@ interface ConflictResolution {
   revision: DiskRevision;
   /** 上書きの前に B を履歴に必ず残す（ADR-038 §3）。 */
   keepExternal?: boolean;
+  /**
+   * 比べる画面で組み立てた本文（部分的な取り込み。ADR-038 §3）。原本にはこれを書き、成功するまで session.text は変えない。
+   * 省くと session.text を書く（「自分の変更を残す」）。
+   */
+  content?: string;
 }
+
+/** 比べる画面を開くときに固定する 2 つの版（ADR-038 §3 / §4）。 */
+export interface ConflictCompare {
+  path: string;
+  /** 開いた瞬間に同期した自分の本文。 */
+  mine: string;
+  /** 比べ始めたときの外部の版 B の本文。 */
+  theirs: string;
+  /** B。比べる画面からの決定はこの版に対してだけ行う。 */
+  revision: DiskRevision;
+}
+
+/**
+ * 比べる画面からの決定の結果。
+ * - resolved: 決めたとおりに解消した
+ * - changed: B 以降にディスクが変わったので何もしなかった（差分を作り直して選び直させる。AC-T-8）
+ * - unresolved: 退避・記録・書き込みのどれかが失敗した、または決める前に文書が替わった。競合のまま
+ */
+export type ConflictOutcome = "resolved" | "changed" | "unresolved";
+
+/** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
+export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
 /** 同じ版か（mtime・大きさ・本文のハッシュがすべて同じ）。 */
 function sameRevision(a: DiskRevision, b: DiskRevision): boolean {
@@ -590,7 +617,8 @@ export class DocumentService {
     if (session.saveState !== "dirty" && session.saveState !== "save_error") return;
 
     // 保存する内容を先に固定する。保存中の入力は次の dirty として扱う。
-    const snapshot = session.text;
+    // 比べる画面で組み立てた本文は、原本に書けてから session.text に入れる（ADR-038 §3）。
+    const snapshot = resolution?.content ?? session.text;
 
     // 退避や競合解消で文書・保存の基準版が替わったら旧結果は使わない。
     const currentSave = () => {
@@ -644,7 +672,7 @@ export class DocumentService {
       if (current.saveState === "conflict" || current.saveState === "missing") return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
-      const textChanged = current.text !== snapshot;
+      const textChanged = current.text !== (resolution?.content != null ? session.text : snapshot);
       const hasPending = this.hasPendingEditFor(current.path);
       const stillDirty = textChanged || hasPending;
       // 未同期分（pendingEdit）を除く session.text が保存完了していれば、
@@ -657,6 +685,8 @@ export class DocumentService {
         revision,
         saveState: stillDirty ? "dirty" : "clean",
         problem: null,
+        // 組み立てた本文を書けた。ここで初めて自分の本文を結果に替える（Editor は App が 1 回の変更として入れる）。
+        ...(resolution?.content != null && !textChanged ? { text: snapshot } : {}),
       });
 
       if (textChanged) {
@@ -810,28 +840,25 @@ export class DocumentService {
     });
   }
 
-  /** conflict の解決: 自分の変更を残す。 */
-  async keepMine(): Promise<void> {
+  /**
+   * conflict の解決: 自分の変更を残す。
+   *
+   * `expected` は比べる画面を開いたときの外部の版 B。渡したら、B 以降に通知が届いていれば何もしない（AC-T-8）。
+   */
+  async keepMine(expected?: DiskRevision): Promise<void> {
     this.syncPendingEdit(false);
     const { session, incoming } = this.store.get();
     if (session?.saveState !== "conflict") return;
+    if (expected && incoming?.revision.contentHash !== expected.contentHash) return this.markChanged(session, null);
     const revision = await native.documentRevision(session.path);
     if (this.session !== session) return;
     // 競合を知らせたあとに届いた未通知の版には、この選択を適用しない。
     if (incoming?.revision.contentHash !== revision.contentHash) {
-      this.store.set((prev) => ({
-        ...prev,
-        incoming: { revision },
-        session: {
-          ...session,
-          problem: {
-            kind: "conflict",
-            message: incoming
-              ? "ファイルが外で再び変更されました。もう一度選んでください。"
-              : "ファイルの現在の内容を確認しました。もう一度選んでください。",
-          },
-        },
-      }));
+      this.markChanged(
+        session,
+        revision,
+        incoming ? CONFLICT_CHANGED_MESSAGE : "ファイルの現在の内容を確認しました。もう一度選んでください。",
+      );
       return;
     }
     // 古い控えで上書きする前に、ファイルの新しい版を退避する。退避できなければ上書きしない（#76）。
@@ -855,6 +882,99 @@ export class DocumentService {
     return this.enqueueSave({ session, revision, keepExternal: true });
   }
 
+  /** B 以降に外で変わった。書かずに競合のまま、選び直させる（ADR-038 §3・AC-T-8）。 */
+  private markChanged(
+    session: DocumentSession,
+    revision: DiskRevision | null,
+    message = CONFLICT_CHANGED_MESSAGE,
+  ): void {
+    this.store.set((prev) =>
+      prev.session === session
+        ? {
+            ...prev,
+            incoming: revision ? { revision } : prev.incoming,
+            session: { ...session, problem: { kind: "conflict", message } },
+          }
+        : prev,
+    );
+  }
+
+  /**
+   * 比べる画面を開く（ADR-038 §4）。開いた瞬間の自分の本文と、今のディスクの版 B を固定して返す。
+   * 競合でなければ null。
+   *
+   * 開く直前の入力は、4 秒の周期を待たずに recovery snapshot へ書く（AC-T-11）。書けなくても開く
+   * （比べる画面は原本も Editor も変えない。定期書込が再試行する）。
+   */
+  async openConflictCompare(): Promise<ConflictCompare | null> {
+    this.syncPendingEdit(false);
+    const opening = this.session;
+    if (opening?.saveState !== "conflict") return null;
+    await this.queueRecovery(() => this.writeSnapshot(opening.path, opening.text, opening.revision)).catch(() =>
+      this.recoveryWarning?.(RECOVERY_WARNING),
+    );
+    const doc = await native.readDocument(opening.path);
+    this.syncPendingEdit(false);
+    const session = this.session;
+    if (session?.path !== opening.path || session.saveState !== "conflict") return null;
+    // 通知より先にディスクが進んでいたら、見せる版を B として覚える（決定はこの版に対してだけ行う）。
+    if (this.store.get().incoming?.revision.contentHash !== doc.revision.contentHash) {
+      this.store.set((prev) => ({ ...prev, incoming: { revision: doc.revision } }));
+    }
+    return { path: session.path, mine: session.text, theirs: doc.content, revision: doc.revision };
+  }
+
+  /**
+   * 比べる画面からの決定（ADR-038 §3）。`b` は開いたときの外部の版。
+   *
+   * - `"mine"`: すべて自分の版。「自分の変更を残す」と同じく、B を履歴に残してから自分の本文を書く
+   * - `"theirs"`: すべて外部の版。自分の本文を `discarded/` へ退避してから読み直す。読んだ版が B でなければ入れない
+   * - 文字列: 部分的に取り込んだ結果。(1) 自分の本文を `discarded/` へ退避 → (2) 書く直前にディスクを B と照合
+   *   → (3) 保存 command が B を履歴に残し、同じ command の中で結果を書く。成功するまで Editor の本文は変えない
+   */
+  async decideConflict(b: DiskRevision, decision: "mine" | "theirs" | { content: string }): Promise<ConflictOutcome> {
+    this.syncPendingEdit(false);
+    const session = this.session;
+    if (session?.saveState !== "conflict") return "unresolved";
+    const path = session.path;
+    if (this.store.get().incoming?.revision.contentHash !== b.contentHash) {
+      this.markChanged(session, null);
+      return "changed";
+    }
+    if (decision === "mine") {
+      await this.keepMine(b);
+    } else if (decision === "theirs") {
+      await this.reloadFromDisk(b);
+    } else {
+      const setAside = await this.setAside(session, () => true).catch(() => false);
+      if (!setAside) {
+        if (this.session === session) {
+          this.patchSession({
+            problem: { kind: "conflict", message: "自分の本文を退避できないため、決めませんでした。" },
+          });
+        }
+        return "unresolved";
+      }
+      // 退避の書き込み中にディスクが変わっていないか、書く直前に確かめる。
+      const now = await native.documentRevision(path).catch(() => null);
+      if (this.session !== session) return "unresolved";
+      if (!now || now.contentHash !== b.contentHash || this.store.get().incoming?.revision.contentHash !== b.contentHash) {
+        if (now) this.markChanged(session, now);
+        // 退避で live の snapshot は空になった。決めずに競合へ戻るので、定期書込を待たずに書き直す。
+        await this.queueRecovery(() => this.writeSnapshot(session.path, session.text, session.revision)).catch(() => {});
+        return now ? "changed" : "unresolved";
+      }
+      await this.enqueueSave({ session, revision: b, keepExternal: true, content: decision.content });
+    }
+    const after = this.store.get();
+    if (after.session?.path !== path) return "unresolved";
+    if (after.session.saveState === "clean") return "resolved";
+    if (after.session.saveState === "conflict" && after.incoming?.revision.contentHash !== b.contentHash) {
+      return "changed";
+    }
+    return "unresolved";
+  }
+
   /**
    * 外部変更の読み込み失敗からの再試行（ADR-036 §2.2(B)）。
    * ディスクの現在の版を外部変更の通知として扱い直す。clean なら読み直し、
@@ -866,13 +986,21 @@ export class DocumentService {
     await this.handleExternalChange(path, revision);
   }
 
-  /** 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。 */
-  async reloadFromDisk(): Promise<void> {
+  /**
+   * 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。
+   *
+   * `expected` は比べる画面を開いたときの外部の版 B。読んだ版が B でなければ入れず、選び直させる（AC-T-7 / AC-T-8）。
+   */
+  async reloadFromDisk(expected?: DiskRevision): Promise<void> {
     const { session } = this.store.get();
     if (!session) return;
     const request = ++this.reloadRequest;
     const before = this.lastNotification;
     const doc = await native.readDocument(session.path);
+    if (expected && doc.revision.contentHash !== expected.contentHash) {
+      if (request === this.reloadRequest && this.session === session) this.markChanged(session, doc.revision);
+      return;
+    }
     // 読込・退避中に通知が来た場合、直前の競合と同じ版でも読んだ本文とは異なり得る。
     const stillCurrent = () =>
       request === this.reloadRequest &&

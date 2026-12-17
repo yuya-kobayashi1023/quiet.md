@@ -31,6 +31,8 @@ export interface AppCommandActions {
   showToast: ShowToast;
   /** いまの Editor。Read では隠れているので使わない。 */
   editorView: () => EditorView | null;
+  /** 競合の比べる画面を開く（ADR-038 §1）。競合の間だけ渡し、そのときだけ候補に出す。 */
+  openConflictDiff?: () => void;
 }
 
 interface Props {
@@ -84,6 +86,7 @@ async function exportPdf(actions: AppCommandActions): Promise<void> {
 export function appCommands(actions: AppCommandActions): Command[] {
   const a = actions;
   return [
+    ...(a.openConflictDiff ? [{ id: "conflict-diff", label: "差分を見る", run: a.openConflictDiff }] : []),
     { id: "new", label: "新規ノート", shortcut: "Ctrl+N", run: a.newNote },
     { id: "save", label: "保存", shortcut: "Ctrl+S", run: () => void documentService.save() },
     { id: "open-workspace", label: "フォルダを開く", run: a.openWorkspace },

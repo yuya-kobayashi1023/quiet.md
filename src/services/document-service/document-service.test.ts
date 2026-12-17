@@ -11,6 +11,9 @@ import {
   resetFallback,
   setFallbackDelay,
   setFallbackExternalKeepError,
+  recoveryState,
+  setFallbackRecoveryWriteError,
+  setFallbackSaveError,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
 
@@ -496,6 +499,125 @@ describe("DocumentService", () => {
     expect(fallbackKeptExternals()).toEqual([]);
     expect(service.session?.saveState).toBe("conflict");
     expect(service.session?.problem?.message).toBe("ファイルが外で再び変更されました。もう一度選んでください。");
+  });
+
+  /** dirty の文書に外部変更 B が来て、比べる画面を開いたところまで進める。 */
+  async function openCompare(mine = "共通\n自分の行\n末尾", theirs = "共通\n外部の行\n末尾") {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit(mine);
+    externalWrite("/notes/a.md", theirs);
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    const compare = (await service.openConflictCompare())!;
+    return { service, compare };
+  }
+
+  it("AC-T-11: 比べる画面を開くと、4 秒を待たずに今の自分の本文を recovery snapshot に書く", async () => {
+    const { compare } = await openCompare();
+    expect(compare.mine).toBe("共通\n自分の行\n末尾");
+    expect(compare.theirs).toBe("共通\n外部の行\n末尾");
+    expect(recoveryState().live.map((s) => s.content)).toEqual(["共通\n自分の行\n末尾"]);
+  });
+
+  it("AC-T-5: 部分的な取り込みは、自分の本文を退避し、B を履歴に残してから結果を書き、成功してから本文を替える", async () => {
+    const { service, compare } = await openCompare();
+    const loadId = service.store.get().loadId;
+    const outcome = await service.decideConflict(compare.revision, { content: "共通\n外部の行\n末尾\n" });
+
+    expect(outcome).toBe("resolved");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾\n");
+    expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "共通\n外部の行\n末尾" }]);
+    expect(recoveryState().discarded.map((s) => s.content)).toEqual(["共通\n自分の行\n末尾"]);
+    expect(service.session?.text).toBe("共通\n外部の行\n末尾\n");
+    expect(service.session?.saveState).toBe("clean");
+    // Editor は作り直さない（App が 1 回の変更として入れ、Ctrl+Z で戻せる）。
+    expect(service.store.get().loadId).toBe(loadId);
+  });
+
+  it.each([
+    ["退避", () => setFallbackRecoveryWriteError("IO_ERROR")],
+    ["記録", () => setFallbackExternalKeepError("EXTERNAL_NOT_KEPT")],
+    ["書き込み", () => setFallbackSaveError("PERMISSION_DENIED")],
+  ] as const)("AC-T-5: %s に失敗したら、原本も本文も変えず競合のまま", async (_step, fail) => {
+    const { service, compare } = await openCompare();
+    fail();
+    const outcome = await service.decideConflict(compare.revision, { content: "結果" });
+    await settle();
+
+    expect(outcome).toBe("unresolved");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾");
+    expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+    expect(service.session?.saveState).not.toBe("clean");
+    setFallbackRecoveryWriteError(null);
+    setFallbackExternalKeepError(null);
+    setFallbackSaveError(null);
+  });
+
+  it.each(["mine", "theirs", "partial"] as const)(
+    "AC-T-8: 比べている間に C が届いたら、%s の決定で C を上書き・読込せず、選び直させる",
+    async (kind) => {
+      const { service, compare } = await openCompare();
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "C");
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+
+      const decision = kind === "partial" ? { content: "結果" } : kind;
+      expect(await service.decideConflict(compare.revision, decision)).toBe("changed");
+      expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+      expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem?.message).toBe("ファイルが外で再び変更されました。もう一度選んでください。");
+      expect(fallbackKeptExternals()).toEqual([]);
+      // 作り直すときは C と比べる。
+      expect((await service.openConflictCompare())?.theirs).toBe("C");
+    },
+  );
+
+  it.each(["mine", "theirs", "partial"] as const)(
+    "AC-T-8: 通知の届かない C がディスクにあっても、%s の決定で C を上書き・読込しない",
+    async (kind) => {
+      const { service, compare } = await openCompare();
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "C");
+
+      const decision = kind === "partial" ? { content: "結果" } : kind;
+      expect(await service.decideConflict(compare.revision, decision)).toBe("changed");
+      expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+      expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(fallbackKeptExternals()).toEqual([]);
+      // 退避で空になった live の snapshot を書き直している（落ちても復元の確認に出る）。
+      expect(recoveryState().live.map((s) => s.content)).toEqual(["共通\n自分の行\n末尾"]);
+    },
+  );
+
+  it("AC-T-8: 退避の書き込み中にディスクが変わったら、結果を書かない", async () => {
+    const { service, compare } = await openCompare();
+    const realDiscard = native.discardRecoverySnapshot;
+    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "C");
+      return realDiscard(path);
+    });
+    expect(await service.decideConflict(compare.revision, { content: "結果" })).toBe("changed");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+    expect(service.session?.saveState).toBe("conflict");
+  });
+
+  it("AC-T-7: すべて外部の版は読み直すだけで原本を書かず、先に自分の本文を discarded へ退避する", async () => {
+    const { service, compare } = await openCompare();
+    const save = vi.spyOn(native, "saveDocument");
+    expect(await service.decideConflict(compare.revision, "theirs")).toBe("resolved");
+    expect(save).not.toHaveBeenCalled();
+    expect(service.session?.text).toBe("共通\n外部の行\n末尾");
+    expect(recoveryState().discarded.map((s) => s.content)).toEqual(["共通\n自分の行\n末尾"]);
+  });
+
+  it("AC-T-6: すべて自分の版は B を履歴に残してから自分の本文を書く", async () => {
+    const { service, compare } = await openCompare();
+    expect(await service.decideConflict(compare.revision, "mine")).toBe("resolved");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n自分の行\n末尾");
+    expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "共通\n外部の行\n末尾" }]);
   });
 
   it("#116: 保存成功後の控え削除待ちに届いた、B と同じ本文の新しい外部変更を見逃さない", async () => {
