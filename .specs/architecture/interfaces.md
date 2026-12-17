@@ -77,6 +77,18 @@ hashは最後に読み書きした内容のものをメモリに保持し、
 Rust は対象窓で許可されたパスの内容を読み、hash が違えば `CONFLICT` を返し、一致すればその内容を直接退避する。
 退避に失敗した場合は保存に進まない。成功後も保存時に同じ版で照合する（ADR-039）。
 
+[DECIDED: ADR-038 §3] 競合の解消（「自分の変更を残す」・その「もう一度試す」）の保存は `keepExternal: true` を付ける。
+
+```ts
+keepExternal?: boolean; // 既定 false
+```
+
+Rust は同じ command の中で、(1) ディスクを読んで hash が `expectedRevision`（外部の版 B）と違えば `CONFLICT`、
+(2) B を履歴に `external` として必ず残す（重複でも残す）、(3) 版を書いている間にディスクが B から変わっていれば `CONFLICT`、
+(4) 原本を書く、の順で行う。(2) で残せなければ原本を書かずに `EXTERNAL_NOT_KEPT`、B が 1 版の上限（10 MB）を超えるなら
+`EXTERNAL_TOO_LARGE` を返す。ふだんの保存（`keepExternal` なし）では、版を残せなくても原本の保存は止めない（ADR-037 §6）。
+Frontend は B を照合にだけ使い、保存が成功するまで原稿の基準版（`revision`）にしない。
+
 ---
 
 ## 4. Rename
@@ -192,7 +204,10 @@ type NativeErrorCode =
   | "INVALID_FILENAME"
   | "CONFLICT"
   | "UNSUPPORTED_ENCODING"
-  | "IO_ERROR";
+  | "OUT_OF_SCOPE"
+  | "IO_ERROR"
+  | "EXTERNAL_NOT_KEPT"   // 競合の解消で外部の版を履歴に残せなかった。原本は書いていない（§3）
+  | "EXTERNAL_TOO_LARGE"; // 外部の版が 1 版の上限を超え、履歴に残せない。再試行しても残せない（§3）
 ```
 
 Messageはデバッグ用とUI用を分離してもよい。

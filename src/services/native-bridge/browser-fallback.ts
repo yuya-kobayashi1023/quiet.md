@@ -238,6 +238,19 @@ export function setFallbackRecoveryWriteError(code: NativeErrorCode | null): voi
   recoveryWriteError = code;
 }
 
+/** テスト用。競合の解消で履歴に残した外部の版（ADR-038 §3）。本番では Rust の history/ に書く。 */
+const keptExternals: { path: string; content: string }[] = [];
+/** テスト用。外部の版を履歴に残せない（EXTERNAL_NOT_KEPT / EXTERNAL_TOO_LARGE）を模す。 */
+let externalKeepError: NativeErrorCode | null = null;
+
+export function setFallbackExternalKeepError(code: NativeErrorCode | null): void {
+  externalKeepError = code;
+}
+
+export function fallbackKeptExternals(): { path: string; content: string }[] {
+  return keptExternals.map((v) => ({ ...v }));
+}
+
 /** テスト用。ブラウザ版で reveal 系コマンドが呼ばれた履歴。 */
 export interface FallbackRevealCall {
   command: "reveal_in_file_manager" | "reveal_path";
@@ -414,6 +427,7 @@ export async function browserFallback<T>(
         path: string;
         content: string;
         expectedRevision: DiskRevision | null;
+        keepExternal?: boolean;
       };
       if (saveError) throw new NativeError(saveError, { path: input.path });
       const file = files.get(input.path);
@@ -422,6 +436,12 @@ export async function browserFallback<T>(
         if (revisionOf(file).contentHash !== input.expectedRevision.contentHash) {
           throw new NativeError("CONFLICT", { path: input.path });
         }
+      }
+      // 競合の解消: 外部の版 B を残せなければ原本を書かない（Rust の save_checked と同じ）。
+      if (input.keepExternal) {
+        if (!file || !input.expectedRevision) throw new NativeError("CONFLICT", { path: input.path });
+        if (externalKeepError) throw new NativeError(externalKeepError, { path: input.path });
+        keptExternals.push({ path: input.path, content: file.content });
       }
       const next: FakeFile = {
         content: input.content,
@@ -602,6 +622,8 @@ export function resetFallback(): void {
   saveError = null;
   readError = null;
   recoveryWriteError = null;
+  externalKeepError = null;
+  keptExternals.length = 0;
   revealedCalls.length = 0;
 }
 
@@ -642,6 +664,8 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
     setSaveError: setFallbackSaveError,
     setReadError: setFallbackReadError,
     setRecoveryWriteError: setFallbackRecoveryWriteError,
+    setExternalKeepError: setFallbackExternalKeepError,
+    keptExternals: fallbackKeptExternals,
     revealed: () => [...revealedCalls],
     clearRevealed: () => {
       revealedCalls.length = 0;

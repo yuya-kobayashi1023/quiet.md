@@ -10,7 +10,7 @@
  */
 
 import * as native from "@/services/native-bridge";
-import { NativeError } from "@/domain/document/errors";
+import { NativeError, type NativeErrorCode } from "@/domain/document/errors";
 import type {
   DiskRevision,
   DocumentProblem,
@@ -41,6 +41,21 @@ export interface DocumentState {
 }
 
 const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
+
+/** 競合の解消で行う保存。revision は照合した外部の版 B（基準版にはしない）。 */
+interface ConflictResolution {
+  session: DocumentSession;
+  revision: DiskRevision;
+  /** 上書きの前に B を履歴に必ず残す（ADR-038 §3）。 */
+  keepExternal?: boolean;
+}
+
+/** 外部の版を履歴に残せなかった理由（ADR-038 §3）。それ以外のエラーなら undefined。 */
+function externalNotKept(code: NativeErrorCode): DocumentProblem["notKept"] {
+  if (code === "EXTERNAL_TOO_LARGE") return "too_large";
+  if (code === "EXTERNAL_NOT_KEPT") return "failed";
+  return undefined;
+}
 
 /** 復元の banner の文言（ADR-035）。file-lifecycle.md §14 の "Recovered unsaved changes"。 */
 export const RECOVERED_MESSAGE =
@@ -533,7 +548,7 @@ export class DocumentService {
     return this.enqueueSave();
   }
 
-  private enqueueSave(backup?: { session: DocumentSession; revision: DiskRevision }): Promise<void> {
+  private enqueueSave(backup?: ConflictResolution): Promise<void> {
     const run = () => {
       if (backup) {
         // 退避した版を上書きできるのは、選択時の競合に対する今回の保存だけ。
@@ -545,13 +560,14 @@ export class DocumentService {
           session: { ...backup.session, saveState: "dirty", problem: null },
         }));
       }
-      return this.performSave(backup?.revision);
+      return this.performSave(backup);
     };
     this.saveChain = this.saveChain.then(run, run);
     return this.saveChain as Promise<void>;
   }
 
-  private async performSave(backedUpRevision?: DiskRevision): Promise<void> {
+  private async performSave(resolution?: ConflictResolution): Promise<void> {
+    const backedUpRevision = resolution?.revision;
     this.cancelAutosave();
     if (this.renaming) await this.renaming.catch(() => {});
 
@@ -606,6 +622,7 @@ export class DocumentService {
         hasBom: session.hasBom,
         // 退避できた外部版は保存時の照合だけに使い、原稿の基準版にはしない。
         expectedRevision: backedUpRevision ?? session.revision,
+        ...(resolution?.keepExternal ? { keepExternal: true } : {}),
       });
 
       const current = currentSave();
@@ -636,15 +653,19 @@ export class DocumentService {
     } catch (raw) {
       const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
       // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
+      // 外部の版を履歴に残せなかったときは原本を書いていない。照合した B のまま競合へ戻す（ADR-038 §3）。
+      const notKept = externalNotKept(error.code);
       const revision = error.code === "CONFLICT"
         ? await native.documentRevision(session.path).catch(() => null)
-        : null;
+        : notKept ? backedUpRevision ?? null : null;
       const current = currentSave();
       if (!current || current.saveState === "missing") return;
       // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
       if (current.saveState !== "conflict") {
         const problem: DocumentProblem =
-          error.code === "CONFLICT"
+          notKept
+            ? { kind: "conflict", message: error.message, notKept }
+            : error.code === "CONFLICT"
             ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
             : error.code === "NOT_FOUND"
               ? { kind: "missing", message: error.message }
@@ -809,14 +830,11 @@ export class DocumentService {
         });
         return;
       }
-      return this.enqueueSave({ session, revision });
     }
-    this.store.set((prev) => ({
-      ...prev,
-      incoming: null,
-      session: { ...session, revision, saveState: "dirty", problem: null },
-    }));
-    await this.save();
+    // 上書きの直前に、外部の版 B（= revision）を保存 command の中で履歴に必ず残す（ADR-038 §3・AC-T-6）。
+    // B は照合だけに使い、原稿の基準版にはしない。残せずに競合へ戻ったとき、基準版が B だと
+    // 復旧用の控えが B を元にしたことになり、再起動後に控えなしで B を上書きできてしまう。
+    return this.enqueueSave({ session, revision, keepExternal: true });
   }
 
   /**

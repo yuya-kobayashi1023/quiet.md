@@ -9,6 +9,7 @@ import {
   externalWrite,
   resetFallback,
   seedRecovery,
+  setFallbackExternalKeepError,
 } from "@/services/native-bridge/browser-fallback";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
@@ -592,6 +593,63 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     expect((await native.readDocument("/notes/a.md")).content).toBe("# A\n打鍵した本文");
     expect(documentService.session?.saveState).toBe("clean");
   });
+
+  it.each([
+    ["EXTERNAL_NOT_KEPT", "外部の版を履歴に残せませんでした。", ["もう一度試す", "ディスクから再読込", "コピーを保存…"]],
+    ["EXTERNAL_TOO_LARGE", "外部の版が大きすぎて履歴に残せません。", ["ディスクから再読込", "コピーを保存…"]],
+  ] as const)(
+    "AC-T-6: 外部の版を履歴に残せない（%s）と、競合のまま banner の文言を変え、控えなしで上書きする操作を出さない",
+    async (code, message, expected) => {
+      vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+      await documentService.open("/notes/a.md");
+      await act(async () => {
+        root.render(<App />);
+        await flushMicrotasks();
+      });
+      await act(async () => {
+        documentService.edit("# A\n自分の本文");
+        externalWrite("/notes/a.md", "# A\n外部の本文");
+        await documentService.handleExternalChange(
+          "/notes/a.md",
+          await native.documentRevision("/notes/a.md"),
+        );
+      });
+      setFallbackExternalKeepError(code);
+      const conflictBanner = () =>
+        [...host.querySelectorAll<HTMLElement>('.banner[role="alert"]')].find((b) =>
+          [...b.querySelectorAll("button")].some((button) => button.textContent === "コピーを保存…"),
+        )!;
+      const keepMine = [...conflictBanner().querySelectorAll("button")].find(
+        (b) => b.textContent === "自分の変更を残す",
+      )!;
+      await act(async () => {
+        keepMine.click();
+        await flushMicrotasks();
+      });
+
+      expect((await native.readDocument("/notes/a.md")).content).toBe("# A\n外部の本文");
+      const banner = conflictBanner();
+      expect(banner.textContent).toContain(message);
+      const labels = [...banner.querySelectorAll("button")].map((b) => b.textContent);
+      expect(labels).toEqual(expected);
+
+      if (code === "EXTERNAL_NOT_KEPT") {
+        setFallbackExternalKeepError(null);
+        const retry = [...banner.querySelectorAll("button")].find((b) => b.textContent === "もう一度試す")!;
+        await act(async () => {
+          retry.click();
+          await flushMicrotasks();
+        });
+        expect((await native.readDocument("/notes/a.md")).content).toBe("# A\n自分の本文");
+        expect(documentService.session?.saveState).toBe("clean");
+      } else {
+        // 競合のままだと afterEach の close が文書を閉じられず、次のテストへ残る。外部の版を採って片付ける。
+        await act(async () => {
+          await documentService.reloadFromDisk();
+        });
+      }
+    },
+  );
 
   it("新しいバナー3種（closeGuardError・recoveryWarning・externalChangeError）は Split では編集側、Read では Preview 側に1つずつ表示される", async () => {
     vi.spyOn(native, "onWindowClose").mockRejectedValue(new native.NativeError("IO_ERROR"));

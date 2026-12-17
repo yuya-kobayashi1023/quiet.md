@@ -1225,12 +1225,23 @@ export function App() {
     });
     const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
     switch (problem.kind) {
-      case "conflict":
+      case "conflict": {
+        const keepMine = () => void handleProblem(() => documentService.keepMine());
+        // 外部の版を履歴に残せなかった（ADR-038 §3・AC-T-6）。控えなしで上書きする操作は出さない。
+        // 「もう一度試す」も外部の版を残してから書く。大きすぎて残せないときは再試行しても残せないので出さない。
+        if (problem.notKept) {
+          return [
+            ...(problem.notKept === "failed" ? [{ label: "もう一度試す", onClick: keepMine }] : []),
+            { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
+            copyAction("コピーを保存…"),
+          ];
+        }
         return [
-          { label: "自分の変更を残す", onClick: () => void handleProblem(() => documentService.keepMine()) },
+          { label: "自分の変更を残す", onClick: keepMine },
           { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
           copyAction("コピーを保存…"),
         ];
+      }
       case "save_error":
         return [
           { label: "再試行", onClick: () => void documentService.retry() },
