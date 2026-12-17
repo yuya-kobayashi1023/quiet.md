@@ -52,7 +52,17 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
     }
 
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
-    keep_before_overwrite(state, &path, input.expected_revision.as_ref());
+    let kept = keep_before_overwrite(state, &path, input.expected_revision.as_ref());
+    // 版を書いている間に外部の版が届いていたら、照合し直さずに上書きしない（U-028）。
+    if kept {
+        if let Some(expected) = &input.expected_revision {
+            if !filesystem::matches_revision(&path, expected)? {
+                return Err(NativeError::Conflict {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+    }
     let revision = atomic::write_atomic(&path, &bytes)?;
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
@@ -67,17 +77,32 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
 ///
 /// どの経路（autosave・Ctrl+S・競合の解消・終了時の保存）の保存もここを通る。
 /// 照合済みの版が Quiet の最後に書いた内容なら、ディスクを読み直さない（autosave の大半）。
-fn keep_before_overwrite(state: &WindowState, path: &Path, expected: Option<&DiskRevision>) {
+///
+/// ディスクを読んだ（版を書いた・書こうとした）なら true。呼び出し元はそのあとで照合し直す。
+/// 読んだ内容が照合済みの版と違えば（照合のあとに外部の版が届いた）、版にせず照合し直しに任せる。
+fn keep_before_overwrite(
+    state: &WindowState,
+    path: &Path,
+    expected: Option<&DiskRevision>,
+) -> bool {
     let last = state.self_writes.last_written(path);
     if let (Some(expected), Some(last)) = (expected, last.as_deref()) {
         if expected.content_hash == last {
-            return;
+            return false;
         }
     }
     match std::fs::read(path) {
-        Ok(current) => state
-            .history
-            .before_overwrite(path, &current, &state.self_writes),
+        Ok(current) => {
+            let as_checked = match expected {
+                Some(e) => filesystem::hash_bytes(&current) == e.content_hash,
+                None => true,
+            };
+            if as_checked {
+                state
+                    .history
+                    .before_overwrite(path, &current, &state.self_writes);
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!(
             "上書きの前の内容を読めないので変更履歴に残せません（原本の保存は続けます）: {}: {}",
@@ -85,6 +110,7 @@ fn keep_before_overwrite(state: &WindowState, path: &Path, expected: Option<&Dis
             e.kind()
         ),
     }
+    true
 }
 
 /// 退避用。通常の保存スコープは広げず、OS で選んだ保存先にだけ書く。
@@ -315,6 +341,43 @@ mod tests {
                 settings::read_recovery(&app_data, &note).unwrap().content,
                 "未保存の snapshot"
             );
+        }
+
+        /// U-028: 照合のあと、上書きの前の版を履歴に書いている間に外部の版が届いたら、
+        /// 照合し直して競合にし、届いた外部の版を上書きしない。
+        #[test]
+        fn external_change_during_history_write_is_not_overwritten() {
+            let fx = Fixture::new("race");
+            let note = fx.note("note.md", b"opened");
+            let expected = filesystem::current_revision(&note).unwrap();
+            // 履歴が版の時刻を読む瞬間（照合のあと・版を書く前）に、外部の版を書く。
+            let racing = note.clone();
+            let state = WindowState {
+                history: Arc::new(History::new(
+                    fx.history_root.clone(),
+                    Arc::new(move || {
+                        std::fs::write(&racing, "外部版C").unwrap();
+                        T0
+                    }),
+                    Limits::DEFAULT,
+                )),
+                ..fx.state.clone()
+            };
+            let input = SaveInput {
+                path: note.display().to_string(),
+                content: "mine".into(),
+                has_bom: false,
+                line_ending: LineEnding::Lf,
+                expected_revision: Some(expected),
+            };
+
+            assert!(matches!(
+                save_checked(&state, input),
+                Err(NativeError::Conflict { .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), "外部版C");
+            // 照合した版（開いたときの内容）は履歴に残っている。
+            assert_eq!(fx.versions(&note), vec![(Trigger::Open, b"opened".to_vec())]);
         }
 
         /// AC-S-1: 保存の成功のあと、最新の版から 10 分以上たっていれば保存した内容を残す。

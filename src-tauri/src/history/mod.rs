@@ -13,18 +13,25 @@
 //! - 履歴は補助機能。失敗しても原本の保存は止めない（ADR-037 §6）。失敗はログと
 //!   `History::last_failure` に残し、Toast などの通知は出さない（ADR-036 の「知らせるだけ」にも当たらない）
 //! - 時刻は `Clock` で注入する。純粋な判定（`plan_removals`）はファイルに触れずに試せる
+//! - `history/` の下で触る（掃除で消す）のは、鍵の名前（blake3 の 16 進 64 桁）の本物のディレクトリだけ。
+//!   利用者が置いたフォルダ・ジャンクション・シンボリックリンクはたどらない
+//! - 全体の容量の上限は保存の command の外（専用の thread）で当てる。保存は待たない
 
 use crate::errors::{NativeError, Result};
 use crate::filesystem::{atomic, hash_bytes};
 use crate::watcher::SelfWrites;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 pub const HISTORY_DIR: &str = "history";
 const PATH_FILE: &str = "path.json";
 const HASH_PREFIX: usize = 12;
+/// 鍵（blake3 の 16 進）の長さ。
+const KEY_LEN: usize = 64;
 
 const MINUTE: u64 = 60 * 1000;
 const DAY: u64 = 24 * 60 * MINUTE;
@@ -141,6 +148,35 @@ pub fn document_dir(root: &Path, doc: &Path) -> PathBuf {
     root.join(key.as_str())
 }
 
+/// 履歴の鍵のディレクトリか。名前が blake3 の 16 進 64 桁で、リンク（シンボリックリンク・
+/// ジャンクション）でない本物のディレクトリだけを認める。これ以外のものには掃除で触れない。
+pub fn is_key_dir(dir: &Path) -> bool {
+    let is_key_name = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.len() == KEY_LEN
+            && n.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    if !is_key_name {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    meta.is_dir() && !meta.file_type().is_symlink() && !is_reparse_point(&meta)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn version_name(at: u64, trigger: Trigger, hash: &str) -> String {
     format!("{at}-{}-{}.md", trigger.as_str(), &hash[..HASH_PREFIX])
 }
@@ -218,7 +254,10 @@ fn write_owner(dir: &Path, doc: &Path) -> Result<()> {
 /// - `Save` だけは最新の版から `save_interval_ms` たっていなければ残さない
 /// - `max_version_bytes` を超える本文は残さない
 ///
-/// 書いたあと、その文書の掃除と全体の容量の上限を当てる。
+/// 書いたあと、その文書を掃除する（残した版はその掃除で消さない）。全体の容量の上限はここでは当てない
+/// （`enforce_total_size`。`History` は保存の command の外で当てる）。
+///
+/// `Recorded` を返すのは、掃除のあとも版のファイルが残っているときだけ。
 pub fn record(
     root: &Path,
     doc: &Path,
@@ -227,31 +266,65 @@ pub fn record(
     now: u64,
     limits: &Limits,
 ) -> Result<Outcome> {
+    record_with(root, doc, bytes, trigger, now, None, limits)
+}
+
+/// `record` に、このプロセスで同じ文書の版を最後に残してからの経過（単調時計のミリ秒）を足したもの。
+///
+/// 時計が最新の版より前に戻っているとき、版の時刻は最新の版の直後（+1 ms）にする。文書の中の順序を保ち、
+/// 新しい版が「最後の版から 30 日」「1 日 1 版」「件数」の上限で消されないようにするため。
+/// そのとき `Save` の間隔は壁時計では測れないので `since_last` で測る（無ければ残す）。
+pub fn record_with(
+    root: &Path,
+    doc: &Path,
+    bytes: &[u8],
+    trigger: Trigger,
+    now: u64,
+    since_last: Option<u64>,
+    limits: &Limits,
+) -> Result<Outcome> {
     if bytes.len() as u64 > limits.max_version_bytes {
         return Ok(Outcome::TooLarge);
     }
     let dir = document_dir(root, doc);
+    if dir.exists() && !is_key_dir(&dir) {
+        // 鍵の場所にリンクなどが置かれている。たどって書かない。
+        return Err(NativeError::IoError {
+            message: format!("履歴のディレクトリではありません: {}", dir.display()),
+        });
+    }
     let hash = hash_bytes(bytes);
     let versions = list_versions(&dir);
+    let mut at = now;
     if let Some(latest) = versions.last() {
         if latest.hash_prefix == hash[..HASH_PREFIX]
             && std::fs::read(&latest.file).is_ok_and(|b| b == bytes)
         {
             return Ok(Outcome::Unchanged);
         }
-        // 時計が戻ったときは間隔を問わず残す（版を取りこぼす向きに倒さない）。
-        if trigger == Trigger::Save && now >= latest.at && now - latest.at < limits.save_interval_ms
-        {
+        let elapsed = if now >= latest.at {
+            Some(now - latest.at)
+        } else {
+            since_last
+        };
+        if trigger == Trigger::Save && elapsed.is_some_and(|e| e < limits.save_interval_ms) {
             return Ok(Outcome::TooSoon);
+        }
+        if now <= latest.at {
+            at = latest.at + 1;
         }
     }
 
     write_owner(&dir, doc)?;
-    let file = dir.join(version_name(now, trigger, &hash));
+    let file = dir.join(version_name(at, trigger, &hash));
     atomic::write_atomic(&file, bytes)?;
 
-    prune_document(&dir, now, limits);
-    enforce_total_size(root, limits.max_total_bytes);
+    prune_document_protecting(&dir, now, limits, Some(&file));
+    if !file.is_file() {
+        return Err(NativeError::IoError {
+            message: format!("残した版が掃除で消えました: {}", file.display()),
+        });
+    }
     Ok(Outcome::Recorded(file))
 }
 
@@ -266,14 +339,26 @@ pub fn record(
 ///    `external` と `restore` は間引かない（その日の 1 版の選び方に関わらない。件数の上限には入る）
 /// 3. 残りが `max_versions_per_document` を超える分を古いものから
 pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usize> {
+    plan_removals_protecting(versions, now, limits, None)
+}
+
+/// `plan_removals` で、添字 `protect` の版（今残したばかりの版）だけはどの規則でも消さない。
+/// 件数の上限は、その版を数に入れたうえでほかの古い版から消す。
+pub fn plan_removals_protecting(
+    versions: &[Version],
+    now: u64,
+    limits: &Limits,
+    protect: Option<usize>,
+) -> Vec<usize> {
     let Some(latest) = versions.iter().map(|v| v.at).max() else {
         return Vec::new();
     };
+    let protected = |i: usize| protect == Some(i);
     let mut remove = vec![false; versions.len()];
 
     let oldest_kept = latest.saturating_sub(limits.keep_ms);
     for (i, v) in versions.iter().enumerate() {
-        if v.at < oldest_kept {
+        if v.at < oldest_kept && !protected(i) {
             remove[i] = true;
         }
     }
@@ -281,7 +366,7 @@ pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usi
     let thin_before = now.saturating_sub(limits.thin_after_ms);
     let mut last_of_day: HashMap<u64, usize> = HashMap::new();
     for (i, v) in versions.iter().enumerate() {
-        if remove[i] || v.at >= thin_before || v.trigger.is_never_thinned() {
+        if remove[i] || v.at >= thin_before || v.trigger.is_never_thinned() || protected(i) {
             continue;
         }
         let day = v.at / DAY;
@@ -300,9 +385,9 @@ pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usi
 
     let kept: Vec<usize> = (0..versions.len()).filter(|&i| !remove[i]).collect();
     if kept.len() > limits.max_versions_per_document {
-        let mut by_age = kept;
+        let excess = kept.len() - limits.max_versions_per_document;
+        let mut by_age: Vec<usize> = kept.into_iter().filter(|&i| !protected(i)).collect();
         by_age.sort_by_key(|&i| (versions[i].at, versions[i].file.clone()));
-        let excess = by_age.len() - limits.max_versions_per_document;
         for &i in by_age.iter().take(excess) {
             remove[i] = true;
         }
@@ -313,31 +398,59 @@ pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usi
 
 /// その文書の版を掃除する。版が 1 つも残らなければディレクトリごと消す。
 pub fn prune_document(dir: &Path, now: u64, limits: &Limits) {
+    prune_document_protecting(dir, now, limits, None);
+}
+
+fn prune_document_protecting(dir: &Path, now: u64, limits: &Limits, protect: Option<&Path>) {
+    if !is_key_dir(dir) {
+        return;
+    }
     let versions = list_versions(dir);
-    for i in plan_removals(&versions, now, limits) {
+    let protect = protect.and_then(|p| versions.iter().position(|v| v.file == p));
+    for i in plan_removals_protecting(&versions, now, limits, protect) {
         remove_version(&versions[i].file);
     }
     remove_if_no_versions(dir);
 }
 
-fn remove_version(file: &Path) {
-    if let Err(e) = std::fs::remove_file(file) {
-        log::warn!(
-            "履歴の版を消せませんでした: {}: {}",
-            file.display(),
-            e.kind()
-        );
+/// 版を 1 つ消す。消せたら true。
+fn remove_version(file: &Path) -> bool {
+    match std::fs::remove_file(file) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            log::warn!(
+                "履歴の版を消せませんでした: {}: {}",
+                file.display(),
+                e.kind()
+            );
+            false
+        }
     }
 }
 
+/// 版が 1 つも無い鍵のディレクトリを消す。
+///
+/// 鍵のディレクトリでなければ何もしない。`path.json` 以外のもの（一時ファイルなど）が
+/// 残っていれば `path.json` も消さない（持ち主の分からない履歴を作らない）。
 fn remove_if_no_versions(dir: &Path) {
-    if dir.is_dir() && list_versions(dir).is_empty() {
-        let _ = std::fs::remove_file(dir.join(PATH_FILE));
-        // 一時ファイルなど知らないものが残っていれば消さない（remove_dir は空でないと失敗する）。
-        let _ = std::fs::remove_dir(dir);
+    if !is_key_dir(dir) {
+        return;
     }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let only_owner = entries
+        .filter_map(|e| e.ok())
+        .all(|e| e.file_name() == PATH_FILE);
+    if !only_owner {
+        return;
+    }
+    let _ = std::fs::remove_file(dir.join(PATH_FILE));
+    let _ = std::fs::remove_dir(dir);
 }
 
+/// `history/` の下の鍵のディレクトリ（`is_key_dir`）だけを返す。
 fn document_dirs(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
@@ -345,12 +458,16 @@ fn document_dirs(root: &Path) -> Vec<PathBuf> {
     entries
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| is_key_dir(p))
         .collect()
 }
 
 /// 全文書をまたいで、合計が `max_total_bytes` を超える分を最も古い版から消す。
-pub fn enforce_total_size(root: &Path, max_total_bytes: u64) {
+///
+/// 消せなかった版（ほかのプロセスが開いている等）は数から引かず、次に古い版へ進む。
+/// `protect` の版（今残したばかりの版）は消さない。版の無くなった鍵のディレクトリは残し、
+/// その文書の次の掃除か起動後の掃除で消す（記録と同時に走っても持ち主の記録を消さないため）。
+pub fn enforce_total_size(root: &Path, max_total_bytes: u64, protect: &HashSet<PathBuf>) {
     let mut all: Vec<Version> = document_dirs(root)
         .iter()
         .flat_map(|dir| list_versions(dir.as_path()))
@@ -360,28 +477,27 @@ pub fn enforce_total_size(root: &Path, max_total_bytes: u64) {
         return;
     }
     sort_versions(&mut all);
-    let mut touched = Vec::new();
     for v in all {
         if total <= max_total_bytes {
             break;
         }
-        remove_version(&v.file);
-        total = total.saturating_sub(v.size);
-        if let Some(dir) = v.file.parent() {
-            touched.push(dir.to_path_buf());
+        if protect.contains(&v.file) {
+            continue;
         }
-    }
-    for dir in touched {
-        remove_if_no_versions(&dir);
+        if remove_version(&v.file) {
+            total = total.saturating_sub(v.size);
+        }
     }
 }
 
 /// 起動後に 1 回、全体を掃除する（ADR-037 §3）。
 ///
 /// 持ち主のいない（外で改名・削除された）履歴は、最後の版が今から `keep_ms` より古ければ消す。
-/// `history/` の外（原本・`recovery/`）には触れない。
-pub fn prune_all(root: &Path, now: u64, limits: &Limits) {
+/// `history/` の外（原本・`recovery/`）と、`history/` の下の鍵でないもの（利用者のフォルダ・
+/// ジャンクション）には触れない。`lock` は 1 つの鍵のディレクトリを掃除する間だけ持つ。
+pub fn prune_all(root: &Path, now: u64, limits: &Limits, lock: &Mutex<()>) {
     for dir in document_dirs(root) {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         prune_document(&dir, now, limits);
         let orphan = match owner_of(&dir) {
             Some(owner) => !owner.exists(),
@@ -395,7 +511,7 @@ pub fn prune_all(root: &Path, now: u64, limits: &Limits) {
         }
         remove_if_no_versions(&dir);
     }
-    enforce_total_size(root, limits.max_total_bytes);
+    enforce_total_size(root, limits.max_total_bytes, &HashSet::new());
 }
 
 /* ------------------------------------------------------------ *
@@ -404,10 +520,11 @@ pub fn prune_all(root: &Path, now: u64, limits: &Limits) {
 
 /// 履歴を新しいパスの鍵へ付け替える（ADR-037 §2）。
 ///
-/// 失敗したら旧い鍵のまま残す（消さない）。新しい鍵に履歴が既にあれば、版を 1 つずつ移す。
+/// 失敗したら（`path.json` の書き直しの失敗を含む）、移したものを旧い鍵へ戻して旧い鍵のまま残す（消さない）。
+/// 新しい鍵に履歴が既にあれば、版を 1 つずつ移す。
 pub fn relocate(root: &Path, from: &Path, to: &Path, now: u64, limits: &Limits) -> Result<()> {
     let source = document_dir(root, from);
-    if !source.is_dir() {
+    if !is_key_dir(&source) {
         return Ok(());
     }
     let target = document_dir(root, to);
@@ -416,20 +533,57 @@ pub fn relocate(root: &Path, from: &Path, to: &Path, now: u64, limits: &Limits) 
     }
     if !target.exists() {
         std::fs::rename(&source, &target).map_err(|e| NativeError::from_io(&e, &target))?;
-    } else {
-        for v in list_versions(&source) {
-            let name = v.file.file_name().unwrap_or_default();
-            let dest = target.join(name);
-            if dest.exists() {
-                // 同じ時刻・きっかけ・内容の版。重複なので旧い方を残しておく理由がない。
-                remove_version(&v.file);
-                continue;
+        if let Err(e) = write_owner(&target, to) {
+            // path.json が旧いパスのままだと、持ち主のいない履歴として消されうる。旧い鍵へ戻す。
+            if let Err(back) = std::fs::rename(&target, &source) {
+                log::warn!(
+                    "変更履歴を旧い鍵へ戻せませんでした: {} -> {}: {}",
+                    target.display(),
+                    source.display(),
+                    back.kind()
+                );
             }
-            std::fs::rename(&v.file, &dest).map_err(|e| NativeError::from_io(&e, &dest))?;
+            return Err(e);
+        }
+    } else {
+        if !is_key_dir(&target) {
+            return Err(NativeError::IoError {
+                message: format!("履歴のディレクトリではありません: {}", target.display()),
+            });
+        }
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut duplicates = Vec::new();
+        let result = (|| -> Result<()> {
+            for v in list_versions(&source) {
+                let name = v.file.file_name().unwrap_or_default();
+                let dest = target.join(name);
+                if dest.exists() {
+                    // 同じ時刻・きっかけ・内容の版。付け替えが済んでから旧い方を消す。
+                    duplicates.push(v.file.clone());
+                    continue;
+                }
+                std::fs::rename(&v.file, &dest).map_err(|e| NativeError::from_io(&e, &dest))?;
+                moved.push((v.file.clone(), dest));
+            }
+            write_owner(&target, to)
+        })();
+        if let Err(e) = result {
+            for (original, dest) in moved.iter().rev() {
+                if let Err(back) = std::fs::rename(dest, original) {
+                    log::warn!(
+                        "変更履歴の版を旧い鍵へ戻せませんでした: {}: {}",
+                        dest.display(),
+                        back.kind()
+                    );
+                }
+            }
+            return Err(e);
+        }
+        for file in duplicates {
+            remove_version(&file);
         }
         remove_if_no_versions(&source);
     }
-    write_owner(&target, to)?;
     prune_document(&target, now, limits);
     Ok(())
 }
@@ -447,6 +601,14 @@ fn system_clock() -> u64 {
         .unwrap_or(0)
 }
 
+/// 全体の容量の上限を当てる thread への依頼。
+enum Job {
+    /// 上限を当てる。今残したばかりの版は消さない。
+    EnforceTotal { root: PathBuf, protect: PathBuf },
+    /// それまでの依頼が済んだら知らせる（テスト用）。
+    Barrier(mpsc::Sender<()>),
+}
+
 /// command から使う履歴。App Data の場所が決まるまで（と単体テストの既定）は何もしない。
 ///
 /// どのメソッドも失敗を呼び出し元へ返さない。原本の保存を履歴の失敗で止めないため（ADR-037 §6）。
@@ -455,26 +617,66 @@ pub struct History {
     clock: Clock,
     limits: Limits,
     failures: Mutex<HashMap<PathBuf, u64>>,
+    /// 鍵のディレクトリへの書き込みと、そのディレクトリを消しうる掃除を順に行う。
+    io: Arc<Mutex<()>>,
+    /// このプロセスで文書の版を最後に残した時点（単調時計）。時計が戻ったときの間隔に使う。
+    recorded: Mutex<HashMap<PathBuf, Instant>>,
+    /// 全体の容量の上限を当てる thread。最初の版を残したときに作る。
+    maintenance: Mutex<Option<mpsc::Sender<Job>>>,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self {
-            root: Mutex::new(None),
-            clock: Arc::new(system_clock),
-            limits: Limits::DEFAULT,
-            failures: Mutex::new(HashMap::new()),
-        }
+        Self::with(None, Arc::new(system_clock), Limits::DEFAULT)
     }
 }
 
 impl History {
     pub fn new(root: PathBuf, clock: Clock, limits: Limits) -> Self {
+        Self::with(Some(root), clock, limits)
+    }
+
+    fn with(root: Option<PathBuf>, clock: Clock, limits: Limits) -> Self {
         Self {
-            root: Mutex::new(Some(root)),
+            root: Mutex::new(root),
             clock,
             limits,
             failures: Mutex::new(HashMap::new()),
+            io: Arc::new(Mutex::new(())),
+            recorded: Mutex::new(HashMap::new()),
+            maintenance: Mutex::new(None),
+        }
+    }
+
+    /// 全体の容量の上限を、保存の command の外で当てる（ADR-037 §3「UI thread の外」）。
+    /// 続けて届いた依頼はまとめて 1 回にする。
+    fn schedule_total(&self, root: PathBuf, protect: PathBuf) {
+        let Ok(mut slot) = self.maintenance.lock() else {
+            return;
+        };
+        let job = Job::EnforceTotal { root, protect };
+        let job = match slot.as_ref().map(|tx| tx.send(job)) {
+            Some(Ok(())) => return,
+            Some(Err(mpsc::SendError(job))) | None => job,
+        };
+        let (tx, rx) = mpsc::channel::<Job>();
+        let max = self.limits.max_total_bytes;
+        let spawned = std::thread::Builder::new()
+            .name("quiet-history".into())
+            .spawn(move || maintenance_loop(rx, max));
+        if spawned.is_ok() && tx.send(job).is_ok() {
+            *slot = Some(tx);
+        }
+    }
+
+    /// それまでに頼んだ容量の上限が当て終わるまで待つ（テスト用）。
+    pub fn wait_for_maintenance(&self) {
+        let tx = self.maintenance.lock().ok().and_then(|s| s.clone());
+        if let Some(tx) = tx {
+            let (done_tx, done_rx) = mpsc::channel();
+            if tx.send(Job::Barrier(done_tx)).is_ok() {
+                let _ = done_rx.recv();
+            }
         }
     }
 
@@ -501,8 +703,25 @@ impl History {
     fn keep(&self, doc: &Path, bytes: &[u8], trigger: Trigger) -> Option<Outcome> {
         let root = self.root()?;
         let now = self.now();
-        match record(&root, doc, bytes, trigger, now, &self.limits) {
-            Ok(outcome) => Some(outcome),
+        let since_last = self
+            .recorded
+            .lock()
+            .ok()
+            .and_then(|r| r.get(doc).map(|t| t.elapsed().as_millis() as u64));
+        let result = {
+            let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
+            record_with(&root, doc, bytes, trigger, now, since_last, &self.limits)
+        };
+        match result {
+            Ok(outcome) => {
+                if let Outcome::Recorded(file) = &outcome {
+                    if let Ok(mut recorded) = self.recorded.lock() {
+                        recorded.insert(doc.to_path_buf(), Instant::now());
+                    }
+                    self.schedule_total(root, file.clone());
+                }
+                Some(outcome)
+            }
             Err(e) => {
                 // 本文はログに出さない（NFR §11）。パスと種別までに留める。
                 log::warn!(
@@ -565,7 +784,11 @@ impl History {
         let Some(root) = self.root() else {
             return;
         };
-        if let Err(e) = relocate(&root, from, to, self.now(), &self.limits) {
+        let result = {
+            let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
+            relocate(&root, from, to, self.now(), &self.limits)
+        };
+        if let Err(e) = result {
             log::warn!(
                 "変更履歴を新しいパスへ付け替えられませんでした（旧い履歴は残します）: {} -> {}: {e}",
                 from.display(),
@@ -577,7 +800,29 @@ impl History {
     /// 起動後に 1 回、全体を掃除する。UI thread の外から呼ぶ。
     pub fn prune_all(&self) {
         if let Some(root) = self.root() {
-            prune_all(&root, self.now(), &self.limits);
+            prune_all(&root, self.now(), &self.limits, &self.io);
+        }
+    }
+}
+
+fn maintenance_loop(rx: mpsc::Receiver<Job>, max_total_bytes: u64) {
+    while let Ok(first) = rx.recv() {
+        // 続けて届いた依頼は 1 回にまとめ、最後に残した版を消さない。
+        let mut latest: Option<(PathBuf, PathBuf)> = None;
+        let mut barriers = Vec::new();
+        let mut job = Some(first);
+        while let Some(j) = job.take() {
+            match j {
+                Job::EnforceTotal { root, protect } => latest = Some((root, protect)),
+                Job::Barrier(done) => barriers.push(done),
+            }
+            job = rx.try_recv().ok();
+        }
+        if let Some((root, file)) = latest {
+            enforce_total_size(&root, max_total_bytes, &HashSet::from([file]));
+        }
+        for done in barriers {
+            let _ = done.send(());
         }
     }
 }
@@ -782,7 +1027,7 @@ mod tests {
         record(&root, b, b"bbbb", Trigger::Open, T0 + 1, &limits).unwrap();
         record(&root, a, b"AAAA", Trigger::Leave, T0 + 2, &limits).unwrap();
 
-        enforce_total_size(&root, 8);
+        enforce_total_size(&root, 8, &HashSet::new());
 
         let a_versions: Vec<_> = list_versions(&document_dir(&root, a))
             .iter()
@@ -795,8 +1040,9 @@ mod tests {
         assert_eq!(a_versions, vec![T0 + 2]);
         assert_eq!(b_versions, vec![T0 + 1]);
 
-        enforce_total_size(&root, 4);
-        assert!(!document_dir(&root, b).exists());
+        enforce_total_size(&root, 4, &HashSet::new());
+        // 版の無くなった鍵のディレクトリは、その文書の次の掃除か起動後の掃除で消す。
+        assert!(list_versions(&document_dir(&root, b)).is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -818,7 +1064,7 @@ mod tests {
         let tmp = document_dir(&root, &live).join(".1-save-x.md.1.tmp");
         std::fs::write(&tmp, "partial").unwrap();
 
-        prune_all(&root, T0 + 31 * DAY, &limits);
+        prune_all(&root, T0 + 31 * DAY, &limits, &Mutex::new(()));
 
         assert_eq!(list_versions(&document_dir(&root, &live)).len(), 1);
         assert!(!document_dir(&root, &gone).exists());
@@ -945,6 +1191,274 @@ mod tests {
         assert_eq!(versions[0].trigger, Trigger::Leave);
         assert_eq!(std::fs::read(&versions[0].file).unwrap(), b"saved");
         let _ = std::fs::remove_dir_all(app);
+    }
+
+    /// 時計が 32 日戻っても、残した external / restore の版は掃除で消えず、`Recorded` が本当になる。
+    /// 版の時刻は最新の版の直後にし、文書の中の順序を保つ。
+    #[test]
+    fn clock_moved_back_does_not_drop_new_external_or_restore_versions() {
+        let root = temp_dir("clock-back");
+        let doc = Path::new("C:/notes/a.md");
+        let limits = Limits::DEFAULT;
+        record(&root, doc, b"before", Trigger::Save, T0, &limits).unwrap();
+
+        let back = T0 - 32 * DAY;
+        for (bytes, trigger) in [
+            (&b"theirs"[..], Trigger::External),
+            (&b"current"[..], Trigger::Restore),
+        ] {
+            let Outcome::Recorded(file) =
+                record(&root, doc, bytes, trigger, back, &limits).unwrap()
+            else {
+                panic!("not recorded");
+            };
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        }
+
+        let versions = list_versions(&document_dir(&root, doc));
+        let got: Vec<_> = versions.iter().map(|v| (v.at - T0, v.trigger)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, Trigger::Save),
+                (1, Trigger::External),
+                (2, Trigger::Restore)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 時計が戻っている間の `Save` の間隔は、このプロセスの単調時計で測る（autosave ごとに版を作らない）。
+    #[test]
+    fn clock_moved_back_spaces_save_versions_by_monotonic_time() {
+        let root = temp_dir("clock-back-save");
+        let doc = Path::new("C:/notes/a.md");
+        let limits = Limits::DEFAULT;
+        record(&root, doc, b"v1", Trigger::Save, T0, &limits).unwrap();
+        let back = T0 - DAY;
+        assert_eq!(
+            record_with(
+                &root,
+                doc,
+                b"v2",
+                Trigger::Save,
+                back,
+                Some(MINUTE),
+                &limits
+            )
+            .unwrap(),
+            Outcome::TooSoon
+        );
+        assert!(matches!(
+            record_with(
+                &root,
+                doc,
+                b"v2",
+                Trigger::Save,
+                back,
+                Some(10 * MINUTE),
+                &limits
+            )
+            .unwrap(),
+            Outcome::Recorded(_)
+        ));
+        // このプロセスでまだ残していなければ測れないので残す（取りこぼさない向き）。
+        assert!(matches!(
+            record_with(&root, doc, b"v3", Trigger::Save, back, None, &limits).unwrap(),
+            Outcome::Recorded(_)
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 件数の上限でも、今残したばかりの版は（時刻が最も古くても）消さず、ほかの古い版から消す。
+    #[test]
+    fn count_cap_never_removes_the_version_just_recorded() {
+        let limits = Limits {
+            max_versions_per_document: 2,
+            ..Limits::DEFAULT
+        };
+        let versions = vec![
+            version(T0, Trigger::Save),
+            version(T0 + 1, Trigger::Save),
+            version(T0 + 2, Trigger::Save),
+        ];
+        let removed = plan_removals_protecting(&versions, T0 + 2, &limits, Some(0));
+        assert_eq!(removed, vec![1]);
+    }
+
+    /// 全体の上限: 最も古い版を消せなくても（ほかのプロセスが開いている）、次に古い版を消して上限まで下げる。
+    #[cfg(windows)]
+    #[test]
+    fn total_size_cap_skips_a_locked_version_and_keeps_going() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp_dir("total-locked");
+        let limits = Limits::DEFAULT;
+        let docs = ["C:/notes/a.md", "C:/notes/b.md", "C:/notes/c.md"];
+        let mut files = Vec::new();
+        for (i, doc) in docs.iter().enumerate() {
+            let Outcome::Recorded(file) = record(
+                &root,
+                Path::new(doc),
+                b"abc",
+                Trigger::Open,
+                T0 + i as u64,
+                &limits,
+            )
+            .unwrap() else {
+                panic!("not recorded");
+            };
+            files.push(file);
+        }
+        // 共有なしで開き、消せないようにする。
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&files[0])
+            .unwrap();
+
+        enforce_total_size(&root, 3, &HashSet::new());
+
+        let remaining: u64 = docs
+            .iter()
+            .flat_map(|d| list_versions(&document_dir(&root, Path::new(d))))
+            .map(|v| v.size)
+            .sum();
+        assert_eq!(remaining, 3);
+        assert!(files[0].exists());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 掃除は鍵でないフォルダ（利用者が置いたもの）の path.json を消さない。
+    /// 鍵のディレクトリでも、知らないファイルが残っていれば path.json を消さない。
+    #[test]
+    fn pruning_touches_only_key_directories() {
+        let root = temp_dir("non-key");
+        let foreign = root.join("notes");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join(PATH_FILE), r#"{"path":"C:/x.md"}"#).unwrap();
+        let doc = Path::new("C:/notes/a.md");
+        let key = document_dir(&root, doc);
+        write_owner(&key, doc).unwrap();
+        std::fs::write(key.join("unknown.bin"), "keep").unwrap();
+        let empty_key = document_dir(&root, Path::new("C:/notes/empty.md"));
+        write_owner(&empty_key, Path::new("C:/notes/empty.md")).unwrap();
+
+        prune_all(&root, T0, &Limits::DEFAULT, &Mutex::new(()));
+        enforce_total_size(&root, 0, &HashSet::new());
+
+        assert!(foreign.join(PATH_FILE).exists());
+        assert_eq!(owner_of(&key).unwrap(), doc);
+        assert!(key.join("unknown.bin").exists());
+        // 鍵のディレクトリで path.json しか無ければ消す（従来どおり）。
+        assert!(!empty_key.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 鍵の名前のジャンクションはたどらない。行き先の path.json と版のファイルに触れない。
+    #[cfg(windows)]
+    #[test]
+    fn pruning_does_not_follow_a_junction_with_a_key_name() {
+        let app = temp_dir("junction");
+        let root = app.join(HISTORY_DIR);
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = app.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join(PATH_FILE), r#"{"path":"C:/gone.md"}"#).unwrap();
+        let version_file = outside.join(version_name(T0, Trigger::Save, &hash_bytes(b"x")));
+        std::fs::write(&version_file, "x").unwrap();
+        let link = document_dir(&root, Path::new("C:/gone.md"));
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "mklink /J failed: {status:?}");
+        assert!(!is_key_dir(&link));
+
+        prune_all(&root, T0 + 365 * DAY, &Limits::DEFAULT, &Mutex::new(()));
+        enforce_total_size(&root, 0, &HashSet::new());
+        assert!(record(
+            &root,
+            Path::new("C:/gone.md"),
+            b"y",
+            Trigger::Save,
+            T0,
+            &Limits::DEFAULT
+        )
+        .is_err());
+
+        assert!(outside.join(PATH_FILE).exists());
+        assert_eq!(std::fs::read(&version_file).unwrap(), b"x");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(app);
+    }
+
+    /// 付け替え: ディレクトリごと移したあと path.json を書けなければ、旧い鍵へ戻す。
+    #[test]
+    fn relocate_rolls_back_when_the_owner_cannot_be_rewritten() {
+        let root = temp_dir("relocate-owner-fail");
+        let from = Path::new("C:/notes/old.md");
+        let to = Path::new("C:/notes/new.md");
+        let source = document_dir(&root, from);
+        let version_file = source.join(version_name(T0, Trigger::Open, &hash_bytes(b"one")));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(&version_file, "one").unwrap();
+        // path.json の場所を空でないディレクトリで塞ぎ、書き直しを失敗させる。
+        std::fs::create_dir_all(source.join(PATH_FILE).join("blocker")).unwrap();
+
+        assert!(relocate(&root, from, to, T0, &Limits::DEFAULT).is_err());
+
+        assert!(!document_dir(&root, to).exists());
+        assert_eq!(std::fs::read(&version_file).unwrap(), b"one");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 付け替え: 新しい鍵へ版を合わせたあと path.json を書けなければ、移した版を旧い鍵へ戻す。
+    #[test]
+    fn relocate_merge_rolls_back_when_the_owner_cannot_be_rewritten() {
+        let root = temp_dir("relocate-merge-fail");
+        let from = Path::new("C:/notes/old.md");
+        let to = Path::new("C:/notes/new.md");
+        record(&root, from, b"one", Trigger::Open, T0, &Limits::DEFAULT).unwrap();
+        let target = document_dir(&root, to);
+        std::fs::create_dir_all(target.join(PATH_FILE).join("blocker")).unwrap();
+
+        assert!(relocate(&root, from, to, T0, &Limits::DEFAULT).is_err());
+
+        let old = list_versions(&document_dir(&root, from));
+        assert_eq!(old.len(), 1);
+        assert_eq!(std::fs::read(&old[0].file).unwrap(), b"one");
+        assert_eq!(owner_of(&document_dir(&root, from)).unwrap(), from);
+        assert!(list_versions(&target).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 全体の上限は保存の command の外で当てる。当てるときも今残した版は消さない。
+    #[test]
+    fn history_enforces_the_total_cap_in_the_background() {
+        let root = temp_dir("background-total");
+        let (clock_handle, clock) = FakeClock::new(T0);
+        let history = History::new(
+            root.clone(),
+            clock,
+            Limits {
+                max_total_bytes: 4,
+                ..Limits::DEFAULT
+            },
+        );
+        let a = Path::new("C:/notes/a.md");
+        let b = Path::new("C:/notes/b.md");
+        history.after_save(a, b"aaaa");
+        clock_handle.set(T0 + 1);
+        history.after_save(b, b"bbbb");
+        history.wait_for_maintenance();
+
+        assert!(list_versions(&document_dir(&root, a)).is_empty());
+        assert_eq!(list_versions(&document_dir(&root, b)).len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
