@@ -166,55 +166,192 @@ test("AC-R-8: 出入りの動きは比べる画面の小さな移動だけで、
   expect(motion.animated).toEqual([]);
 });
 
-test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker で計算する）", async ({ app: _app, page }) => {
-  // 5 MB の 2 つの版をページの中で作る（テストとの受け渡しを軽くする）。
-  await page.evaluate(() => {
+test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker で計算する）", async ({ app, page }) => {
+  // ブラウザの Worker 生成を Playwright 側でも監視し、メインスレッドへのサイレント退行を検出する。
+  const browserWorkerUrls: string[] = [];
+  page.on("worker", (w) => browserWorkerUrls.push(w.url()));
+
+  // 実アプリのコードを汚さずにテスト側から Worker を透過的に観測する。
+  // Part 1 では結果の配送だけを一時保留し、「計算中表示の間（Worker 完了前）に UI 操作が即座に通る」因果順序を決定論的に検証する。
+  const expectedHunks = await page.evaluate(() => {
+    const NativeWorker = window.Worker;
+    const probe = {
+      createdUrls: [] as string[],
+      posted: [] as { id: number; mineLen: number; theirsLen: number }[],
+      received: [] as { id: number; count: number; precise: boolean }[],
+      errors: 0,
+      terminated: 0,
+      holdResults: true,
+    };
+
+    class ObservedWorker extends NativeWorker {
+      private listenerMap = new Map<EventListenerOrEventListenerObject, { wrapped: EventListener; active: boolean }>();
+
+      constructor(scriptURL: string | URL, options?: WorkerOptions) {
+        super(scriptURL, options);
+        probe.createdUrls.push(String(scriptURL));
+        super.addEventListener("error", () => {
+          probe.errors += 1;
+        });
+      }
+
+      override postMessage(message: unknown, options?: StructuredSerializeOptions | Transferable[]): void {
+        const job = message as { id?: number; mine?: string; theirs?: string } | null;
+        if (job && typeof job.mine === "string" && typeof job.theirs === "string") {
+          probe.posted.push({ id: job.id ?? -1, mineLen: job.mine.length, theirsLen: job.theirs.length });
+        }
+        if (Array.isArray(options)) super.postMessage(message, options);
+        else super.postMessage(message, options);
+      }
+
+      override addEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+      ): void {
+        if (type === "message") {
+          const entry = {
+            active: true,
+            wrapped: (event: Event) => {
+              if (!entry.active) return;
+              // Part 1 で保留中は結果を配送せず、計算中の UI 応答性を決定論的に検証できるようにする。
+              if (probe.holdResults) return;
+              const data = (event as MessageEvent<{ id?: number; model?: { count: number; precise: boolean } }>).data;
+              if (data?.model) {
+                probe.received.push({ id: data.id ?? -1, count: data.model.count, precise: data.model.precise });
+              }
+              if (typeof listener === "function") listener.call(this, event);
+              else listener.handleEvent(event);
+            },
+          };
+          this.listenerMap.set(listener, entry);
+          super.addEventListener(type, entry.wrapped, options);
+          return;
+        }
+        super.addEventListener(type, listener, options);
+      }
+
+      override removeEventListener(
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | EventListenerOptions,
+      ): void {
+        if (type === "message") {
+          const entry = this.listenerMap.get(listener);
+          if (entry) {
+            entry.active = false;
+            this.listenerMap.delete(listener);
+            super.removeEventListener(type, entry.wrapped, options);
+            return;
+          }
+        }
+        super.removeEventListener(type, listener, options);
+      }
+
+      override terminate(): void {
+        for (const entry of this.listenerMap.values()) entry.active = false;
+        probe.terminated += 1;
+        super.terminate();
+      }
+    }
+
+    window.Worker = ObservedWorker as unknown as typeof Worker;
+
+    // 5 MB の 2 つの版を線形時間で生成する（不要な中間 join で GC 圧を作らない）。
     const lines: string[] = [];
-    for (let i = 0; lines.join("\n").length < 5_000_000; i += 1) {
-      for (let j = 0; j < 1000; j += 1) lines.push(`${i}-${j} 静かな Markdown エディタの長い本文。The quick brown fox.`);
+    let totalLength = 0;
+    for (let i = 0; totalLength < 5_000_000; i += 1) {
+      for (let j = 0; j < 1000; j += 1) {
+        const line = `${i}-${j} 静かな Markdown エディタの長い本文。The quick brown fox.`;
+        lines.push(line);
+        totalLength += line.length + 1;
+      }
     }
     const mine = lines.join("\n");
     const theirs = lines.map((l, k) => (k % 997 === 0 ? `${l}（外部で追記）` : l)).join("\n");
-    const w = window as unknown as { __mine: string; __theirs: string; __lags: number[]; __stop: boolean };
+    const w = window as unknown as {
+      __mine: string;
+      __theirs: string;
+      __workerProbe: typeof probe;
+    };
     w.__mine = mine;
     w.__theirs = theirs;
+    w.__workerProbe = probe;
+    return Math.ceil(lines.length / 997);
   });
 
-  // 計算中のイベントループの遅れを 16ms ごとに測る。入力の処理もこの遅れだけ待たされる。
-  const lags = await page.evaluate(async () => {
+  const readProbe = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __workerProbe: {
+              createdUrls: string[];
+              posted: { id: number; mineLen: number; theirsLen: number }[];
+              received: { id: number; count: number; precise: boolean }[];
+              errors: number;
+              terminated: number;
+              holdResults: boolean;
+            };
+          }
+        ).__workerProbe,
+    );
+
+  // Part 1: 5 MB の差分を Worker で計算中（完了前・計算中表示のまま）でも、Esc で即座に閉じて編集へ戻れる。
+  await app.editor.click();
+  await page.evaluate(() => {
+    const w = window as unknown as { __mine: string; __theirs: string; __quietCompare: (r: unknown) => void };
+    w.__quietCompare({ mine: w.__mine, theirs: w.__theirs, heading: "外部の版との差分", theirsLabel: "外部" });
+  });
+  await expect(region(page)).toBeVisible();
+  await expect(page.locator(".compare-summary")).toContainText("差分を計算しています");
+  await expect(page.locator(".compare-body")).toHaveAttribute("data-status", "computing");
+  await expect
+    .poll(async () => (await readProbe()).posted.length)
+    .toBe(1);
+  // StrictMode の付け直しでも 5 MB × 2 の postMessage は 1 回だけ。結果到着前なので received は 0。
+  const duringCompute = await readProbe();
+  expect(duringCompute.createdUrls).toHaveLength(1);
+  expect(duringCompute.createdUrls[0]).toContain("compare-worker.ts");
+  expect(duringCompute.posted[0]!.mineLen).toBeGreaterThanOrEqual(5_000_000);
+  expect(duringCompute.posted[0]!.theirsLen).toBeGreaterThanOrEqual(5_000_000);
+  expect(duringCompute.received).toHaveLength(0);
+  expect(duringCompute.errors).toBe(0);
+
+  // Worker の完了を待たずに Esc で閉じられ、実行中の Worker は中断され、Editor が入力を受け付ける。
+  await page.keyboard.press("Escape");
+  await expect(region(page)).toHaveCount(0);
+  await expect.poll(async () => (await readProbe()).terminated).toBe(1);
+  expect((await readProbe()).received).toHaveLength(0);
+  await expect(app.editor).toBeFocused();
+  await page.keyboard.type("応答確認");
+  await expect(app.editor).toContainText("応答確認");
+
+  // Part 2: 保留を外して再度 5 MB の差分を開くと、新しい実 Worker で最後まで計算して結果を表示する。
+  await page.evaluate(() => {
     const w = window as unknown as {
       __mine: string;
       __theirs: string;
       __quietCompare: (r: unknown) => void;
+      __workerProbe: { holdResults: boolean };
     };
-    const lags: number[] = [];
-    let last = performance.now();
-    const timer = setInterval(() => {
-      const now = performance.now();
-      lags.push(now - last - 16);
-      last = now;
-    }, 16);
+    w.__workerProbe.holdResults = false;
     w.__quietCompare({ mine: w.__mine, theirs: w.__theirs, heading: "外部の版との差分", theirsLabel: "外部" });
-    const started = performance.now();
-    // 計算が終わる（見出しに か所 が出る）まで。
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        const text = document.querySelector(".compare-summary")?.textContent ?? "";
-        if (/か所/.test(text)) resolve();
-        else setTimeout(check, 5);
-      };
-      check();
-    });
-    clearInterval(timer);
-    return { lags, ms: performance.now() - started };
   });
+  await expect(region(page)).toContainText(`${expectedHunks} か所`);
+  await expect(page.locator(".compare-body")).toHaveAttribute("data-status", "ready");
+  await expect(page.locator(".compare .cm-content")).toHaveAttribute("contenteditable", "false");
+  await expect(page.locator(".compare-line--theirs").first()).toHaveAttribute("data-label", "外部");
 
-  expect(lags.lags.length).toBeGreaterThan(0);
-  // 計算そのもの（5 MB で約 0.3 秒）は Worker で走るので、計算中の遅れは 1 回の入力の目安（100ms）より短い。
-  // 計算の最後に結果を受け取る 1 回だけは、5 MB の受け渡しで少し長くなってよい。
-  const sorted = [...lags.lags].sort((a, b) => b - a);
-  expect(sorted[1] ?? 0, `遅れ（大きい順）: ${sorted.slice(0, 5).map((n) => n.toFixed(0)).join(", ")}ms`).toBeLessThan(100);
-  await expect(region(page)).toContainText("か所");
+  const afterComplete = await readProbe();
+  expect(afterComplete.errors).toBe(0);
+  expect(afterComplete.createdUrls).toHaveLength(2);
+  expect(afterComplete.posted).toHaveLength(2);
+  expect(afterComplete.received).toEqual([{ id: afterComplete.posted[1]!.id, count: expectedHunks, precise: true }]);
+  expect(browserWorkerUrls.filter((u) => u.includes("compare-worker.ts"))).toHaveLength(2);
+
   await page.keyboard.press("Escape");
   await expect(region(page)).toHaveCount(0);
+  // 完了後の通常クローズでは Worker を殺さず次回へ再利用する。
+  expect((await readProbe()).terminated).toBe(1);
 });

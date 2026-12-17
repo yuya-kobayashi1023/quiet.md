@@ -1156,6 +1156,115 @@ exceptions.forEach((e, i) => {
   });
 }
 
+// 10. ブラウザ E2E の決定論性と差分計算の Worker 退避（G-005、AC-T-13）
+//   - e2e/ では壁時計・固定時間タイマー（waitForTimeout / performance.now / Date.now / setInterval / setTimeout）を禁じる
+//   - src/ の本体コード（*.test.ts(x) を除く）は、重い差分関数（computeConflictDiff / buildCompareModel）を
+//     定義元と compare-worker.ts 以外から直接 import / 呼び出しできない
+//   - CompareView がある間は compute-compare.ts が compare-worker.ts を module Worker で起動する
+{
+  const GLOBAL_TIMER_RECEIVERS = new Set(['window', 'globalThis', 'self']);
+  const BANNED_TIMERS = new Set(['setInterval', 'setTimeout']);
+  for (const file of testFiles('e2e', (n) => /\.ts$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const walk = (node) => {
+      if (node.type === 'CallExpression') {
+        const c = node.callee;
+        let hit = null;
+        if (c.type === 'Identifier' && BANNED_TIMERS.has(c.name)) {
+          hit = `${c.name}()`;
+        } else if (c.type === 'MemberExpression') {
+          const prop = c.computed ? keyName(c.property) : c.property?.name;
+          if (prop === 'waitForTimeout') {
+            hit = 'waitForTimeout()';
+          } else if (c.object.type === 'Identifier' && GLOBAL_TIMER_RECEIVERS.has(c.object.name) && prop && BANNED_TIMERS.has(prop)) {
+            hit = `${c.object.name}.${prop}()`;
+          } else if (c.object.type === 'Identifier' && (c.object.name === 'performance' || c.object.name === 'Date') && prop === 'now') {
+            hit = `${c.object.name}.now()`;
+          }
+        }
+        if (hit) {
+          errors.push(`${file}:${lineOf(node)} ${hit}: ブラウザ E2E で壁時計や固定タイマーに依存しない（Playwright の clock または因果順序で検証する。G-005）`);
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
+  }
+
+  const HEAVY_DIFF_FNS = new Set(['computeConflictDiff', 'buildCompareModel']);
+  const HEAVY_DIFF_ALLOWED = new Set([
+    'src/domain/document/conflict-diff.ts',
+    'src/domain/document/compare-view.ts',
+    'src/features/compare/compare-worker.ts',
+  ]);
+  for (const file of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
+    if (HEAVY_DIFF_ALLOWED.has(file)) continue;
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const walk = (node) => {
+      if (node.type === 'ImportDeclaration' && node.importKind !== 'type') {
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
+            const imported = keyName(spec.imported);
+            if (imported && HEAVY_DIFF_FNS.has(imported)) {
+              errors.push(`${file}:${lineOf(spec)} ${imported}: 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接 import しない（AC-T-13、G-005）`);
+            }
+          }
+        }
+      }
+      if (node.type === 'CallExpression') {
+        const c = node.callee;
+        const name =
+          c.type === 'Identifier'
+            ? c.name
+            : c.type === 'MemberExpression'
+              ? (c.computed ? keyName(c.property) : c.property?.name)
+              : null;
+        if (name && HEAVY_DIFF_FNS.has(name)) {
+          errors.push(`${file}:${lineOf(node)} ${name}(): 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接呼ばない（AC-T-13、G-005）`);
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
+  }
+
+  const COMPARE_VIEW = 'src/features/compare/CompareView.tsx';
+  const COMPUTE_COMPARE = 'src/features/compare/compute-compare.ts';
+  if (exists(COMPARE_VIEW) || exists(COMPUTE_COMPARE)) {
+    if (!exists(COMPUTE_COMPARE)) {
+      errors.push(`${COMPUTE_COMPARE} が無い（差分計算を Worker へ逃がす経路が消えた。AC-T-13、G-005）`);
+    } else {
+      const { source, program } = parseFile(COMPUTE_COMPARE);
+      let hasCompareWorker = false;
+      const walk = (node) => {
+        if (node.type === 'NewExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'Worker') {
+          const [urlArg, optArg] = node.arguments ?? [];
+          const urlSlice = urlArg ? source.slice(urlArg.start, urlArg.end) : '';
+          const typeVal = optArg?.type === 'ObjectExpression' ? propOf(optArg, 'type') : null;
+          const isModule = typeVal && (typeVal.type === 'Literal' || typeVal.type === 'StringLiteral') && typeVal.value === 'module';
+          if (urlSlice.includes('compare-worker.ts') && isModule) hasCompareWorker = true;
+        }
+        for (const child of Object.values(node)) {
+          if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+          else if (child?.type) walk(child);
+        }
+      };
+      walk(program);
+      if (!hasCompareWorker) {
+        errors.push(`${COMPUTE_COMPARE}: compare-worker.ts を type: "module" の Worker で起動していない（AC-T-13、G-005）`);
+      }
+    }
+  }
+}
+
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));
   process.exit(1);

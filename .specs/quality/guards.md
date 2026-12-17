@@ -91,12 +91,12 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-005 E2E（ブラウザ版）
 - 種類: CI
 - 状態: 有効
-- 場所: `.github/workflows/e2e.yml#web`, `npm run e2e`, `playwright.config.ts::forbidOnly`, `e2e/`
-- 防ぐもの: UI の流れ（開く・保存・検索・Front Matter・表示モードなど）の退行。`forbidOnly` で `test.only` の混入（他のテストが黙って飛ぶこと）を CI で止める。テスト名の先頭に AC-ID を付ける規約で仕様との対応を保つ
-- きっかけ: PR #36
-- 意図: 単体テストでは見えない、実ブラウザ上の画面の振る舞いの検証。IO はメモリ上のフォールバックなので、ディスクに残る結果は G-006 が見る
-- 決定論的: はい（固定時間の待ちを使わず、時間は Playwright の clock で進める。test-strategy.md §12）
-- 最終棚卸し: 2026-12-16
+- 場所: `.github/workflows/e2e.yml#web`, `npm run e2e`, `playwright.config.ts::forbidOnly`, `e2e/`, `scripts/check-drift.mjs::ブラウザ E2E の決定論性と差分計算の Worker 退避`, `src/features/compare/compute-compare.test.ts::AC-T-13: 差分計算の Worker 実行とキャンセル（computeCompare）`, `e2e/compare-view.spec.ts::AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker で計算する）`
+- 防ぐもの: UI の流れ（開く・保存・検索・Front Matter・表示モードなど）の退行。`forbidOnly` で `test.only` の混入（他のテストが黙って飛ぶこと）を CI で止める。テスト名の先頭に AC-ID を付ける規約で仕様との対応を保つ。`check-drift`（§10）で `e2e/` での壁時計・固定タイマー依存（`waitForTimeout` / `performance.now` / `Date.now` / `setInterval` / `setTimeout`）と、`src/` 本体（定義元と `compare-worker.ts` 以外）からの重い差分関数（`computeConflictDiff` / `buildCompareModel`）の直接呼び出しおよび `compute-compare.ts` の module Worker 起動欠落を静的に止める。AC-T-13 は壁時計の ms 閾値ではなく、単体テスト（Worker 委譲・StrictMode 二重送信抑止・abort 時の `terminate` と回復）と実ブラウザ E2E（実 Worker 実行＋計算中表示中の `Esc` 即時クローズ・編集復帰＋5 MB 完了検証）の因果順序で決定論的に検証する
+- きっかけ: PR #36、run 49979396688 att.1（`AC-T-13` が共有 2-vCPU ランナー × 4 workers 下の `lazy()` 読み込み・StrictMode 二重 `postMessage` で壁時計 `setInterval(16)` 遅延 `172.5ms` 超過により失敗し再実行で通過）
+- 意図: 単体テストでは見えない、実ブラウザ上の画面の振る舞いの検証。IO はメモリ上のフォールバックなので、ディスクに残る結果は G-006 が見る。共有ランナーの CPU 揺らぎで落ちる壁時計タイマー検査を構造・因果順序検査へ置き換え、再発を AST ガードで止める
+- 決定論的: はい（固定時間の待ち・壁時計タイマーを `check-drift` で禁止し、時間は Playwright の clock または因果順序で検証する。test-strategy.md §12）
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
 ### G-006 E2E（実アプリ・実ファイル IO）
@@ -323,7 +323,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `scripts/check-drift.test.mjs::通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の action_required ガード・別名呼び出し・スプレッド属性の抜け道を塞ぎ`, `scripts/check-drift.test.mjs::インラインエラーの role="alert" は要素単位の許可一覧`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
+- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `scripts/check-drift.test.mjs::通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の action_required ガード・別名呼び出し・スプレッド属性の抜け道を塞ぎ`, `scripts/check-drift.test.mjs::インラインエラーの role="alert" は要素単位の許可一覧`, `scripts/check-drift.test.mjs::ブラウザ E2E の壁時計・固定タイマー依存と、メインスレッドからの重い差分関数の直接呼び出しを検出する（G-005）`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
 - 防ぐもの: G-003 が無効・空のテスト（options の `{ skip: true }`・文脈の `skip()`・条件つきの登録や return を含む）、npm script や テスト設定の改変で単体テスト・E2E が外れること、必須コマンドの echo・shell 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれ、および ADR-036 §3 の通知ルール違反（無印・動的 `urgency` の `showToast`、`direct_response_exception` 未許可使用、通常完了経路での `action_required`（actions なし）、`alert`/`confirm`/`prompt`、未許可ファイルでの通知ロール/`aria-live`/`<dialog>` 新設、未使用の `notification-exceptions.json` 例外、else 節・任意の否定・`if (error) return` 後・`.then().catch()` の成功経路に置いた `action_required`、`showToast` の別名や `setToast` 直呼び、スプレッド属性経由の通知ロール）を見逃すこと
 - きっかけ: 監査 7・8（AUTO-090）。PR #66 の独立レビュー（`it(name, { skip: true }, fn)` が検出をすり抜け、`npm run check` から test を外す変更も通った）。通知ルール回帰テストは PR #87（ADR-036 §3.3）、抜け道の回帰テストは PR #92（#87 のレビュー指摘）
 - 意図: npm run check で一時ディレクトリの入力だけを変えて検出を確かめ、check:drift ステップ自体の置換も止める。実際のリリースは実行しない
