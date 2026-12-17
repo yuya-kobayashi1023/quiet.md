@@ -66,25 +66,26 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-003 ドリフト検出（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`, `scripts/test-exceptions.json`
+- 場所: `scripts/check-drift.mjs`, `scripts/check-drift.mjs::通知の統一ルール（ADR-036 §3）`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`, `scripts/test-exceptions.json`, `scripts/notification-exceptions.json`
 - 監査 7・8 での拡張: package-lock.json は最上位と `packages[""]` の両方を見る。テストの無効化を AST（JS/TS）と属性の字句解析（Rust）で検出する: `skip` / `only` / `todo` / `fixme` / `skipIf` / `runIf` / `fails` / `fail` の呼び出しと取り出し（`ctx.skip()`・`testInfo.fixme()`・別名・`extend` した test を含む）、options の許可外キー（`{ skip: true }` など。許すのは timeout / retry / repeats / concurrent / sequential / tag / annotation だけ）と静的に読めない options、条件つきの登録（if・三項・`&&`）、本体の途中の return、空本体・本体なし・空の `each`、Rust の `#[ignore]`・`cfg_attr(…, ignore)`・テストや所属 mod に付いた `cfg(test)` 以外の cfg・`Ok(())` だけの本体・Cargo.toml の `test = false` など。必須の npm script（check・test ほか）は中身ごと固定し pre/post フックも禁じる。vitest.config.ts と Playwright 設定は許可したキーだけを認め、include と testDir を固定する。CI・E2E・Release の必須 run の順序・実行条件・shell を照合する（回帰テストは G-040）
-- 例外: 正当な例外は `scripts/test-exceptions.json` に `{ file, rule, target, why }` で書く。why の無い例外と使われなくなった例外は誤りとして報告する
-- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）、受け入れ基準とテストのずれ（各項目の ID の形と重複、状態の書き忘れ、`[x]` の根拠のテストの実在、E2E の根拠のテスト名にその ID が入っていること、テスト名の AC ID が実在する項目を指すこと）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
-- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR（#43）。受け入れ基準の照合は PR #57（項目の途中挿入で番号がずれ、E2E のテスト名の B・D 節の ID が別の項目を指していた。チェックボックスも全項目が空のまま放置されていた）
-- 意図: 人が手で揃えていてずれやすい表記を機械で揃える。新しい「手で揃える表記」はここへ足し、別スクリプトを増やさない。受け入れ基準の `[x]` は「自動テストの根拠がある」ことだけを意味させ、テストが消えたりリネームされたら CI で止める
+- ADR-036 §3 での拡張: `src/`（`*.test.ts(x)` を除く）を `parseSync` AST で走査し、(1) `alert` / `confirm` / `prompt` 呼び出し禁止、(2) `showToast` の静的オブジェクトリテラル 1 引数・静的文字列 `urgency` 必須化、(3) `direct_response_exception` の固定 2 箇所許可リスト（`src/app/App.tsx` の `onPdfDone`・`showReadingTime`）、(4) `legacy_info_only` の縮小専用許可台帳（`scripts/notification-exceptions.json`）との 1 対 1 照合および未使用・欠損検出、(5) `actions` の無い `action_required` の通常完了経路への配置禁止、(6) 許可一覧外ファイルでの `role="alert"` / `role="status"` / `aria-live` / `<dialog>` 無断新設禁止、を検査する（回帰テストは G-040）
+- 例外: テスト無効化の正当な例外は `scripts/test-exceptions.json` に `{ file, rule, target, why }` で、ADR-036 の段階移行中の `legacy_info_only` 例外は `scripts/notification-exceptions.json` に `{ file, message, why }` で書く。why の無い例外と使われなくなった例外は誤りとして報告する
+- 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）、受け入れ基準とテストのずれ（各項目の ID の形と重複、状態の書き忘れ、`[x]` の根拠のテストの実在、E2E の根拠のテスト名にその ID が入っていること、テスト名の AC ID が実在する項目を指すこと）、ADR-036 の通知統一ルール違反（過剰 Toast の追加、動的 urgency によるすり抜け、明示例外の無断増加、ブラウザ標準ダイアログや別製通知 UI の無断新設、移行例外の消し忘れ）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
+- きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR（#43）。受け入れ基準の照合は PR #57（項目の途中挿入で番号がずれ、E2E のテスト名の B・D 節の ID が別の項目を指していた。チェックボックスも全項目が空のまま放置されていた）。通知の統一ルール AST 検査は ADR-036（PR #87）
+- 意図: 人が手で揃えていてずれやすい表記や静かな通知ルールを機械で揃える。新しい「手で揃える表記」や AST 静的検査はここへ足し、別スクリプトを増やさない。受け入れ基準の `[x]` は「自動テストの根拠がある」ことだけを意味させ、テストが消えたりリネームされたら CI で止める
 - 決定論的: はい
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
 ### G-004 TypeScript の厳格設定
 - 種類: 型
 - 状態: 有効
-- 場所: `tsconfig.json::noUncheckedIndexedAccess`, `tsconfig.json::noUnusedLocals`, `tsconfig.json::verbatimModuleSyntax`
-- 防ぐもの: 配列・索引アクセスの undefined 見落とし、未使用の変数と引数、型 import の混在、switch の fallthrough
-- きっかけ: 初期実装
-- 意図: 型で止められるミスは型で止める。G-001 の `npm run typecheck` が実行する。設定を緩める変更は理由を ADR か IMPLEMENTATION-DECISIONS.md に残す
+- 場所: `tsconfig.json::noUncheckedIndexedAccess`, `tsconfig.json::noUnusedLocals`, `tsconfig.json::verbatimModuleSyntax`, `src/ui/components/Banner.tsx::export type ToastUrgency`, `src/ui/components/Banner.tsx::export interface ToastRequest`
+- 防ぐもの: 配列・索引アクセスの undefined 見落とし、未使用の変数と引数、型 import の混在、switch の fallthrough、および `showToast` への文字列 1 引数呼び出しや未許可の緊急度（一般的な `info_only` や単独 `data_risk`）の混入（ADR-036 §3.1）
+- きっかけ: 初期実装、PR #87（ADR-036 §3.1 の `ToastUrgency` / `ToastRequest` / `ShowToast` 型強制）
+- 意図: 型で止められるミスは型で止める。G-001 の `npm run typecheck` が実行する。設定を緩める変更は理由を ADR か IMPLEMENTATION-DECISIONS.md に残す。移行用 `LegacyToastUrgency` は `scripts/notification-exceptions.json` が 0 件になったら削除する
 - 決定論的: はい
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
 ### G-005 E2E（ブラウザ版）
@@ -149,9 +150,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 場所: `scripts/check-bundle-size.mjs`, `npm run check:bundle`, `.github/workflows/ci.yml#frontend`
 - 防ぐもの: 本番バンドルの肥大化。`dist/` の Entry JS・初期 JS 合計・初期 CSS・最大 JS チャンクの raw バイトが上限を超えたら、原因チャンクを出して CI を落とす（`npm run build` のあとに実行）
 - きっかけ: PR #35（チャンク分割とファビコンの修正。サイズの上限もチェックも入れていなかった）と、v0.1.9 のバンドル監査を受けた PR #42（上限チェックの導入）
-- 意図: 上限は v0.1.9 の実測値に約 11〜15% の余裕を足した値（`BUDGETS`。Entry JS 110 kB / 初期 JS 920 kB / 初期 CSS 32 kB / 最大チャンク 385 kB）。判定は圧縮実装で揺れない raw バイトで行う。依存の追加などで正当に超える場合は、理由を PR に書いて `BUDGETS` を上げる。消してよい条件は無い
+- 意図: 上限は v0.1.9 の実測値（Entry JS 96.55 kB / 初期 JS 829.40 kB / 初期 CSS 27.86 kB / 最大チャンク 338.82 kB）に約 11〜16% の余裕を足した値（`BUDGETS`。Entry JS 112 kB（+16.0%。#76 の修正後の実測 111.47 kB で 110 kB を超えたため上げた）/ 初期 JS 920 kB（+10.9%）/ 初期 CSS 32 kB（+14.8%）/ 最大チャンク 385 kB（+13.6%））。判定は圧縮実装で揺れない raw バイトで行う。依存の追加などで正当に超える場合は、理由を PR に書いて `BUDGETS` を上げる。消してよい条件は無い
 - 決定論的: はい
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
 ### G-011 版確定後のリリース前検査
@@ -256,12 +257,12 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-020 Crash recovery の snapshot を失わないテスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src/services/document-service/recovery.test.ts::AC-O-1: 選ばずに別の文書へ移っても`, `src/services/document-service/recovery.test.ts::AC-O-1: snapshot を残せないときは文書を離れない`, `src/services/document-service/recovery.test.ts::AC-O-1: 確認中に Rename したら`, `src/services/document-service/recovery.test.ts::保存に失敗した文書を破棄して閉じても`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `src/services/document-service/recovery.test.ts::AC-O-1: Rename 先に書けなければ`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避に失敗したら`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避中の追記`, `src/services/document-service/recovery.test.ts::AC-O-2: 保存前に始まった`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存失敗後の破棄で最新`, `src-tauri/src/settings/mod.rs::fn reads_v019_recovery_without_rewriting_the_note`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-3 AC-K-3: v0.1.9`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存競合の版照会中に通知が来ても`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存競合の版照会が退避中に`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す`, `src/services/document-service/recovery.test.ts::AC-O-2: 旧版の snapshot で再起動後の Ctrl+S`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存前の snapshot 確認中に競合`, `src/services/document-service/recovery.test.ts::AC-O-1: 復元確認中の終了時に snapshot 書込中の IME`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避中の終了要求を捨てずに退避後に閉じ、破棄後の復元候補を再作成しない`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避の直後に%sが見つかって中止したら、定期書込を待たずに snapshot へ残す`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 退避中に始まった IME 入力を失わない`
-- 防ぐもの: クラッシュ後に残った未保存の本文（recovery snapshot）を、正常 save 以外の経路で消すこと。復元を断る・選ばずに離れる・確認中の Rename・競合の再読込・保存失敗時の破棄のどれでも、snapshot は残るか App Data 内へ退避する。退避中の追記が元ファイルに書かれることや、遅れた書き込みで保存後に旧版が復活することも防ぐ。実アプリでは自動保存を有効にして選択前の原本が変わらないことを確認する。v0.1.9 の保存形式からの更新、選択前の通常終了と再クラッシュ、外部変更が続いた後の退避も確かめる。保存競合の版照会中に通知が来ても未解決なら最新本文を即時に残し、退避済みなら復活させない。「破棄して閉じる」の前・途中・後に版照会が完了した場合と途中で定期書込が発火した場合の再オープン、退避失敗・取消・追記で閉じなかった場合の復元候補も確かめる。保存後に削除できない旧版での巻き戻り、保存前の確認中に来た競合での追記消失、退避中の終了要求による復活と IME 入力の消失も防ぐ。退避の直後に追記・IME 入力が見つかって中止したときに live の snapshot が定期書込（4 秒）まで空になること、退避中に来た終了要求が捨てられてもう一度閉じる操作が要ることも防ぐ
-- きっかけ: #46 / PR #60（復元 UI の実装。それまで snapshot は書くだけで、捨てる操作は snapshot を即座に消していた）、PR #65（独立レビューで判明した外部通知・終了と復元処理の競合、保存後の削除失敗・停止と #58 統合時の IME 入力）、PR #65 マージ後の独立レビュー（退避中止後の snapshot の空白、退避中の終了要求の取りこぼし）
-- 意図: データ消失は仕様の最優先（principles §11(c)）。snapshot を消してよいのは正常 save のあとだけ、という不変条件（ADR-035）を経路ごとに固定する。G-014 と同じ層だが、守る対象が違う（ディスクの Markdown / App Data の snapshot）。消してよい条件は無い
+- 場所: `src/services/document-service/recovery.test.ts::AC-O-1: ファイルの内容に戻しても本文は消さずに退避し`, `src/services/document-service/recovery.test.ts::AC-O-1: 選ばずに別の文書へ移っても`, `src/services/document-service/recovery.test.ts::AC-O-1: snapshot を残せないときは文書を離れない`, `src/services/document-service/recovery.test.ts::AC-O-1: 確認中に Rename したら`, `src/services/document-service/recovery.test.ts::保存に失敗した文書を破棄して閉じても`, `src-tauri/src/settings/mod.rs::fn discarded_recovery_snapshot_is_kept_aside_not_deleted`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-2: クラッシュ後に開くと`, `src/services/document-service/recovery.test.ts::AC-O-1: Rename 先に書けなければ`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避に失敗したら`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避中の追記`, `src/services/document-service/recovery.test.ts::AC-O-2: 保存前に始まった`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存失敗後の破棄で最新`, `src-tauri/src/settings/mod.rs::fn reads_v019_recovery_without_rewriting_the_note`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-3 AC-K-3: v0.1.9`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存競合の版照会中に通知が来ても`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存競合の版照会が退避中に`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す`, `src/services/document-service/recovery.test.ts::AC-O-2: 旧版の snapshot で再起動後の Ctrl+S`, `src/services/document-service/recovery.test.ts::AC-O-1: 保存前の snapshot 確認中に競合`, `src/services/document-service/recovery.test.ts::AC-O-1: 復元確認中の終了時に snapshot 書込中の IME`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避中の終了要求を捨てずに退避後に閉じ、破棄後の復元候補を再作成しない`, `src/services/document-service/recovery.test.ts::AC-O-1: 退避の直後に%sが見つかって中止したら、定期書込を待たずに snapshot へ残す`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 退避中に始まった IME 入力を失わない`, `src/services/document-service/recovery.test.ts::AC-O-1: 元にした版から原本が変わっていなければ`, `src/services/document-service/recovery.test.ts::AC-O-1: 落ちている間に外で原本が変わったら`, `src/services/document-service/recovery.test.ts::AC-O-1: 古い控えの Ctrl+S は古い控えだと分かる競合にし`, `src/services/document-service/recovery.test.ts::AC-O-1: 古い控えで「自分の変更を残す」を選んでも`, `src/services/document-service/recovery.test.ts::AC-O-1: 古い控えの確認中に、開いたときと同じ版の通知`, `src/services/document-service/recovery.test.ts::AC-O-1: 版情報の無い v0.1.9 の控えでも`, `src-tauri/src/settings/mod.rs::fn recovery_snapshot_keeps_its_base_revision`, `src-tauri/src/settings/mod.rs::fn failed_recovery_clear_is_reported`
+- 防ぐもの: クラッシュ後に残った未保存の本文（recovery snapshot）を、正常 save 以外の経路で消すこと。復元を断る・選ばずに離れる・確認中の Rename・競合の再読込・保存失敗時の破棄のどれでも、snapshot は残るか App Data 内へ退避する。退避中の追記が元ファイルに書かれることや、遅れた書き込みで保存後に旧版が復活することも防ぐ。実アプリでは自動保存を有効にして選択前の原本が変わらないことを確認する。v0.1.9 の保存形式からの更新、選択前の通常終了と再クラッシュ、外部変更が続いた後の退避も確かめる。保存競合の版照会中に通知が来ても未解決なら最新本文を即時に残し、退避済みなら復活させない。「破棄して閉じる」の前・途中・後に版照会が完了した場合と途中で定期書込が発火した場合の再オープン、退避失敗・取消・追記で閉じなかった場合の復元候補も確かめる。保存後に削除できない旧版での巻き戻り、保存前の確認中に来た競合での追記消失、退避中の終了要求による復活と IME 入力の消失も防ぐ。退避の直後に追記・IME 入力が見つかって中止したときに live の snapshot が定期書込（4 秒）まで空になること、退避中に来た終了要求が捨てられてもう一度閉じる操作が要ることも防ぐ。snapshot が元にした版（base）から原本が変わっていたら、復元した本文の Ctrl+S・「続ける」のあとの保存・「元に戻す」のあとの保存が原本（保存済みの新版や落ちている間の外部変更）を上書きせず競合になること、base が一致する本物の未保存の本文は従来どおり Ctrl+S で保存できること、Rust の削除失敗を黙って捨てないことも確かめる。古い snapshot で競合したら古いと分かる文言を出し、「自分の変更を残す」は今の版を discarded へ退避してから上書きし（退避できなければ上書きしない）、同じ版の通知では recovered を競合に替えず、base の無い v0.1.9 の snapshot も更新時刻で古ければ上書きしないことも確かめる
+- きっかけ: #46 / PR #60（復元 UI の実装。それまで snapshot は書くだけで、捨てる操作は snapshot を即座に消していた）、PR #65（独立レビューで判明した外部通知・終了と復元処理の競合、保存後の削除失敗・停止と #58 統合時の IME 入力）、PR #65 マージ後の独立レビュー（退避中止後の snapshot の空白、退避中の終了要求の取りこぼし）、#76（snapshot の更新と削除が両方失敗すると、再起動後の Ctrl+S で保存済みの新版を旧版で上書きした）
+- 意図: データ消失は仕様の最優先（principles §11(c)）。snapshot を消してよいのは正常 save のあとだけ、という不変条件（ADR-035）を経路ごとに固定する。復元した本文は snapshot が元にした版を基準に保存する（原本が先へ進んでいたら競合にする）、という不変条件（ADR-035 追記）も固定する。G-014 と同じ層だが、守る対象が違う（ディスクの Markdown / App Data の snapshot）。消してよい条件は無い
 - 決定論的: はい（実アプリの E2E は G-006 と同じく実機・WebView2 に依存する）
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
 ### G-021 TypeScript と React Hooks の静的検査（npm run lint）
@@ -322,23 +323,23 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
-- 防ぐもの: G-003 が無効・空のテスト（options の `{ skip: true }`・文脈の `skip()`・条件つきの登録や return を含む）、npm script や テスト設定の改変で単体テスト・E2E が外れること、必須コマンドの echo・shell 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれを見逃すこと
-- きっかけ: 監査 7・8（AUTO-090）。PR #66 の独立レビュー（`it(name, { skip: true }, fn)` が検出をすり抜け、`npm run check` から test を外す変更も通った）
+- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `scripts/check-drift.test.mjs::通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
+- 防ぐもの: G-003 が無効・空のテスト（options の `{ skip: true }`・文脈の `skip()`・条件つきの登録や return を含む）、npm script や テスト設定の改変で単体テスト・E2E が外れること、必須コマンドの echo・shell 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれ、および ADR-036 §3 の通知ルール違反（無印・動的 `urgency` の `showToast`、`direct_response_exception` 未許可使用、通常完了経路での `action_required`（actions なし）、`alert`/`confirm`/`prompt`、未許可ファイルでの通知ロール/`aria-live`/`<dialog>` 新設、未使用の `notification-exceptions.json` 例外）を見逃すこと
+- きっかけ: 監査 7・8（AUTO-090）。PR #66 の独立レビュー（`it(name, { skip: true }, fn)` が検出をすり抜け、`npm run check` から test を外す変更も通った）。通知ルール回帰テストは PR #87（ADR-036 §3.3）
 - 意図: npm run check で一時ディレクトリの入力だけを変えて検出を確かめ、check:drift ステップ自体の置換も止める。実際のリリースは実行しない
 - 決定論的: はい
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
-### G-025 recovery snapshot の失敗で原本の保存を止めないテスト
+### G-025 recovery snapshot の失敗で原本の保存を止めない・データ消失リスク通知を持続バナーで伝えるテスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `src/services/document-service/recovery.test.ts::AC-O-2: 旧版の snapshot を更新できなくても原本への保存は止めず、警告だけ出す`
-- 防ぐもの: 保存前に旧 recovery snapshot を更新する処理が App Data 側で失敗したとき（NOT_FOUND を含む）、本文の保存そのものが save_error / missing になり、App Data が直るまで原本へ保存できなくなること。失敗は Toast の警告（onRecoveryWarning）で知らせ、保存は続ける
-- きっかけ: PR #65 マージ後の独立レビュー（AUTO-072 の「更新に失敗したら原本を書き換えず再試行を待つ」が、recovery は補助機能という方針に反していた）
-- 意図: crash recovery は Markdown 本体を壊さない補助機能（file-lifecycle.md §14、principles §11(c)）。補助側の故障で主機能（原本への保存）を止めない、という向きを固定する。G-020 は snapshot を失わない向き、こちらは snapshot が主機能を止めない向きで、守る対象が逆。保存経路から recovery の前処理が無くなれば削除可
+- 場所: `src/services/document-service/recovery.test.ts::AC-O-2: 旧版の snapshot を更新できなくても原本への保存は止めず、警告だけ出す`, `src/app/App.test.tsx::復元スナップショット更新失敗（recoveryWarning）は role=alert の持続バナーで表示し`, `src/app/App.test.tsx::外部変更の読み込み失敗（externalChangeError）は role=alert の持続バナーで表示し`, `src/app/App.test.tsx::終了時の保存確認登録失敗（closeGuardError）はノート未選択の空状態でも role=alert の持続バナーで表示し`, `src/features/shell/use-document-close.test.tsx::終了時の保存確認リスナー登録に失敗しても 3 秒 Toast で流さず`, `e2e/recovery.spec.ts::AC-O-2: 復元スナップショットの更新失敗は 3 秒後も消えないバナーで知らせ`, `e2e/external-reload.spec.ts::AC-K-2: 外部変更の読み込み失敗は 3 秒後も消えないバナーで知らせ`, `src/services/document-service/recovery.test.ts::AC-O-2: 旧版の snapshot を更新できず`
+- 防ぐもの: 保存前に旧 recovery snapshot を更新する処理が App Data 側で失敗したとき（NOT_FOUND を含む）、本文の保存そのものが save_error / missing になり App Data が直るまで原本へ保存できなくなること。およびデータ消失リスクに関わる 3 経路（復元スナップショット更新失敗・外部変更の読み込み失敗・終了時の保存確認リスナー登録失敗）が 3 秒で消える Toast に戻ってしまい、利用者が気づかないままデータを失うこと（ADR-036 §2.2(B)）。保存を続けた結果、旧版の snapshot が削除の失敗（何も消さない削除・削除前の停止）で残っても、再起動後の Ctrl+S で保存済みの新版を旧版で上書きしないこと（新版は原本に、旧版は再読込で recovery/discarded に残ることを本文で照合する）
+- きっかけ: PR #65 マージ後の独立レビュー（AUTO-072 の「更新に失敗したら原本を書き換えず再試行を待つ」が、recovery は補助機能という方針に反していた）、PR #87（ADR-036 §2.2(B) による 3 経路の Inline banner 昇格と再現・データ保護テスト追加）、#76（更新の失敗と削除の失敗が重なると、保存を続けたことが再起動後のデータ消失につながった）
+- 意図: crash recovery は Markdown 本体を壊さない補助機能（file-lifecycle.md §14、principles §11(c)）であり、補助側の故障で主機能（原本への保存）を止めない向きを固定するとともに、データ消失リスク 3 経路が role="alert" の持続バナーで表示され 3 秒後も自動消滅せず手動解消・再試行・再読み込みで回復できることを単体・結合・E2E で固定する。G-020 は snapshot を失わない向き、こちらは snapshot が主機能を止めない向き＋データ消失リスク通知の持続保証。消してよい条件は無い
 - 決定論的: はい
-- 最終棚卸し: 2026-12-16
+- 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし（G-020 と同じファイルだが意図が逆。棚卸しで統合を検討してよい）
 
 ### G-027 実アプリの E2E が利用者の画面のフォーカスを奪わない（check-drift）

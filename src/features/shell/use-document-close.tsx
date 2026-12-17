@@ -4,6 +4,7 @@ import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
+import type { ShowToast } from "@/ui/components/Banner";
 import "./close-dialog.css";
 
 interface Prompt {
@@ -78,10 +79,15 @@ function CloseDialog({ session, resolve }: Prompt) {
 
 export function useDocumentClose(
   cursor: RefObject<{ line: number; column: number }>,
-  showToast: (message: string) => void,
+  showToast: ShowToast,
 ) {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [closeGuardError, setCloseGuardError] = useState(false);
+  const [retryToken, setRetryToken] = useState(0);
   const closing = useRef(false);
+
+  const retryCloseGuard = useCallback(() => setRetryToken((n) => n + 1), []);
+  const dismissCloseGuardError = useCallback(() => setCloseGuardError(false), []);
 
   const closeDocument = useCallback(async (): Promise<boolean> => {
     if (closing.current) return false;
@@ -97,7 +103,10 @@ export function useDocumentClose(
         setPrompt(null);
         if (!leave) return false;
         if (!(await documentService.close(session))) {
-          showToast("変更を退避できなかったため、ノートを開いたままにしました");
+          showToast({
+            urgency: "data_risk_supplement",
+            message: "変更を退避できなかったため、ノートを開いたままにしました",
+          });
           return false;
         }
       }
@@ -109,12 +118,27 @@ export function useDocumentClose(
   }, [cursor, showToast]);
 
   useEffect(() => {
+    let cancelled = false;
     const listener = native.onWindowClose(closeDocument);
-    void listener.catch(() => showToast("終了時の保存確認を開始できませんでした"));
+    void listener.then(
+      () => {
+        if (!cancelled) setCloseGuardError(false);
+      },
+      () => {
+        if (!cancelled) setCloseGuardError(true);
+      },
+    );
     return () => {
+      cancelled = true;
       void listener.then((off) => off()).catch(() => {});
     };
-  }, [closeDocument, showToast]);
+  }, [closeDocument, retryToken]);
 
-  return { closeDocument, closeDialog: prompt && <CloseDialog {...prompt} /> };
+  return {
+    closeDocument,
+    closeDialog: prompt && <CloseDialog {...prompt} />,
+    closeGuardError,
+    retryCloseGuard,
+    dismissCloseGuardError,
+  };
 }

@@ -72,3 +72,47 @@ test("AC-O-1: 復元を断るとファイルの内容に戻り、Toast から取
   await expect(banner).toContainText("前回保存されなかった変更を復元しました");
   await expect(app.editor).toContainText("recovered line");
 });
+
+test("AC-O-2: 復元スナップショットの更新失敗は 3 秒後も消えないバナーで知らせ、原本保存を止めない", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-12-17T09:00:00Z") });
+  await page.goto("/");
+  await expect(page.getByRole("textbox", { name: "Markdown エディタ" })).toBeVisible();
+  await page.getByRole("button", { name: "サイドバーを開く" }).click();
+  await seed(page);
+  await page
+    .getByRole("navigation", { name: "ファイル" })
+    .locator(".tree-row--file")
+    .filter({ has: page.locator(".tree-label").getByText("scratch.md", { exact: true }) })
+    .click();
+
+  await page.clock.pauseAt(new Date("2026-12-17T10:00:00Z"));
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __quietFallback: { setRecoveryWriteError: (code: string | null) => void };
+      }
+    ).__quietFallback.setRecoveryWriteError("IO_ERROR");
+  });
+
+  const banner = page.getByRole("alert");
+  await banner.getByRole("button", { name: "復元した内容で続ける" }).click();
+  await expect(banner).toHaveCount(0);
+
+  const editor = page.getByRole("textbox", { name: "Markdown エディタ" });
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(" + saved");
+  await page.keyboard.press("Control+s");
+
+  await expect(banner).toContainText("復元用の控えを更新できませんでした");
+  await expect(page.getByRole("img", { name: "未保存の変更があります" })).toHaveCount(0);
+
+  // 3 秒以上経過してもバナーは自動消滅しない。
+  await page.clock.runFor(10_000);
+  await expect(banner).toContainText("復元用の控えを更新できませんでした");
+
+  await banner.getByRole("button", { name: "閉じる" }).click();
+  await expect(banner).toHaveCount(0);
+});
