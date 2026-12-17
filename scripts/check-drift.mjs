@@ -764,6 +764,20 @@ exceptions.forEach((e, i) => {
     'src/features/shell/TopBar.tsx',
   ]);
 
+  // 通知 UI の基盤ファイル以外で role="alert" を許す、要素単位の許可一覧（ADR-036 §2.2(B) のインラインエラー）。
+  // ファイル全体を許可せず、静的な className が一致する要素だけに絞る。
+  const INLINE_ERROR_ALLOWLIST = [
+    { file: 'src/app/App.tsx', className: 'title-error' },
+    { file: 'src/features/frontmatter/Metadata.tsx', className: 'metadata-error' },
+  ];
+  const isAllowedInlineError = (file, element) => {
+    const cls = (element.attributes ?? []).find(
+      (a) => a.type === 'JSXAttribute' && a.name?.type === 'JSXIdentifier' && a.name.name === 'className',
+    );
+    const value = staticStringOf(cls?.value);
+    return INLINE_ERROR_ALLOWLIST.some((e) => e.file === file && e.className === value);
+  };
+
   const ALLOWED_URGENCIES = new Set([
     'action_required',
     'data_risk_supplement',
@@ -808,20 +822,71 @@ exceptions.forEach((e, i) => {
     return false;
   };
 
-  const isGuardTest = (test) => {
-    if (!test) return false;
-    if (test.type === 'UnaryExpression' && test.operator === '!') return true;
-    if (test.type === 'BinaryExpression') {
-      if (['===', '==', '!==', '!='].includes(test.operator)) {
-        const isNullish = (n) =>
-          (n?.type === 'Literal' && (n.value === null || n.value === false)) ||
-          (n?.type === 'Identifier' && n.name === 'undefined');
-        if (isNullish(test.left) || isNullish(test.right)) return true;
-      }
-      if (test.operator === 'instanceof') return true;
+  const unwrapExpr = (node) => {
+    let n = node;
+    while (n && ['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression'].includes(n.type)) {
+      n = n.expression;
     }
-    if (test.type === 'LogicalExpression') return isGuardTest(test.left) || isGuardTest(test.right);
-    return containsErrorIdent(test);
+    return n;
+  };
+  const isNullishLiteral = (n) => {
+    const u = unwrapExpr(n);
+    return (u?.type === 'Literal' && (u.value === null || u.value === false)) ||
+      (u?.type === 'Identifier' && u.name === 'undefined');
+  };
+
+  // 条件式が「真のとき失敗（エラーあり・前提欠け）」なら 'true'、「偽のとき失敗」なら 'false'、決められなければ null。
+  // エラーらしい名前（error / err / fail …）は真で失敗、それ以外の値（target / workspace.snapshot …）は偽で前提欠けとみなす。
+  // 比較・呼び出し・算術など向きを決められない式は null（＝通常完了経路として扱い、actions を求める）。
+  const failurePolarity = (test) => {
+    const t = unwrapExpr(test);
+    if (!t) return null;
+    const invert = (p) => (p === 'true' ? 'false' : p === 'false' ? 'true' : null);
+    switch (t.type) {
+      case 'Identifier':
+        return ERROR_IDENT_RE.test(t.name) ? 'true' : 'false';
+      case 'MemberExpression':
+        return containsErrorIdent(t) ? 'true' : 'false';
+      case 'UnaryExpression':
+        return t.operator === '!' ? invert(failurePolarity(t.argument)) : null;
+      case 'BinaryExpression': {
+        const eq = t.operator === '===' || t.operator === '==';
+        const ne = t.operator === '!==' || t.operator === '!=';
+        if (eq || ne) {
+          const other = isNullishLiteral(t.left) ? t.right : isNullishLiteral(t.right) ? t.left : null;
+          if (other) {
+            // x == null は「x が無い」。error == null だけは「エラーが無い」なので逆向き。
+            const missing = containsErrorIdent(other) ? 'false' : 'true';
+            return eq ? missing : invert(missing);
+          }
+          return eq && containsErrorIdent(t) ? 'true' : null;
+        }
+        if (t.operator === 'instanceof' && containsErrorIdent(t)) return 'true';
+        return null;
+      }
+      case 'LogicalExpression': {
+        const l = failurePolarity(t.left);
+        const r = failurePolarity(t.right);
+        if (t.operator === '&&') {
+          if (l === 'true' || r === 'true') return 'true';
+          return l === 'false' && r === 'false' ? 'false' : null;
+        }
+        if (t.operator === '||') {
+          if (l === 'true' && r === 'true') return 'true';
+          return l === 'false' || r === 'false' ? 'false' : null;
+        }
+        return null;
+      }
+      default:
+        return null;
+    }
+  };
+
+  const memberName = (m) => (m.computed ? keyName(m.property) : m.property?.name);
+  const isShowToastRef = (node) => {
+    const u = unwrapExpr(node);
+    return (u?.type === 'Identifier' && u.name === 'showToast') ||
+      (u?.type === 'MemberExpression' && memberName(u) === 'showToast');
   };
 
   const branchTerminates = (node) => {
@@ -833,40 +898,50 @@ exceptions.forEach((e, i) => {
     return false;
   };
 
-  const hasErrorParamGuard = (fn) => {
-    const hasErrParam = (fn.params ?? []).some(
-      (p) => p.type === 'Identifier' && ERROR_IDENT_RE.test(p.name),
-    );
-    if (!hasErrParam || fn.body?.type !== 'BlockStatement') return false;
-    return fn.body.body.some(
-      (stmt) => stmt.type === 'IfStatement' && isGuardTest(stmt.test) && branchTerminates(stmt.consequent),
+  // 同じブロックで先に `if (!error) return;` のようなエラー無しの早期 return を通った後か。
+  // `if (error) return;` の後は成功経路なので含めない。エラーらしい名前を含む条件に限る。
+  const afterErrorGuard = (block, stmt) => {
+    const idx = block.body.indexOf(stmt);
+    return block.body.slice(0, Math.max(idx, 0)).some(
+      (s) =>
+        s.type === 'IfStatement' &&
+        !s.alternate &&
+        branchTerminates(s.consequent) &&
+        containsErrorIdent(s.test) &&
+        failurePolarity(s.test) === 'false',
     );
   };
 
   const isErrorOrGuardContext = (ancestors) => {
     for (let i = ancestors.length - 1; i >= 0; i--) {
       const a = ancestors[i];
-      if (a.type === 'CatchClause') return true;
+      const child = ancestors[i + 1];
+      if (a.type === 'CatchClause' && child === a.body) return true;
       if (a.type === 'JSXAttribute' && typeof a.name?.name === 'string' && ERROR_HANDLER_RE.test(a.name.name)) {
         return true;
       }
-      if (a.type === 'CallExpression') {
+      if (a.type === 'CallExpression' && a.arguments.includes(child)) {
+        // .catch(...) / onError(...) の「引数」に渡した関数だけ。callee 側（(async () => …)().catch()）は含めない。
         const prop = a.callee.type === 'MemberExpression'
           ? (a.callee.computed ? keyName(a.callee.property) : a.callee.property?.name)
           : (a.callee.type === 'Identifier' ? a.callee.name : null);
         if (prop === 'catch' || (prop && ERROR_HANDLER_RE.test(prop))) return true;
       }
       if (a.type === 'IfStatement') {
-        const branch = ancestors[i + 1];
-        if (branch === a.alternate) return true;
-        if (branch === a.consequent && isGuardTest(a.test) && branchTerminates(a.consequent)) return true;
+        // then 節は条件が真で失敗のとき、else 節は条件が偽で失敗のときだけ。else 節を無条件には認めない。
+        if (child === a.consequent && failurePolarity(a.test) === 'true') return true;
+        if (child === a.alternate && failurePolarity(a.test) === 'false') return true;
       }
+      if (a.type === 'ConditionalExpression') {
+        if (child === a.consequent && failurePolarity(a.test) === 'true') return true;
+        if (child === a.alternate && failurePolarity(a.test) === 'false') return true;
+      }
+      if (a.type === 'BlockStatement' && child && afterErrorGuard(a, child)) return true;
       if (FUNCTIONS.includes(a.type) || a.type === 'FunctionDeclaration') {
-        if (hasErrorParamGuard(a)) return true;
         // コールバック引数や JSX 属性へ直接渡された関数（.catch(...) / onError={...} / onDropRejected(...)）だけ親を 1 段見る。
         const parent = ancestors[i - 1];
         const attachedToCallback =
-          parent?.type === 'CallExpression' ||
+          (parent?.type === 'CallExpression' && parent.arguments.includes(a)) ||
           parent?.type === 'JSXExpressionContainer';
         if (!attachedToCallback) return false;
       }
@@ -984,9 +1059,80 @@ exceptions.forEach((e, i) => {
           }
           if (attr.name.name === 'role') {
             const role = hasAlertOrStatusRole(attr.value);
-            if (role) {
+            if (role && !(role === 'alert' && isAllowedInlineError(file, node))) {
               errors.push(`${file}:${lineOf(attr)} role="${role}": 許可一覧外のファイルで通知ロールを新設できない（ADR-036 §3.2、G-003）`);
             }
+          }
+        }
+      }
+
+      // 4) showToast の別名・setToast の直呼びで 2) の静的検証をすり抜けない
+      const parent = ancestors[ancestors.length - 1];
+      if (node.type === 'CallExpression') {
+        if (
+          node.callee.type === 'MemberExpression' &&
+          isShowToastRef(node.callee.object) &&
+          ['call', 'apply', 'bind'].includes(memberName(node.callee))
+        ) {
+          errors.push(`${file}:${lineOf(node)} showToast.${memberName(node.callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
+        }
+        if (node.callee.type === 'Identifier' && node.callee.name === 'setToast') {
+          const [arg] = node.arguments;
+          const closes = node.arguments.length === 1 && unwrapExpr(arg)?.type === 'Literal' && unwrapExpr(arg).value === null;
+          const inShowToast = file === 'src/app/App.tsx' && enclosingOwnerName(ancestors) === 'showToast';
+          if (!closes && !inShowToast) {
+            errors.push(`${file}:${lineOf(node)} setToast: トーストは showToast({ urgency, ... }) 経由で出す（直呼びは showToast の定義と setToast(null) だけ。ADR-036 §3.2、G-003）`);
+          }
+        }
+      }
+      if (node.type === 'Identifier' && node.name === 'setToast') {
+        const allowed =
+          (parent?.type === 'CallExpression' && parent.callee === node) ||
+          parent?.type === 'ArrayPattern' ||
+          (parent?.type === 'Property' && parent.key === node && !parent.computed && !parent.shorthand);
+        if (!allowed) {
+          errors.push(`${file}:${lineOf(node)} setToast: 別名や引数で持ち出せない（ADR-036 §3.2、G-003）`);
+        }
+      }
+      if (node.type === 'Identifier' && node.name !== 'showToast') {
+        const ann = node.typeAnnotation?.typeAnnotation;
+        if (ann?.type === 'TSTypeReference' && ann.typeName?.type === 'Identifier' && ann.typeName.name === 'ShowToast') {
+          errors.push(`${file}:${lineOf(node)} ${node.name}: ShowToast 型の変数・引数は showToast と名付ける（別名だと 2) の検証が効かない。ADR-036 §3.2、G-003）`);
+        }
+      }
+      if (node.type === 'VariableDeclarator') {
+        if (node.id?.type === 'Identifier' && node.id.name !== 'showToast' && isShowToastRef(node.init)) {
+          errors.push(`${file}:${lineOf(node)} ${node.id.name}: showToast の別名を作れない（ADR-036 §3.2、G-003）`);
+        }
+      }
+      if (node.type === 'ObjectPattern') {
+        for (const p of node.properties ?? []) {
+          if (p.type !== 'Property' || keyName(p.key) !== 'showToast') continue;
+          const value = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
+          if (!(value?.type === 'Identifier' && value.name === 'showToast')) {
+            errors.push(`${file}:${lineOf(p)} showToast: 分割代入で別名にできない（ADR-036 §3.2、G-003）`);
+          }
+        }
+      }
+      if (node.type === 'AssignmentExpression' && isShowToastRef(node.right) &&
+        !(node.left?.type === 'Identifier' && node.left.name === 'showToast')) {
+        errors.push(`${file}:${lineOf(node)} showToast: 別の変数・プロパティへ代入して別名にできない（ADR-036 §3.2、G-003）`);
+      }
+      if (node.type === 'Property' && parent?.type === 'ObjectExpression' && isShowToastRef(node.value) &&
+        keyName(node.key) !== 'showToast') {
+        errors.push(`${file}:${lineOf(node)} showToast: 別のキー名のプロパティに入れて別名にできない（ADR-036 §3.2、G-003）`);
+      }
+
+      // 5) スプレッド属性（{...{ role: "alert" }}）や変数経由のオブジェクトで 3) をすり抜けない
+      if (node.type === 'Property' && parent?.type === 'ObjectExpression' && !NOTIFICATION_UI_ALLOWLIST.has(file)) {
+        const key = keyName(node.key);
+        if (key === 'aria-live') {
+          errors.push(`${file}:${lineOf(node)} aria-live: 許可一覧外のファイルでライブリージョンを新設できない（スプレッド・オブジェクト経由も含む。ADR-036 §3.2、G-003）`);
+        }
+        if (key === 'role') {
+          const role = hasAlertOrStatusRole({ type: 'JSXExpressionContainer', expression: node.value });
+          if (role) {
+            errors.push(`${file}:${lineOf(node)} role="${role}": 許可一覧外のファイルで通知ロールを新設できない（スプレッド・オブジェクト経由も含む。ADR-036 §3.2、G-003）`);
           }
         }
       }
