@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod errors;
 pub mod filesystem;
+pub mod history;
 pub mod launch;
 pub mod pdf;
 pub mod settings;
@@ -43,6 +44,17 @@ pub fn run() {
                 )?;
             }
 
+            // 変更履歴は App Data の history/ に置く（ADR-037 §2）。起動後に 1 回、
+            // UI thread の外で全体を掃除する（§3）。
+            match app.path().app_data_dir() {
+                Ok(dir) => {
+                    let history = app.state::<AppState>().history();
+                    history.set_root(dir.join(crate::history::HISTORY_DIR));
+                    std::thread::spawn(move || history.prune_all());
+                }
+                Err(e) => log::warn!("App Data の場所が分からないので変更履歴を残しません: {e}"),
+            }
+
             // 関連付け起動 / CLI 引数。Frontend が初期化時に引き取る。
             let cwd = std::env::current_dir().unwrap_or_default();
             let args: Vec<String> = std::env::args().collect();
@@ -76,6 +88,7 @@ pub fn run() {
             commands::document::list_recovery_snapshots,
             commands::document::read_recovery_snapshot,
             commands::document::discard_recovery_snapshot,
+            commands::document::backup_external_revision,
             commands::system::reveal_in_file_manager,
             commands::system::reveal_path,
             commands::system::open_pdf,
