@@ -353,16 +353,16 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし（G-003 と同じスクリプトに同居させ、新しいスクリプトは増やしていない。防ぐものが利用者の作業の妨げで、テストの無効化と違うため項目は分けた）
 
-### G-028 実アプリの E2E は CDP へつなぐ前にアプリのページを待つ（check-drift）
+### G-028 実アプリの E2E の WebView2 事前ウォームアップ・CDP 接続前待機・失敗時 EBWebView クリーンアップ（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `e2e-native/fixtures.ts::/json/list`
-- 防ぐもの: `e2e-native/fixtures.ts` が CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる。一度見失うと 30 秒待っても戻らない）
-- きっかけ: E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` が 1 回だけ「Quiet の Window が見つからない」で失敗した（原因の調査ははいどろくん）。PR #82 で直した
-- 意図: 待ちの長さを延ばすのではなく、「`/json/list` に type が page でアプリの URL（tauri.localhost）の target が現れた」状態を待ってからつなぐ形を固定する。接続の仕方を tauri-driver などへ替えたら、この検査を替えるか削除する
-- 決定論的: はい（fixtures.ts の AST で、`connectOverCDP` を呼ぶ関数がその前に `type === "page"` を確かめ、ファイルが `/json/list` を見ていることを検査する）
+- 場所: `scripts/check-drift.mjs::CDP へつなぐ前にアプリのページを待つ`, `scripts/check-drift.test.mjs::実アプリの E2E で画面のフォーカスを奪う API と、CDP の接続前の待ち漏れを検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査・起動失敗時 EBWebView クリーンアップの欠落を検出し、正当な形は通す`, `playwright.native.config.ts::globalSetup`, `e2e-native/global-setup.ts`, `e2e-native/runtime.ts::/json/list`, `e2e-native/runtime.ts::cleanupAfterStartupFailure`, `e2e-native/fixtures.ts::cleanupAfterStartupFailure`
+- 防ぐもの: (1) `e2e-native/` 配下のいずれかのコードが CDP の `/json/version` の応答だけを見て `connectOverCDP` し、WebView2 の controller 作成と最初の画面遷移の前につないで Playwright が窓を見失うこと（「Quiet の Window が見つからない」で落ちる）、(2) `playwright.native.config.ts` から `globalSetup`（WebView2 事前ウォームアップ）が消えて新品 CI VM の初回コールドスタートが先頭テストの 30 秒タイムアウトに直撃すること、(3) 起動失敗の `catch` 経路（`fixtures.ts` の `launch()` および `globalSetup`）から `%LOCALAPPDATA%\com.quiet-md.e2e\EBWebView` のクリーンアップが抜けて、初期化途中の `taskkill /F` で壊れたプロファイルを次テストへ引き継ぎ連鎖タイムアウトを起こすこと
+- きっかけ: E2E（実アプリ）の run 49693843897 の `file-io.spec.ts:23` 失敗（PR #82 で CDP 接続前待機を導入）、および master run 49832310511 の `external-open.spec.ts` Test #1・#2 連鎖タイムアウト（初回 WebView2 コールドスタート 30 秒超過＋初期化途中 `taskkill /F` 後の汚染 `EBWebView` 引き継ぎ。本 PR で `globalSetup` ウォームアップ・通常終了のグレースフル化・起動失敗時 `EBWebView` クリーンアップへ拡張）
+- 意図: 待ち時間や `retries` で確率的にやり過ごすのではなく、(1) `globalSetup` で初回コールドスタートを全テストから切り離し、(2) `e2e-native/` 配下のすべての `connectOverCDP` で `/json/list` の `type === "page"` を待ち、(3) 起動失敗時に `LOCALAPPDATA` 側の `EBWebView` を確実にリセットする構造を静的に固定する。接続方式を tauri-driver 等へ替えたら、この検査を替えるか削除する
+- 決定論的: はい（AST で `playwright.native.config.ts` の `globalSetup` 実在、`e2e-native/` 全ファイルの `connectOverCDP` 前の `type === "page"` と `/json/list`、および `launch()` / `globalSetup` の `catch` 経路から `LOCALAPPDATA` + `EBWebView` + `rm` への到達を検査する）
 - 最終棚卸し: 2026-12-17
-- 統合・削除候補: なし（G-027 と同じ節に同居。防ぐものが取りこぼしによる不安定な失敗で違うため項目は分けた）
+- 統合・削除候補: なし（G-027 と同じ節に同居。防ぐものが WebView2 起動・接続の不安定と連鎖失敗でフォーカス奪取と違うため項目は分けた）
 ---
 
 ## ガードではないもの

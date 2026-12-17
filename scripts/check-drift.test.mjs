@@ -19,7 +19,8 @@ beforeEach(() => {
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
     '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
     'scripts/check-drift.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md',
-    '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json', 'e2e-native/fixtures.ts']) {
+    '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json',
+    'e2e-native/fixtures.ts', 'e2e-native/global-setup.ts', 'e2e-native/runtime.ts']) {
     copyFileSync(file, join(root, file));
   }
   for (const dir of ['docs/knowledge', 'docs/playbooks']) cpSync(dir, join(root, dir), { recursive: true });
@@ -270,12 +271,12 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
     c.app.windows[0].focus = true;
     c.app.windows[0].additionalBrowserArgs += ' --disable-features=Other';
   });
-  write('e2e-native/fixtures.ts', read('e2e-native/fixtures.ts').replaceAll(/t\.type === "page"/g, 'true'));
+  write('e2e-native/runtime.ts', read('e2e-native/runtime.ts').replaceAll(/t\.type === "page"/g, 'true'));
   const stderr = expectErrors(/focus\.spec\.ts:3 bringToFront: .*focus-steal/, /focus\.spec\.ts:4 clipboard:/,
     /focus\.spec\.ts:5 SendKeys:/, /focus\.spec\.ts:6 bringToFront:/, /src\/window\.ts:1 setFocus:/,
     /sample\.rs:2 set_focus: .*bring_to_front/, /sample\.rs:2 unminimize:/, /sample\.rs:3 WebviewWindowBuilder: focused/,
     /tauri\.e2e\.conf\.json: 窓 main が focus: false でない/, /tauri\.e2e\.conf\.json: .*CalculateNativeWinOcclusion/,
-    /fixtures\.ts:\d+ connectOverCDP の前に/);
+    /runtime\.ts:\d+ connectOverCDP の前に/);
   expect(stderr).not.toMatch(/focus\.spec\.ts:1 /);
   expect(stderr).not.toMatch(/sample\.rs:1 /);
 
@@ -286,6 +287,44 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
   ]));
   const excepted = expectErrors(/focus\.spec\.ts:4 clipboard:/, /test-exceptions\.json: .* unminimize に why/);
   expect(excepted).not.toMatch(/focus\.spec\.ts:\d+ bringToFront/);
+});
+
+it('実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査・起動失敗時 EBWebView クリーンアップの欠落を検出し、正当な形は通す', () => {
+  // 正当な構成はそのまま通る。
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 1) globalSetup の設定欠落、別ファイルでの無防備な connectOverCDP、launch() / globalSetup の EBWebView クリーンアップ欠落を検出する。
+  const origConfig = read('playwright.native.config.ts');
+  const origFixtures = read('e2e-native/fixtures.ts');
+  const origGlobalSetup = read('e2e-native/global-setup.ts');
+  const origRuntime = read('e2e-native/runtime.ts');
+
+  write('playwright.native.config.ts', origConfig.replace(/\s*globalSetup:[^\n]*\n/, '\n'));
+  write('e2e-native/rogue-cdp.ts', 'export async function bad(chromium: any) { return chromium.connectOverCDP("http://127.0.0.1:9223"); }');
+  write('e2e-native/fixtures.ts', origFixtures.replace('await cleanupAfterStartupFailure(running, { port: CDP_PORT, log });', 'await forceKill(running, { port: CDP_PORT });'));
+  expectErrors(
+    /playwright\.native\.config\.ts: globalSetup が静的文字列で設定されていない/,
+    /rogue-cdp\.ts: \/json\/list で CDP の target を見ていない/,
+    /rogue-cdp\.ts:1 connectOverCDP の前に、type が page のアプリのページを待っていない/,
+    /e2e-native\/fixtures\.ts: launch\(\) の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+  );
+
+  // 2) globalSetup が存在しないファイルを指している場合を検出する。
+  write('playwright.native.config.ts', origConfig.replace('./e2e-native/global-setup.ts', './e2e-native/missing-setup.ts'));
+  write('e2e-native/fixtures.ts', origFixtures);
+  rmSync(join(root, 'e2e-native/rogue-cdp.ts'));
+  expectErrors(/playwright\.native\.config\.ts: globalSetup のファイル e2e-native\/missing-setup\.ts が存在しない/);
+
+  // 3) runtime.ts から EBWebView 削除を外した場合（コメントに書いても AST で検出）と global-setup.ts のフォーカス奪取を検出する。
+  write('playwright.native.config.ts', origConfig);
+  write('e2e-native/runtime.ts', origRuntime.replace('await removeDirWithRetry(ebDir);', '// EBWebView LOCALAPPDATA rm(ebDir)'));
+  write('e2e-native/global-setup.ts', origGlobalSetup + '\nexport const steal = (p: any) => p.bringToFront();\n');
+  expectErrors(
+    /e2e-native\/fixtures\.ts: launch\(\) の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+    /e2e-native\/global-setup\.ts: ウォームアップ失敗時の catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+    /e2e-native\/global-setup\.ts:\d+ bringToFront: .*focus-steal/,
+  );
 });
 
 it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す', () => {
