@@ -235,19 +235,20 @@ function staticDecorations(model: CompareModel, theirsLabel: string): Decoration
   const theirsMark = Decoration.mark({ class: "compare-mark compare-mark--theirs" });
 
   // 行の飾りと文字の飾りを、位置の順に 1 つの集合へ入れる（RangeSetBuilder は順序を求める）。
+  // 5 MB の本文を split("\n") で全行の文字列配列へ複製せず、改行位置だけを走査する。
   const ranges: { from: number; to: number; deco: Decoration }[] = [];
   let offset = 0;
-  const lines = model.text.split("\n");
-  lines.forEach((line, i) => {
+  for (let i = 0; i < model.kinds.length; i += 1) {
     const kind = model.kinds[i];
     if (kind === LINE_MINE) ranges.push({ from: offset, to: offset, deco: mineLine });
     else if (kind === LINE_THEIRS) ranges.push({ from: offset, to: offset, deco: theirsLine });
-    offset += line.length + 1;
-  });
+    const nextNewline = model.text.indexOf("\n", offset);
+    if (nextNewline < 0) break;
+    offset = nextNewline + 1;
+  }
   for (const mark of model.marks) {
     // 改行だけの違いは文字の飾りにしない（行の飾りで示す）。
-    const text = model.text.slice(mark.from, mark.to);
-    if (mark.to <= mark.from || text === "\n") continue;
+    if (mark.to <= mark.from || (mark.to - mark.from === 1 && model.text.charCodeAt(mark.from) === 10)) continue;
     ranges.push({ from: mark.from, to: mark.to, deco: mark.side === "mine" ? mineMark : theirsMark });
   }
   ranges.sort((a, b) => a.from - b.from || a.deco.startSide - b.deco.startSide);
