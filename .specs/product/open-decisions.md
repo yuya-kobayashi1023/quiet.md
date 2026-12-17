@@ -159,6 +159,8 @@ Workspace内 `.quiet/workspace.json` を許可する。
 
 MVPはAtomic write + Crash recoveryまで。履歴UIはLater。
 
+v0.3.0 で変更履歴を入れる（ADR-037）。版は App Data の `history/` に置き、入口は Command Palette と Context Menu だけ。
+
 ## U-015 New Noteの初期ファイル名
 
 [DECIDED: U-015]

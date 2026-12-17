@@ -227,7 +227,7 @@ DarkはLightの反転ではなく独立トークン。
 
 ### P2候補
 
-- Local history
+- Local history（v0.3.0 で入れる。ADR-037）
 - Export HTML（PDF は ADR-021 で実装済み）
 - Custom keyboard shortcut editor
 - Plugin / extension mechanism
