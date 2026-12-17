@@ -320,6 +320,39 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-030 一時ファイルの同期中の外部変更と保存失敗
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn external_change_during_history_write_is_not_overwritten`, `src-tauri/src/commands/document.rs::fn ac_k_3_temp_creation_error_does_not_hide_conflict`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_3_preserves_external_edit_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_5_preserves_external_deletion_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_sync_failure_preserves_original_and_cleans_temp`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_temp_collision_preserves_both_files`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_failed_rename_preserves_target_and_cleans_temp`
+- 防ぐもの: 履歴記録中・一時ファイル同期中の外部編集の上書き、削除済みファイルの再作成、一時ファイルの作成・同期失敗による競合や削除の見落とし、原本破損・一時ファイルの残留・他の保存の一時ファイルの破壊
+- きっかけ: 保存・監視の監査 2（#77、AUTO-080）、PR #75 の独立レビューで長いファイル名の保存時に競合が隠れた
+- 意図: G-014 のサービス層から操作できない同期直後の実ファイルを検査する。置換方式を変更しても同等の検証を残す
+- 決定論的: はい（同期処理に変更・削除・失敗を差し込む。長い名前の検査に加え、一時名の衝突で作成失敗も固定する）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
+
+### G-031 自己保存と同じ内容に戻る外部変更の通知
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/watcher/mod.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit`
+- 防ぐもの: 自己保存 A の重複通知を外部変更と誤認すること、外部 B の観測後に外部 A を自己保存と誤認すること、履歴判定用の最終保存ハッシュを失うこと
+- きっかけ: 保存・監視の監査 3（#78、AUTO-081）、#91 の履歴記録との統合（#75）
+- 意図: G-006 の `e2e-native/file-io.spec.ts`（AC-J-15 / AC-K-2）は B の表示後に A に戻し、追記後の実ファイルまで確かめる。OS が通知をまとめることがあるため、Rust では順序を固定して通知数も検査する
+- 決定論的: はい（実ファイルに対し通知処理を直接呼ぶ）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
+
+### G-032 コマンドパレットの絞り込み直後の Enter
+- 種類: テスト
+- 状態: 有効
+- 場所: `src/features/command-palette/CommandPalette.test.tsx::AC-C-27: 候補を絞った最初の描画から Enter で先頭のコマンドを実行できる`
+- 防ぐもの: 絞り込み前の行番号で Enter を処理して、目的のコマンドが実行されないこと
+- きっかけ: PR #75 のブラウザ E2E（AC-C-27）が同じ SHA で 2 回失敗
+- 意図: G-005 ではキー入力のタイミングが環境で変わる。最初の描画での実行を同等に検査できるまで残す
+- 決定論的: はい（React Profiler で候補が 1 件になった最初の描画に Enter を送る）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
+
 ### G-060 Quiet が上書きする前の内容を変更履歴に必ず残す
 - 種類: テスト
 - 状態: 有効
@@ -389,7 +422,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-029 実アプリの E2E で、入力の直後に「点が無い」ことだけで保存を待たない（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs::実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない`, `scripts/check-drift.test.mjs::実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す`, `src-tauri/src/commands/document.rs::SLOW_SAVE`, `npm run check:drift`
+- 場所: `scripts/check-drift.mjs::実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない`, `scripts/check-drift.test.mjs::実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、外部で B から保存時の A に戻しても読み直す`, `src-tauri/src/commands/document.rs::SLOW_SAVE`, `npm run check:drift`
 - 防ぐもの: `e2e-native/` のテストが、入力（`keyboard.type` / `keyboard.insertText` / `replaceBody`）の直後に `dirtyDot` の `toHaveCount(0)` だけで保存を待つこと。(1) 点が出る前の最初の確認で空振りして通り、保存を確かめないまま次へ進む（外部変更のテストでは自分の保存と外部の書込みが競る）、(2) 自動保存の 700ms と保存の IO（#91 から最初の保存は上書き前の版・`path.json`・原本の 3 回の `sync_all`）を 1 つの待ちに押し込み、CI の一時的な IO の詰まりでそのまま落ちる。あわせて、保存の command が 1 秒以上かかったら区間ごとの時間を `log::warn!` で残し、実アプリの E2E の添付 `quiet.log` から遅れた区間を切り分けられるようにする
 - きっかけ: PR #100 の master 追従後の run 50064255930 の `file-io.spec.ts:77` 失敗（点が 5 秒消えなかった）。同じ SHA の再実行・前後 20 回超の run では通り、保存は遅れて完了していた（失敗後のスクリーンショットで点は消え、終了時に破棄の確認も出ていない）。同じ run の他のテストも 1 本 4 秒以上遅れていた
 - 意図: 待ち時間を伸ばすのではなく、入力が届いた（点が出た）→ 保存の結果（ディスクの中身）→ 点が消えた、の因果の順に待つ形を静的に固定する。正当な例外は `scripts/test-exceptions.json` に `rule: "vacuous-save-wait"`・行番号・理由で書く。保存の状態を点以外（専用の印や User Timing）で待つ仕組みに替えたら、検査をそちらへ移すか削除する

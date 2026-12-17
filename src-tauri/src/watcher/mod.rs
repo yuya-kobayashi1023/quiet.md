@@ -33,37 +33,52 @@ pub enum FileWatchEvent {
     Created { path: String },
 }
 
-/// 自分が書いた内容の hash。これと一致する変更は外部変更として扱わない。
+struct SelfWrite {
+    hash: String,
+    suppress_notifications: bool,
+}
+
 #[derive(Default)]
 pub struct SelfWrites {
-    hashes: Mutex<HashMap<PathBuf, String>>,
+    writes: Mutex<HashMap<PathBuf, SelfWrite>>,
 }
 
 impl SelfWrites {
     pub fn record(&self, path: &Path, hash: &str) {
-        if let Ok(mut map) = self.hashes.lock() {
-            map.insert(path.to_path_buf(), hash.to_string());
+        if let Ok(mut map) = self.writes.lock() {
+            map.insert(
+                path.to_path_buf(),
+                SelfWrite {
+                    hash: hash.to_string(),
+                    suppress_notifications: true,
+                },
+            );
         }
     }
 
     pub fn forget(&self, path: &Path) {
-        if let Ok(mut map) = self.hashes.lock() {
+        if let Ok(mut map) = self.writes.lock() {
             map.remove(path);
         }
     }
 
     /// Quiet がこのプロセスで最後に書いた内容の hash。変更履歴の「上書きの前」の判定に使う（ADR-037 §1）。
     pub fn last_written(&self, path: &Path) -> Option<String> {
-        self.hashes.lock().ok()?.get(path).cloned()
+        Some(self.writes.lock().ok()?.get(path)?.hash.clone())
     }
 
     fn is_self_write(&self, path: &Path, hash: &str) -> bool {
-        self.hashes
-            .lock()
-            .ok()
-            .and_then(|map| map.get(path).cloned())
-            .map(|known| known == hash)
-            .unwrap_or(false)
+        let Ok(mut map) = self.writes.lock() else {
+            return false;
+        };
+        let Some(last) = map.get_mut(path) else {
+            return false;
+        };
+        // 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
+        if last.hash != hash {
+            last.suppress_notifications = false;
+        }
+        last.suppress_notifications
     }
 }
 
@@ -158,4 +173,44 @@ pub fn watch(
         .map_err(|e| e.to_string())?;
 
     Ok(debouncer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit() {
+        let path = std::env::temp_dir().join(format!("quiet-watch-{}.md", std::process::id()));
+        let writes = SelfWrites::default();
+        let saved = filesystem::atomic::write_atomic(&path, b"A").unwrap();
+        writes.record(&path, &saved.content_hash);
+
+        let observe = || {
+            let event =
+                notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+                    .add_path(path.clone());
+            let mut events = Vec::new();
+            handle_events(
+                &writes,
+                vec![DebouncedEvent::new(event, std::time::Instant::now())],
+                |payload| events.push(payload),
+            );
+            events
+        };
+        assert!(observe().is_empty());
+        assert!(observe().is_empty());
+        for bytes in [b"B", b"A"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(matches!(observe().as_slice(),
+                [FileWatchEvent::Changed { revision, .. }]
+                if revision.content_hash == filesystem::hash_bytes(bytes)
+            ));
+            // 外部版を履歴で open と誤判定しないよう、Quiet が最後に書いた版は保持する。
+            assert_eq!(writes.last_written(&path).as_ref(), Some(&saved.content_hash));
+        }
+        writes.record(&path, &saved.content_hash);
+        assert!(observe().is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
 }

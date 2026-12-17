@@ -48,29 +48,12 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&input.path))?;
     state.ensure_allowed(&path)?;
 
-    // 競合判定は content hash で行う（U-028）。
-    if let Some(expected) = &input.expected_revision {
-        if !filesystem::matches_revision(&path, expected)? {
-            return Err(NativeError::Conflict {
-                path: path.display().to_string(),
-            });
-        }
-    }
-
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
-    let kept = keep_before_overwrite(state, &path, input.expected_revision.as_ref());
+    let expected = input.expected_revision.as_ref();
+    keep_before_overwrite(state, &path, expected)?;
     let before_write = started.elapsed();
-    // 版を書いている間に外部の版が届いていたら、照合し直さずに上書きしない（U-028）。
-    if kept {
-        if let Some(expected) = &input.expected_revision {
-            if !filesystem::matches_revision(&path, expected)? {
-                return Err(NativeError::Conflict {
-                    path: path.display().to_string(),
-                });
-            }
-        }
-    }
-    let revision = atomic::write_atomic(&path, &bytes)?;
+    // 履歴の記録と一時ファイルの同期を終えてから、置換直前に照合する（U-028）。
+    let revision = atomic::write_atomic_checked(&path, &bytes, expected)?;
     let written = started.elapsed();
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
@@ -96,32 +79,30 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
 /// 上書きの直前に、ディスクの内容が Quiet 自身の書いたものでなければ版として残す（ADR-037 §1 の 1）。
 ///
 /// どの経路（autosave・Ctrl+S・競合の解消・終了時の保存）の保存もここを通る。
-/// 照合済みの版が Quiet の最後に書いた内容なら、ディスクを読み直さない（autosave の大半）。
+/// 期待版が Quiet の最後に書いた内容なら、履歴用の読取りを省く（autosave の大半）。
 ///
-/// ディスクを読んだ（版を書いた・書こうとした）なら true。呼び出し元はそのあとで照合し直す。
-/// 読んだ内容が照合済みの版と違えば（照合のあとに外部の版が届いた）、版にせず照合し直しに任せる。
+/// 履歴用に読んだ内容が期待版と違えば、版も原本も書かずに競合を返す。
 fn keep_before_overwrite(
     state: &WindowState,
     path: &Path,
     expected: Option<&DiskRevision>,
-) -> bool {
+) -> Result<()> {
     let last = state.self_writes.last_written(path);
     if let (Some(expected), Some(last)) = (expected, last.as_deref()) {
         if expected.content_hash == last {
-            return false;
+            return Ok(());
         }
     }
     match std::fs::read(path) {
         Ok(current) => {
-            let as_checked = match expected {
-                Some(e) => filesystem::hash_bytes(&current) == e.content_hash,
-                None => true,
-            };
-            if as_checked {
-                state
-                    .history
-                    .before_overwrite(path, &current, &state.self_writes);
+            if expected.is_some_and(|e| filesystem::hash_bytes(&current) != e.content_hash) {
+                return Err(NativeError::Conflict {
+                    path: path.display().to_string(),
+                });
             }
+            state
+                .history
+                .before_overwrite(path, &current, &state.self_writes);
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!(
@@ -130,7 +111,7 @@ fn keep_before_overwrite(
             e.kind()
         ),
     }
-    true
+    Ok(())
 }
 
 /// 退避用。通常の保存スコープは広げず、OS で選んだ保存先にだけ書く。
@@ -486,6 +467,36 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn ac_k_3_temp_creation_error_does_not_hide_conflict() {
+        let dir = std::env::temp_dir().join(format!("q-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // 原本名は 233 文字。一時名は時刻と拡張子で NTFS の 255 文字を超える。
+        let file = dir.join(format!("{}.md", "x".repeat(230)));
+        std::fs::write(&file, b"old").unwrap();
+        let path = paths::canonicalize(&file).unwrap();
+        let state = WindowState::default();
+        state.allow_file(&path);
+        // 履歴用の先行読取りを省く自己保存後の経路で、一時ファイルの作成まで進める。
+        state.self_writes.record(&path, &filesystem::hash_bytes(b"old"));
+        let input = SaveInput {
+            path: path.display().to_string(),
+            content: "local".into(),
+            has_bom: false,
+            line_ending: LineEnding::Lf,
+            expected_revision: Some(filesystem::current_revision(&path).unwrap()),
+        };
+        std::fs::write(&file, b"ext").unwrap();
+        let result = save_document(state, input);
+        assert_eq!(std::fs::read(&file).unwrap(), b"ext");
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        assert!(
+            matches!(result, Err(NativeError::Conflict { .. })),
+            "{result:?}"
+        );
     }
 
     #[test]
