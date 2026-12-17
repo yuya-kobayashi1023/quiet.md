@@ -654,11 +654,14 @@ impl History {
         let Ok(mut slot) = self.maintenance.lock() else {
             return;
         };
-        let job = Job::EnforceTotal { root, protect };
-        let job = match slot.as_ref().map(|tx| tx.send(job)) {
-            Some(Ok(())) => return,
-            Some(Err(mpsc::SendError(job))) | None => job,
-        };
+        let mut job = Job::EnforceTotal { root, protect };
+        if let Some(tx) = slot.as_ref() {
+            match tx.send(job) {
+                Ok(()) => return,
+                // thread が止まっていたら作り直す。
+                Err(mpsc::SendError(returned)) => job = returned,
+            }
+        }
         let (tx, rx) = mpsc::channel::<Job>();
         let max = self.limits.max_total_bytes;
         let spawned = std::thread::Builder::new()
