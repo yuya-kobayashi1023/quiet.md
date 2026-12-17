@@ -1358,7 +1358,7 @@ exceptions.forEach((e, i) => {
 
 // 10. ブラウザ E2E の決定論性と差分計算の Worker 退避（G-005、AC-T-13）
 //   - e2e/ では壁時計・固定時間タイマー（waitForTimeout / performance.now / Date.now / setInterval / setTimeout）を禁じる
-//   - src/ の本体コード（*.test.ts(x) を除く）は、重い差分関数（computeConflictDiff / buildCompareModel）を
+//   - src/ の本体コード（*.test.ts(x) を除く）は、重い差分関数（computeConflictDiff / buildCompareModel / runCompareJob）を
 //     定義元と compare-worker.ts 以外から直接 import / 呼び出しできない
 //   - CompareView がある間は compute-compare.ts が compare-worker.ts を module Worker で起動する
 {
@@ -1395,7 +1395,9 @@ exceptions.forEach((e, i) => {
     walk(program);
   }
 
-  const HEAVY_DIFF_FNS = new Set(['computeConflictDiff', 'buildCompareModel']);
+  const HEAVY_DIFF_FNS = new Set(['computeConflictDiff', 'buildCompareModel', 'runCompareJob']);
+  // Worker が使えないときのフォールバックだけは、compute-compare.ts から runCompareJob を呼べる。
+  const isFallback = (file, name) => file === 'src/features/compare/compute-compare.ts' && name === 'runCompareJob';
   const HEAVY_DIFF_ALLOWED = new Set([
     'src/domain/document/conflict-diff.ts',
     'src/domain/document/compare-view.ts',
@@ -1410,7 +1412,7 @@ exceptions.forEach((e, i) => {
         for (const spec of node.specifiers ?? []) {
           if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
             const imported = keyName(spec.imported);
-            if (imported && HEAVY_DIFF_FNS.has(imported)) {
+            if (imported && HEAVY_DIFF_FNS.has(imported) && !isFallback(file, imported)) {
               errors.push(`${file}:${lineOf(spec)} ${imported}: 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接 import しない（AC-T-13、G-005）`);
             }
           }
@@ -1424,7 +1426,7 @@ exceptions.forEach((e, i) => {
             : c.type === 'MemberExpression'
               ? (c.computed ? keyName(c.property) : c.property?.name)
               : null;
-        if (name && HEAVY_DIFF_FNS.has(name)) {
+        if (name && HEAVY_DIFF_FNS.has(name) && !isFallback(file, name)) {
           errors.push(`${file}:${lineOf(node)} ${name}(): 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接呼ばない（AC-T-13、G-005）`);
         }
       }

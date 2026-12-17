@@ -1,14 +1,15 @@
-# E2E で壁時計タイマー閾値を使わず、Worker 退避と UI 非ブロッキングを決定論的に確かめる
+# E2E で壁時計タイマー閾値を使わず、Worker 退避を決定論的に確かめる（UI が固まらないことは別）
 
 - 最終確認日: 2026-12-17
 
 ## 要点
 
 - ブラウザ版 E2E（`e2e/`）は `ubuntu-latest`（2 vCPU）で `workers: 4` 並列 ＋ `video: "retain-on-failure"` ＋ `vite dev` のオンデマンド変換と共存する（#83）。`setInterval` + `performance.now()` の壁時計遅延閾値（`< 100ms` 等）は、OS スケジューラ待ち・GC・`lazy()` 初回読込で容易に跳ねてフレークし、逆に閾値を緩めると真のメインスレッド閉塞を見逃す。
-- `AC-T-13` のような「重い計算中も UI を固めない」要件は、壁時計 ms ではなく 3 層の決定論的検証に分ける:
+- `AC-T-13` のような「重い計算中も UI を固めない」要件は、壁時計 ms を使わないと一部しか検査できない。決定論的に確かめられるのは次の 3 層まで:
   1. **静的ガード**（`check-drift.mjs` §10、G-005）: `e2e/` での壁時計・固定タイマー API 禁止と、`src/` 本体から重い差分関数（`computeConflictDiff` / `buildCompareModel`）を直接呼ばせない・`compute-compare.ts` が module Worker を起動する保証。
   2. **単体テスト**（`compute-compare.test.ts`）: Worker 委譲・React `StrictMode` 同一ターン abort での二重 `postMessage` 抑止・計算中 abort 時の `terminate()` と次回 Worker 再起動。
-  3. **E2E の因果順序検証**（`e2e/compare-view.spec.ts::AC-T-13`）: テスト側からの透過的な `Worker` 観測と `page.on("worker")` で実 Worker 実行（サイレントフォールバック無し）を確認し、「計算中表示（`data-status="computing"`）の間に Worker 完了を待たず `Esc` で閉じて Editor へ入力できる」順序と「5 MB 差分の実 Worker 完了」を検証する。
+  3. **E2E の因果順序検証**（`e2e/compare-view.spec.ts::AC-T-13`）: テスト側からの透過的な `Worker` 観測と `page.on("worker")` で実 Worker 実行（サイレントフォールバック無し）を確認し、「結果を受け取る前（`data-status="computing"` のまま）に `Esc` で閉じて Editor へ入力できる」ことと「5 MB 差分の実 Worker 完了」を検証する。テスト側は結果の配送を保留するだけなので、Worker がまだ計算中かどうかは確かめていない。
+- **この 3 層では「UI が固まらない」ことは検査できない**。操作の順序の検査は、UI thread が止まっていても、止まった分だけ待たされて通る。PR #101 の独立レビューでは、計算中にメインスレッドを 200ms ずつ止め続ける退行を入れると、旧 E2E（壁時計）は 3/3 で失敗し、新 E2E は 3/3 で通った。`CompareView` などメインスレッド側の重い処理は、差分を触る PR のレビューと実機で確かめる。
 
 ## ハマりどころ
 

@@ -538,7 +538,10 @@ it('ブラウザ E2E の壁時計・固定タイマー依存と、メインス�
     'import { buildCompareModel } from "@/domain/document/compare-view";',
     'export const run = (a: string, b: string) => buildCompareModel(computeConflictDiff(a, b));',
   ].join('\n'));
-  write('src/features/compare/compute-compare.ts', 'export const w = () => new Worker(new URL("./compare-worker.ts", import.meta.url), { type: "module" });');
+  write('src/features/compare/compute-compare.ts', [
+    'export const w = () => new Worker(new URL("./compare-worker.ts", import.meta.url), { type: "module" });',
+    'export const fallback = async (job: unknown) => (await import("./compare-worker")).runCompareJob(job);',
+  ].join('\n'));
   write('src/features/compare/CompareView.tsx', 'import type { CompareModel } from "@/domain/document/compare-view"; export type M = CompareModel;');
   const ok = check();
   expect(ok.status, ok.stderr).toBe(0);
@@ -558,6 +561,7 @@ it('ブラウザ E2E の壁時計・固定タイマー依存と、メインス�
     'import { computeConflictDiff } from "@/domain/document/conflict-diff";',
     'import { buildCompareModel } from "@/domain/document/compare-view";',
     'export const bad = (a: string, b: string) => buildCompareModel(computeConflictDiff(a, b));',
+    'import { runCompareJob } from "./compare-worker"; export const bad2 = () => runCompareJob({});',
   ].join('\n'));
   write('src/features/compare/compute-compare.ts', 'export const w = () => null;');
 
@@ -571,6 +575,8 @@ it('ブラウザ E2E の壁時計・固定タイマー依存と、メインス�
     /CompareView\.tsx:2 buildCompareModel: 重い差分計算は compare-worker\.ts 経由/,
     /CompareView\.tsx:3 buildCompareModel\(\): 重い差分計算は compare-worker\.ts 経由/,
     /CompareView\.tsx:3 computeConflictDiff\(\): 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:4 runCompareJob: 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:4 runCompareJob\(\): 重い差分計算は compare-worker\.ts 経由/,
     /compute-compare\.ts: compare-worker\.ts を type: "module" の Worker で起動していない/,
   );
   expect(stderr).not.toMatch(/^- src\/features\/compare\/compare-worker\.ts/m);

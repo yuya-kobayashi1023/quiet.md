@@ -4,7 +4,8 @@
  *
  * - AC-R-5: 閉じると、開く前と同じ画面（モード・Sidebar の開閉・スクロール位置・カーソル位置）に戻る
  * - AC-R-8: 出入りの動きは reduced motion で止まり、全画面のフェードを使わない
- * - 5 MB の差分の計算中も UI thread を止めない（AC-T-13。計算は Worker）
+ * - 5 MB の差分は Worker で計算し、結果を受け取る前に閉じて編集へ戻れる（AC-T-13 の一部）。
+ *   計算中に UI thread が止まらないこと自体（応答の遅れ）は、ここでは検査しない
  */
 import type { Page } from "@playwright/test";
 import { expect, QuietApp, test } from "./fixtures";
@@ -166,13 +167,14 @@ test("AC-R-8: 出入りの動きは比べる画面の小さな移動だけで、
   expect(motion.animated).toEqual([]);
 });
 
-test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker で計算する）", async ({ app, page }) => {
+test("AC-T-13: 5 MB の差分は Worker で計算し、結果を受け取る前に閉じて編集へ戻れる", async ({ app, page }) => {
   // ブラウザの Worker 生成を Playwright 側でも監視し、メインスレッドへのサイレント退行を検出する。
   const browserWorkerUrls: string[] = [];
   page.on("worker", (w) => browserWorkerUrls.push(w.url()));
 
   // 実アプリのコードを汚さずにテスト側から Worker を透過的に観測する。
-  // Part 1 では結果の配送だけを一時保留し、「計算中表示の間（Worker 完了前）に UI 操作が即座に通る」因果順序を決定論的に検証する。
+  // Part 1 では結果の配送だけを一時保留し、「結果を受け取る前（計算中表示のまま）に閉じて編集へ戻れる」順序を確かめる。
+  // Worker が計算を終えたかどうかは問わない。Esc の処理が遅れても通るので、UI thread の停止は検出しない。
   const expectedHunks = await page.evaluate(() => {
     const NativeWorker = window.Worker;
     const probe = {
@@ -214,7 +216,7 @@ test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker 
             active: true,
             wrapped: (event: Event) => {
               if (!entry.active) return;
-              // Part 1 で保留中は結果を配送せず、計算中の UI 応答性を決定論的に検証できるようにする。
+              // Part 1 で保留中は結果を配送せず、画面を「計算中」のままにする。
               if (probe.holdResults) return;
               const data = (event as MessageEvent<{ id?: number; model?: { count: number; precise: boolean } }>).data;
               if (data?.model) {
@@ -297,7 +299,7 @@ test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker 
         ).__workerProbe,
     );
 
-  // Part 1: 5 MB の差分を Worker で計算中（完了前・計算中表示のまま）でも、Esc で即座に閉じて編集へ戻れる。
+  // Part 1: 5 MB の差分の結果を受け取る前（計算中表示のまま）に、Esc で閉じて編集へ戻れる。
   await app.editor.click();
   await page.evaluate(() => {
     const w = window as unknown as { __mine: string; __theirs: string; __quietCompare: (r: unknown) => void };
@@ -318,7 +320,7 @@ test("AC-T-13: 5 MB の差分の計算中も UI thread を止めない（Worker 
   expect(duringCompute.received).toHaveLength(0);
   expect(duringCompute.errors).toBe(0);
 
-  // Worker の完了を待たずに Esc で閉じられ、実行中の Worker は中断され、Editor が入力を受け付ける。
+  // 結果を受け取らないまま Esc で閉じられ、Worker は terminate され、Editor が入力を受け付ける。
   await page.keyboard.press("Escape");
   await expect(region(page)).toHaveCount(0);
   await expect.poll(async () => (await readProbe()).terminated).toBe(1);
