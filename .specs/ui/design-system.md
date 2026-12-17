@@ -9,7 +9,7 @@
 
 Mist（青緑）、Ocean（青）、Iris（紫）、Sakura（桜色）、Amber（琥珀色）、Clay（赤土色）、Olive（黄緑）、Graphite（グレー）に各2組の色を定義する。
 背景・文字・レール・モード・アクセント・選択範囲の具体値は `src/ui/tokens/palettes.css` に集約する。
-設定の見本にも同じトークンを使う。コードの5色、成功・エラー、選択文字は明暗ごとに全配色で共有する。
+設定の見本にも同じトークンを使う。コードの5色、成功・エラー、選択文字、競合時の差分の4色（ADR-038、AUTO-131）は明暗ごとに全配色で共有する。
 
 ### Mist（ADR-030）
 
@@ -55,6 +55,10 @@ Light / Dark とも、小さな文字の色は背景に対して 4.5:1 以上を
 | `--code-entity` | #2f5d8c | #82b0dc |
 | `--selection` | #abded2 | #385f67 |
 | `--selection-text` | #16150f | #ebe8df |
+| `--diff-mine-bg` | #f0f5f9 | #1d2834 |
+| `--diff-mine-mark` | #e0e9f2 | #2a3a4c |
+| `--diff-theirs-bg` | #faf3e8 | #2e271d |
+| `--diff-theirs-mark` | #f3e7d4 | #433626 |
 
 ---
 
