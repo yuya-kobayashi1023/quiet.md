@@ -78,3 +78,48 @@ test("AC-C-27: コマンドパレットから「文字数と読了時間」を�
   await expect(app.toast).toHaveCount(0, { timeout: 6000 });
   await expect(page.locator(".statusbar")).not.toContainText("読了");
 });
+
+/**
+ * 遅延読み込みの画面を初めて開いた直後の入力（docs/knowledge/lazy-loading-entry-budget.md）。
+ *
+ * パレットは起動して手が空いたら先読みする。先読みが済んでいれば、開くキーと同じ描画で
+ * 入力欄がフォーカスを取るので、続けて打った文字や IME の変換が本文へ入らない。
+ */
+async function waitForPalettePreload(page: import("@playwright/test").Page) {
+  // App の先読み（preloadWhenIdle）が済むと User Timing の mark が残る。
+  await page.waitForFunction(
+    () => performance.getEntriesByName("quiet:preloaded:app").length > 0,
+  );
+}
+
+test("初めて開いたコマンドパレットで、開いた直後に打った文字を本文へ取りこぼさない", async ({
+  app,
+  page,
+}) => {
+  await app.editor.click();
+  const before = await app.editor.textContent();
+  await waitForPalettePreload(page);
+
+  await page.keyboard.press("Control+K");
+  await page.keyboard.type("Split");
+
+  await expect(app.palette.getByRole("textbox")).toHaveValue("Split");
+  expect(await app.editor.textContent()).toBe(before);
+});
+
+test("初めて開いたコマンドパレットで、開いた直後の IME の変換を本文へ取りこぼさない", async ({
+  app,
+  page,
+}) => {
+  await app.editor.click();
+  const before = await app.editor.textContent();
+  await waitForPalettePreload(page);
+
+  await page.keyboard.press("Control+K");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "せってい", selectionStart: 4, selectionEnd: 4 });
+  await cdp.send("Input.insertText", { text: "設定" });
+
+  await expect(app.palette.getByRole("textbox")).toHaveValue("設定");
+  expect(await app.editor.textContent()).toBe(before);
+});
