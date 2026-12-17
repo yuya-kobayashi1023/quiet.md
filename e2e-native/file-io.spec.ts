@@ -74,19 +74,29 @@ test.describe("LF の文書", () => {
     await expect.poll(() => read(file)).toBe("# Note\n\ninserted outside\nfirst line!\n");
   });
 
-  test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す", async ({ app, workspace }) => {
+  test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、外部で B から保存時の A に戻しても読み直す", async ({ app, workspace }) => {
     const file = path.join(workspace, "note.md");
     await app.openNote("note.md");
     await app.focusEditorEnd();
     await app.page.keyboard.type("mine");
     await expect(app.dirtyDot).toHaveCount(0);
     await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine");
+    const saved = await readFile(file);
     // 自分の保存で Banner（外部変更・競合）を出さない。
     await expect(app.page.getByRole("alert")).toHaveCount(0);
 
     await writeFile(file, "# Note\n\nchanged outside\n");
     await expect(app.editor).toContainText("changed outside");
     await expect(app.dirtyDot).toHaveCount(0);
+
+    // B が画面に届いてから、自己保存時と同じバイト列 A を同じパスに戻す。
+    await writeFile(file, saved);
+    await expect(app.editor).toContainText("mine");
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+    await app.focusEditorEnd();
+    await app.page.keyboard.type("!");
+    await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine!");
   });
 
   test("AC-K-3 AC-K-4: dirty な文書を外で書き換えても上書きせず、競合として知らせる", async ({ app, workspace }) => {

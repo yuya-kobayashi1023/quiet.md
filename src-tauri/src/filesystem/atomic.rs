@@ -232,9 +232,13 @@ mod tests {
         std::fs::write(&path, b"original").unwrap();
         let expected = crate::filesystem::current_revision(&path).unwrap();
         let save = || {
-            write_with_sync(&path, b"local", Some(&expected), temp_path_for(&path), |_| {
-                Err(std::io::Error::other("sync failed"))
-            })
+            write_with_sync(
+                &path,
+                b"local",
+                Some(&expected),
+                temp_path_for(&path),
+                |_| Err(std::io::Error::other("sync failed")),
+            )
         };
         let result = save();
         assert!(matches!(result, Err(NativeError::IoError { .. })));
@@ -245,6 +249,20 @@ mod tests {
         assert!(matches!(save(), Err(NativeError::Conflict { .. })));
         assert_eq!(std::fs::read(&path).unwrap(), b"external");
         assert_no_temp(&dir);
+
+        let result = write_with_sync(
+            &path,
+            b"local",
+            Some(&expected),
+            temp_path_for(&path),
+            |_| {
+                std::fs::remove_file(&path)?;
+                Err(std::io::Error::other("sync failed"))
+            },
+        );
+        assert!(matches!(result, Err(NativeError::NotFound { .. })));
+        assert!(!path.try_exists().unwrap());
+        assert_no_temp(&dir);
     }
 
     #[test]
@@ -254,9 +272,30 @@ mod tests {
         let tmp = temp_path_for(&path);
         std::fs::write(&path, b"original").unwrap();
         std::fs::write(&tmp, b"other save").unwrap();
-        let result = write_with_sync(&path, b"local", None, tmp.clone(), std::fs::File::sync_all);
-        assert!(matches!(result, Err(NativeError::AlreadyExists { .. })));
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let save = |revision| {
+            write_with_sync(
+                &path,
+                b"local",
+                revision,
+                tmp.clone(),
+                std::fs::File::sync_all,
+            )
+        };
+        assert!(matches!(save(None), Err(NativeError::AlreadyExists { .. })));
+        assert!(matches!(
+            save(Some(&expected)),
+            Err(NativeError::AlreadyExists { .. })
+        ));
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"other save");
+
+        std::fs::write(&path, b"external").unwrap();
+        assert!(matches!(
+            save(Some(&expected)),
+            Err(NativeError::Conflict { .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
         assert_eq!(std::fs::read(&tmp).unwrap(), b"other save");
     }
 
