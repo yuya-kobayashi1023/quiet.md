@@ -320,6 +320,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
 
+### G-060 Quiet が上書きする前の内容を変更履歴に必ず残す
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`, `src-tauri/src/history/mod.rs::fn ac_s_2_before_overwrite_names_open_and_external`, `src-tauri/src/history/mod.rs::fn ac_s_13_failed_relocate_keeps_the_old_history`, `src-tauri/src/history/mod.rs::fn ac_s_6_prune_all_touches_only_history_and_drops_stale_orphans`
+- 防ぐもの: 保存 command が、開いたときの内容や外で変更された内容（Quiet の書いていない内容）を版に残さずに上書きすること。版が BOM・改行コードを変えて残ること。Rename の付け替えに失敗して旧い履歴を失うこと。掃除が `history/` の外（原本・`recovery/`）や書きかけの一時ファイルに触れること
+- きっかけ: PR #91（v0.3.0 PR2 履歴の記録。ADR-037「Quiet が上書きした内容は、必ず履歴にある」）
+- 意図: 「上書きの前」の判定は Frontend の経路ごと（autosave・Ctrl+S・競合の解消・終了時の保存）に呼び分けると漏れるので、保存 command の中に置いた（ADR-037 §1）。その位置から外れたり、自分の書いた内容の判定（`SelfWrites::last_written`）が変わったりしたら、ここで止まる。時刻は注入した時計で固定する。履歴の機能を廃止するまで残す
+- 決定論的: はい（時刻は注入。一時ディレクトリだけを使う）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
+
+### G-061 変更履歴の失敗で原本の保存を止めない
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn ac_s_12_history_failure_does_not_stop_saving`, `src-tauri/src/history/mod.rs::fn ac_s_12_history_failure_is_recorded_not_raised`
+- 防ぐもの: App Data の `history/` に書けない（場所がファイルで塞がれている・権限・容量）とき、保存 command がエラーを返して原本へ保存できなくなること。失敗が記録されず、一覧の先頭に出す材料が無くなること
+- きっかけ: PR #91（ADR-037 §6「版を書くのに失敗しても、原本の保存は止めない」）
+- 意図: 履歴は補助機能で、原本は無事なので ADR-036 の「データが失われそう」に当たらない。補助側の故障で主機能を止めない向きを固定する（G-025 の recovery と同じ向き）。競合の解消で外部の版を残せないときは上書きしない例外（ADR-038 §3）は PR4 で別に入れるので、そのときはこのガードと矛盾しないよう経路を分けて確かめる
+- 決定論的: はい
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: G-025（recovery の失敗で保存を止めない）と向きが同じ。棚卸しで「補助機能の失敗で保存を止めない」1 項目へ統合を検討してよい
+
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効

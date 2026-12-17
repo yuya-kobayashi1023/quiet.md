@@ -357,20 +357,20 @@ v0.3.0 以降の機能追加で、静かさが崩れていないことを確か�
 
 ## S. 変更履歴（ADR-037）
 
-- [ ] AC-S-1 保存に成功したとき、その文書の最新の版から 10 分以上たっていれば版を残す。10 分未満なら残さない。最新の版と同じ内容なら残さない — 未実装
-- [ ] AC-S-2 Quiet が原本を上書きする直前に、ディスクの内容が Quiet 自身の書いたものでなければ（開いたときの内容・外で変更された内容）、間隔に関係なく版として残す — 未実装
-- [ ] AC-S-3 文書の切り替え・閉じる・終了・Rename・Archive の前に、最後に保存した内容が最新の版と違えば版を残す — 未実装
-- [ ] AC-S-4 版は App Data の `history/` にだけ置き、Workspace（原本のフォルダと `.quiet/`）にはファイルを足さない — 未実装
+- [x] AC-S-1 保存に成功したとき、その文書の最新の版から 10 分以上たっていれば版を残す。10 分未満なら残さない。最新の版と同じ内容なら残さない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_1_save_versions_are_spaced_by_ten_minutes_and_never_duplicated`, `src-tauri/src/commands/document.rs::fn ac_s_1_saved_content_is_kept_every_ten_minutes`
+- [x] AC-S-2 Quiet が原本を上書きする直前に、ディスクの内容が Quiet 自身の書いたものでなければ（開いたときの内容・外で変更された内容）、間隔に関係なく版として残す — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_2_before_overwrite_names_open_and_external`, `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`
+- [x] AC-S-3 文書の切り替え・閉じる・終了・Rename・Archive の前に、最後に保存した内容が最新の版と違えば版を残す — 根拠: `src-tauri/src/commands/mod.rs::fn ac_s_3_leaving_a_document_keeps_its_last_save`, `src-tauri/src/history/mod.rs::fn ac_s_3_leave_keeps_only_what_quiet_last_saved`, `src-tauri/src/commands/document.rs::fn ac_s_13_rename_keeps_last_save_and_moves_history`, `src-tauri/src/commands/document.rs::fn ac_s_3_archive_keeps_last_save_under_the_same_key`
+- [x] AC-S-4 版は App Data の `history/` にだけ置き、Workspace（原本のフォルダと `.quiet/`）にはファイルを足さない — 根拠: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`
 - [ ] AC-S-5 版はディスクのバイト列のまま残し、戻したあとに保存した原本は BOM と改行コードが版と同じ — 未実装
-- [ ] AC-S-6 30 日・1 文書 100 版・全体 200 MB・1 版 10 MB の上限と、24 時間より古い版の 1 日 1 版への間引きを守る。`external` と `restore` の版は、最新の版と同じ内容（重複）でも書き、間引かない。再現条件: 外のツールが原本を最新の `save` 版と同じ内容に戻す →「自分の変更を残す」→ その日のうちに保存を続ける → 24 時間後の間引きのあとも、外部の版が `external` として一覧にある。掃除で原本と `recovery/` に触れない — 未実装
+- [x] AC-S-6 30 日・1 文書 100 版・全体 200 MB・1 版 10 MB の上限と、24 時間より古い版の 1 日 1 版への間引きを守る。`external` と `restore` の版は、最新の版と同じ内容（重複）でも書き、間引かない。再現条件: 外のツールが原本を最新の `save` 版と同じ内容に戻す →「自分の変更を残す」→ その日のうちに保存を続ける → 24 時間後の間引きのあとも、外部の版が `external` として一覧にある。掃除で原本と `recovery/` に触れない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_6_external_and_restore_are_kept_even_when_duplicate`, `src-tauri/src/history/mod.rs::fn ac_s_6_oversized_version_is_not_kept`, `src-tauri/src/history/mod.rs::fn ac_s_6_versions_older_than_thirty_days_before_the_latest_are_removed`, `src-tauri/src/history/mod.rs::fn ac_s_6_old_versions_are_thinned_to_one_per_day_except_external_and_restore`, `src-tauri/src/history/mod.rs::fn ac_s_6_each_document_keeps_at_most_the_newest_hundred`, `src-tauri/src/history/mod.rs::fn ac_s_6_total_size_cap_removes_the_oldest_across_documents`, `src-tauri/src/history/mod.rs::fn ac_s_6_prune_all_touches_only_history_and_drops_stale_orphans`
 - [ ] AC-S-7 Command Palette と Sidebar の行の Context Menu の「変更履歴…」から、版の一覧（いつ・きっかけ・字数の差）を新しい順に開ける。`recovery/discarded/` の退避も「保存されなかった変更（破棄）」として並ぶ — 未実装
 - [ ] AC-S-8 一覧で選んだ版を、Editor の場所で今の内容と比べられる。比べる画面は読み取り専用で、文字を選んでコピーできる — 未実装
 - [ ] AC-S-9 「この版に戻す」を選ぶまで原本は変わらない。選ぶと今の内容を `restore` の版として残してから、版の本文を Editor に 1 回の変更として入れ、通常の autosave で保存する。`Ctrl+Z` で戻す前の本文に戻る。今の内容を残せなければ戻さず、原本も Editor も変わらない。全体を戻すときは文書の BOM の有無と改行コードも版の値に替え、版と今の内容が BOM・改行コードだけ違う（本文が同じ）ときも dirty になって保存され、原本が版のバイト列どおりになる — 未実装
 - [ ] AC-S-10 比べる画面で、かたまりごとに「この部分を戻す」を選べ、結果は AC-S-9 と同じ流れ（今の内容を先に残し、残せなければ戻さない）で保存される — 未実装
 - [ ] AC-S-11 `conflict` / `missing` / `recovered` / `save_error` の間は「戻す」が無効で、理由が見出しに出る。dirty の間に戻すときは先に保存し、保存に失敗したら戻さない — 未実装
 - [ ] AC-S-12 版を書けない・読めないときも、原本の保存は止まらず、ほかの版と原本に触れない。失敗は一覧の先頭にだけ出る（例外: 戻す前の退避の失敗は AC-S-9 のとおり戻さない） — 未実装
-- [ ] AC-S-13 Quiet の中で Rename・Archive した文書の履歴は、新しいパスで開ける。付け替えに失敗しても旧い履歴は消えない — 未実装
-- [ ] AC-S-14 recovery snapshot の挙動（4 秒の snapshot、正常 save で消す、断っても退避する。ADR-035）は変わらず、snapshot は版にならない — 未実装
+- [x] AC-S-13 Quiet の中で Rename・Archive した文書の履歴は、新しいパスで開ける。付け替えに失敗しても旧い履歴は消えない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_13_relocate_moves_versions_to_the_new_key`, `src-tauri/src/history/mod.rs::fn ac_s_13_failed_relocate_keeps_the_old_history`, `src-tauri/src/commands/document.rs::fn ac_s_13_rename_keeps_last_save_and_moves_history`
+- [x] AC-S-14 recovery snapshot の挙動（4 秒の snapshot、正常 save で消す、断っても退避する。ADR-035）は変わらず、snapshot は版にならない — 根拠: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`
 
 ---
 
