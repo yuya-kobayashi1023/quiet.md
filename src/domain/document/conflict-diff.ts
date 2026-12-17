@@ -49,8 +49,11 @@ export const MAX_LINE_EDITS = 1000;
 export const MAX_MARK_UNITS = 20_000;
 /** 文字単位で探す編集の数の上限（1 つのかたまり）。 */
 export const MAX_MARK_EDITS = 500;
-/** 文書全体で文字単位に比べる書記素の合計の上限。超えたら残りのかたまりは行全体で示す。 */
-export const MAX_TOTAL_MARK_UNITS = 400_000;
+/**
+ * 文書全体で文字単位の比較に使ってよい書記素の合計。区切った分は、文字単位を出せなかったかたまりの分も差し引く。
+ * 使い切ったら、残りのかたまりは書記素に分けずに行全体で示す。
+ */
+export const MAX_TOTAL_MARK_UNITS = 200_000;
 
 /** BOM を外し、CRLF を LF にそろえる（Rust の read と同じ正規化）。 */
 export function normalizeForDiff(text: string): string {
@@ -61,6 +64,18 @@ export function normalizeForDiff(text: string): string {
 export function computeConflictDiff(mine: string, theirs: string): ConflictDiff {
   const mineLines = normalizeForDiff(mine).split("\n");
   const theirsLines = normalizeForDiff(theirs).split("\n");
+
+  // 共通の先頭・末尾の行は、文字列のまま先に外す（真ん中だけを番号にする）。
+  let head = 0;
+  while (head < mineLines.length && head < theirsLines.length && mineLines[head] === theirsLines[head]) head += 1;
+  let tail = 0;
+  while (
+    tail < mineLines.length - head &&
+    tail < theirsLines.length - head &&
+    mineLines[mineLines.length - 1 - tail] === theirsLines[theirsLines.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
 
   const ids = new Map<string, number>();
   const toIds = (lines: readonly string[]) => {
@@ -75,17 +90,18 @@ export function computeConflictDiff(mine: string, theirs: string): ConflictDiff 
     });
     return out;
   };
-  const lineDiff = diffSequences(toIds(mineLines), toIds(theirsLines), MAX_LINE_EDITS);
+  const lineDiff = diffSequences(
+    toIds(mineLines.slice(head, mineLines.length - tail)),
+    toIds(theirsLines.slice(head, theirsLines.length - tail)),
+    MAX_LINE_EDITS,
+  );
 
   let precise = lineDiff.precise;
-  let markBudget = MAX_TOTAL_MARK_UNITS;
-  const hunks = lineDiff.ranges.map((r): DiffHunk => {
-    const marks = markBudget > 0 ? diffMarks(
-      mineLines.slice(r.aFrom, r.aTo).join("\n"),
-      theirsLines.slice(r.bFrom, r.bTo).join("\n"),
-    ) : null;
-    if (marks) markBudget -= marks.units;
-    else precise = false;
+  const budget = { units: MAX_TOTAL_MARK_UNITS };
+  const hunks = lineDiff.ranges.map((range): DiffHunk => {
+    const r = { aFrom: range.aFrom + head, aTo: range.aTo + head, bFrom: range.bFrom + head, bTo: range.bTo + head };
+    const marks = diffMarks(mineLines, r.aFrom, r.aTo, theirsLines, r.bFrom, r.bTo, budget);
+    if (!marks) precise = false;
     return {
       mineFrom: r.aFrom,
       mineTo: r.aTo,
@@ -290,27 +306,64 @@ function backtrack(
 
 let segmenter: Intl.Segmenter | null = null;
 
-/** 書記素ごとの開始位置（UTF-16）。末尾に text.length を足す。 */
-function graphemeStarts(text: string): number[] {
+/**
+ * 書記素ごとの開始位置（UTF-16）。末尾に text.length を足す。
+ * limit を超えたら、その場で区切るのをやめて null（区切った数は budget から差し引く）。
+ */
+function graphemeStarts(text: string, limit: number, budget: { units: number }): number[] | null {
   segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
   const starts: number[] = [];
-  for (const s of segmenter.segment(text)) starts.push(s.index);
+  for (const s of segmenter.segment(text)) {
+    if (starts.length >= limit) {
+      budget.units -= starts.length;
+      return null;
+    }
+    starts.push(s.index);
+  }
+  budget.units -= starts.length;
   starts.push(text.length);
   return starts;
 }
 
-/** かたまりの中の文字単位の違い。大きすぎる・違いが多すぎるときは null。 */
+/** 行の範囲を `\n` でつないだときの長さ（つながずに求める）。 */
+function joinedLength(lines: readonly string[], from: number, to: number): number {
+  let length = Math.max(0, to - from - 1);
+  for (let l = from; l < to; l += 1) length += lines[l]!.length;
+  return length;
+}
+
+/**
+ * かたまりの中の文字単位の違い。大きすぎる・違いが多すぎる・予算を使い切ったときは null。
+ * 片側が空なら、書記素に分けずにもう片側の全体を違いとする。
+ */
 function diffMarks(
-  aText: string,
-  bText: string,
-): { a: TextRange[]; b: TextRange[]; units: number } | null {
-  // 書記素の数は UTF-16 の長さ以下。長さで明らかに超えるものは、区切る前に外す（5 MB を区切ると遅い）。
-  if (aText.length > MAX_MARK_UNITS * 4 || bText.length > MAX_MARK_UNITS * 4) return null;
-  const aStarts = graphemeStarts(aText);
-  const bStarts = graphemeStarts(bText);
-  const aCount = aStarts.length - 1;
-  const bCount = bStarts.length - 1;
-  if (aCount > MAX_MARK_UNITS || bCount > MAX_MARK_UNITS) return null;
+  aLines: readonly string[],
+  aFrom: number,
+  aTo: number,
+  bLines: readonly string[],
+  bFrom: number,
+  bTo: number,
+  budget: { units: number },
+): { a: TextRange[]; b: TextRange[] } | null {
+  const aLength = joinedLength(aLines, aFrom, aTo);
+  const bLength = joinedLength(bLines, bFrom, bTo);
+  if (aFrom === aTo || bFrom === bTo) {
+    return {
+      a: aFrom === aTo || aLength === 0 ? [] : [{ from: 0, to: aLength }],
+      b: bFrom === bTo || bLength === 0 ? [] : [{ from: 0, to: bLength }],
+    };
+  }
+  const limit = Math.min(MAX_MARK_UNITS, budget.units);
+  // 書記素の数は UTF-16 の長さ以下で、ふつうの文章ではほぼ同じ。上限の 2 倍を超える長さは、つなぐ前・区切る前に外す
+  //（平均 2 単位を超える書記素だけの文は絵文字の羅列くらいで、文字単位を出さなくても困らない）。
+  if (limit <= 0 || aLength > MAX_MARK_UNITS * 2 || bLength > MAX_MARK_UNITS * 2) return null;
+
+  const aText = aLines.slice(aFrom, aTo).join("\n");
+  const aStarts = graphemeStarts(aText, limit, budget);
+  if (!aStarts) return null;
+  const bText = bLines.slice(bFrom, bTo).join("\n");
+  const bStarts = graphemeStarts(bText, Math.min(MAX_MARK_UNITS, Math.max(0, budget.units)), budget);
+  if (!bStarts) return null;
 
   const ids = new Map<string, number>();
   const toIds = (text: string, starts: number[]) => {
@@ -335,5 +388,5 @@ function diffMarks(
     if (r.aTo > r.aFrom) a.push({ from: aStarts[r.aFrom]!, to: aStarts[r.aTo]! });
     if (r.bTo > r.bFrom) b.push({ from: bStarts[r.bFrom]!, to: bStarts[r.bTo]! });
   }
-  return { a, b, units: aCount + bCount };
+  return { a, b };
 }

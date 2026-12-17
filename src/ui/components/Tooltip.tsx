@@ -12,6 +12,7 @@
  */
 
 import {
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -20,58 +21,19 @@ import {
   type ButtonHTMLAttributes,
   type Ref,
 } from "react";
-import { createPortal } from "react-dom";
-import "./tooltip.css";
+import { preloadable } from "@/ui/preloadable";
 
 const DELAY = 350;
 
-export function Tooltip({
-  id,
-  text,
-  anchor,
-  shortcut,
-}: {
-  id?: string;
-  text: string;
-  anchor: DOMRect;
-  /** 渡すとボタンの名前として出す（UI の字）。渡さなければファイル名・パス用（等幅）。 */
-  shortcut?: string | null;
-}) {
-  const [style, setStyle] = useState<React.CSSProperties>({
-    left: anchor.right + 9,
-    top: anchor.top + anchor.height / 2,
-    visibility: "hidden",
-  });
-  const ref = useRef<HTMLDivElement>(null);
+/**
+ * 吹き出しそのもの（TooltipBubble.tsx）。出るのは 350ms 待った後なので遅延読み込みし、
+ * ホバーやフォーカスで待ち始めたときに読み込む（docs/knowledge/lazy-loading-entry-budget.md）。
+ */
+export const Tooltip = preloadable(() => import("./TooltipBubble").then((m) => m.Tooltip));
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const wouldOverflow = anchor.right + 9 + rect.width > window.innerWidth - 12;
-    setStyle({
-      left: wouldOverflow ? Math.max(12, anchor.left - rect.width - 9) : anchor.right + 9,
-      top: Math.min(
-        Math.max(12, anchor.top + anchor.height / 2),
-        window.innerHeight - rect.height - 12,
-      ),
-      visibility: "visible",
-    });
-  }, [anchor]);
-
-  return createPortal(
-    <div
-      ref={ref}
-      id={id}
-      role="tooltip"
-      className={shortcut === undefined ? "tooltip" : "tooltip tooltip--label"}
-      style={style}
-    >
-      {text}
-      {shortcut ? <span className="tooltip-key">{shortcut}</span> : null}
-    </div>,
-    document.body,
-  );
+/** Tooltip を待ち始めたら吹き出しを読んでおく。失敗しても吹き出しが出ないだけ。 */
+function prepare() {
+  Tooltip.preload().catch(() => {});
 }
 
 /**
@@ -93,6 +55,7 @@ export function useTruncationTooltip(text: string, options?: { always?: boolean 
     if (!label) return;
     if (!always && label.scrollWidth <= label.clientWidth) return;
     const rect = event.currentTarget.getBoundingClientRect();
+    prepare();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setAnchor(rect), DELAY);
   }, [always]);
@@ -108,7 +71,11 @@ export function useTruncationTooltip(text: string, options?: { always?: boolean 
 
   return {
     ref,
-    tooltip: anchor ? <Tooltip id={id} text={text} anchor={anchor} /> : null,
+    tooltip: anchor ? (
+      <Suspense fallback={null}>
+        <Tooltip id={id} text={text} anchor={anchor} />
+      </Suspense>
+    ) : null,
     handlers: {
       onMouseEnter: show,
       onMouseLeave: hide,
@@ -145,6 +112,7 @@ export function TooltipButton({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const show = (target: HTMLElement) => {
+    prepare();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setAnchor(target.getBoundingClientRect()), DELAY);
   };
@@ -186,7 +154,11 @@ export function TooltipButton({
       }}
     >
       {props.children}
-      {anchor ? <Tooltip text={label} shortcut={shortcut ?? null} anchor={anchor} /> : null}
+      {anchor ? (
+        <Suspense fallback={null}>
+          <Tooltip text={label} shortcut={shortcut ?? null} anchor={anchor} />
+        </Suspense>
+      ) : null}
     </button>
   );
 }

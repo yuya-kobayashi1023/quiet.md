@@ -1,0 +1,178 @@
+/*
+ * 比べる画面（ADR-038 §2、ADR-037 §4）。
+ * Editor の場所（.workspace のグリッド）の同じ升目に重ね、不透明な背景で下の pane を覆う。
+ * 下の pane は外さず、隠しもしない（inert にするだけ）。visibility や display で隠すと、CodeMirror が
+ * 見えなくなったと判断して測り直し、閉じたときにスクロール位置がずれる（AC-R-5。docs/knowledge/compare-view-overlay.md）。
+ */
+/* 重ねるには、下の pane も升目を明示する（自動配置は重ならない升目を探して列を増やしてしまう）。 */
+.workspace[data-comparing] > * {
+  grid-row: 1;
+  grid-column: 1;
+}
+.workspace[data-comparing][data-mode="split"] > .preview-pane {
+  grid-column: 2;
+}
+.workspace[data-comparing] > .compare {
+  grid-column: 1 / -1;
+}
+
+.compare {
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--canvas);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--overlay) 28%, transparent);
+  outline: none;
+  /* 出入りは小さな位置の移動だけ。全画面のフェードは使わない（AC-R-8）。 */
+  animation: compare-enter var(--duration-flyout) var(--ease, ease-out);
+}
+
+@keyframes compare-enter {
+  from {
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compare {
+    animation: none;
+  }
+}
+
+.compare-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.compare-title {
+  flex: 1 1 280px;
+  margin: 0;
+  color: var(--text-primary);
+  font: 500 14px/1.5 var(--font-ui);
+}
+
+.compare-summary {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.compare-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.compare-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 13px/1.5 var(--font-ui);
+}
+
+.compare-actions button:hover {
+  background: var(--selected);
+  color: var(--text-primary);
+}
+
+.compare-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.compare-body .cm-editor {
+  width: min(var(--editor-column), calc(100% - 64px));
+  margin: 0 auto;
+  padding: 24px 0 30vh;
+  background: transparent;
+  color: var(--text-prose);
+  font-family: var(--font-prose);
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.compare-body .cm-editor.cm-focused {
+  outline: none;
+}
+
+.compare-body .cm-content {
+  padding: 0;
+}
+
+/* 違う行: 背景色に加えて、行頭の − / + と、比べる版のラベルで示す（色だけに頼らない）。 */
+.compare-line {
+  position: relative;
+  padding-left: 28px;
+}
+
+.compare-line::before {
+  content: attr(data-sign);
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  user-select: none;
+}
+
+.compare-line--mine {
+  background: var(--diff-mine-bg);
+}
+
+.compare-line--theirs {
+  background: var(--diff-theirs-bg);
+}
+
+.compare-line--theirs::after {
+  content: attr(data-label);
+  margin-left: 12px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font: 11px/1.6 var(--font-ui);
+  user-select: none;
+}
+
+/* 行の中の違う文字: 背景に加えて下線（Light では背景の差が小さいため。AUTO-131）。 */
+.compare-mark {
+  border-radius: 2px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.compare-mark--mine {
+  background: var(--diff-mine-mark);
+}
+
+.compare-mark--theirs {
+  background: var(--diff-theirs-mark);
+}
+
+.compare-fold {
+  display: block;
+  width: 100%;
+  margin: 4px 0;
+  padding: 2px 0;
+  border: 0;
+  border-block: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font: 12px/1.6 var(--font-ui);
+  text-align: center;
+}
+
+.compare-fold:hover {
+  color: var(--text-primary);
+}

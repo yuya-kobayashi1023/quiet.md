@@ -6,6 +6,7 @@ pub mod document;
 pub mod system;
 pub mod workspace;
 
+use crate::history::History;
 use crate::launch::OpenTarget;
 use crate::watcher::{SelfWrites, WorkspaceWatcher};
 use std::collections::HashMap;
@@ -25,6 +26,7 @@ pub struct WindowState {
     workspace: Arc<Mutex<Option<Workspace>>>,
     allowed_files: Arc<Mutex<Vec<PathBuf>>>,
     self_writes: Arc<SelfWrites>,
+    history: Arc<History>,
 }
 
 /// IPC の引数で他の Window を指定できないよう、呼び出し元から解決する。
@@ -41,6 +43,8 @@ pub struct AppState {
     windows: Mutex<HashMap<String, WindowState>>,
     // 同じ Workspace を複数窓で開けるため、自己保存はプロセス単位で抑制する（U-021）。
     self_writes: Arc<SelfWrites>,
+    /// 変更履歴（ADR-037）。全 Window で 1 つ。
+    history: Arc<History>,
     /// 起動時に渡された対象。Frontend が初期化時に 1 度だけ引き取る（ADR-013）。
     pub pending_open: Mutex<Option<OpenTarget>>,
     /// どの Window がどの文書を開いているか。同一ファイル 1 Window の判定に使う（U-021）。
@@ -62,6 +66,7 @@ impl AppState {
             .entry(label.to_owned())
             .or_insert_with(|| WindowState {
                 self_writes: Arc::clone(&self.self_writes),
+                history: Arc::clone(&self.history),
                 ..WindowState::default()
             })
             .clone())
@@ -89,13 +94,37 @@ impl AppState {
      * Window と文書の対応（U-021）
      * ------------------------------------------------------------ */
 
+    pub fn history(&self) -> Arc<History> {
+        Arc::clone(&self.history)
+    }
+
     /// Window が今どの文書を開いているかを記録する。None で登録を外す。
+    ///
+    /// 前の文書から離れたら、最後に保存した内容を変更履歴に残す（ADR-037 §1 の 3）。
+    /// 文書の切り替え・閉じる・終了はどれもここを通る（Frontend は開いている文書が
+    /// 変わるたびに `register_document_window` を呼び、Window を閉じると `forget_window` が呼ばれる）。
     pub fn set_window_document(&self, label: &str, path: Option<PathBuf>) {
+        let mut left = Vec::new();
         if let Ok(mut windows) = self.document_windows.lock() {
-            windows.retain(|(l, _)| l != label);
+            windows.retain(|(l, previous)| {
+                if l != label {
+                    return true;
+                }
+                let same = path
+                    .as_deref()
+                    .is_some_and(|p| crate::filesystem::paths::same_path(p, previous));
+                if !same {
+                    left.push(previous.clone());
+                }
+                false
+            });
             if let Some(path) = path {
                 windows.push((label.to_string(), path));
             }
+        }
+        // ディスクを読むので lock の外で行う。
+        for previous in left {
+            self.history.on_leave(&previous, &self.self_writes);
         }
     }
 
@@ -265,5 +294,52 @@ mod tests {
 
         assert_eq!(state.focus_order(), ["main"]);
         assert_eq!(state.window_for_document(&note), None);
+    }
+
+    /// AC-S-3: 文書の切り替えと Window を閉じる（終了を含む）ときに、最後に保存した内容を版として残す。
+    /// 同じ文書の登録し直しでは残さない。
+    #[test]
+    fn ac_s_3_leaving_a_document_keeps_its_last_save() {
+        use crate::history::{self, Limits, Trigger};
+
+        let base = std::env::temp_dir().join(format!("quiet-history-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.join(history::HISTORY_DIR);
+        let state = AppState {
+            history: Arc::new(History::new(
+                root.clone(),
+                Arc::new(|| 1_800_000_000_000_u64),
+                Limits::DEFAULT,
+            )),
+            ..AppState::default()
+        };
+        let a = base.join("a.md");
+        let b = base.join("b.md");
+        for (path, text) in [(&a, "saved a"), (&b, "saved b")] {
+            std::fs::write(path, text).unwrap();
+            state
+                .self_writes
+                .record(path, &crate::filesystem::hash_bytes(text.as_bytes()));
+        }
+        let leaves = |path: &Path| -> Vec<Trigger> {
+            history::list_versions(&history::document_dir(&root, path))
+                .iter()
+                .map(|v| v.trigger)
+                .collect()
+        };
+
+        state.set_window_document("main", Some(a.clone()));
+        state.set_window_document("main", Some(a.clone()));
+        assert!(leaves(&a).is_empty());
+
+        state.set_window_document("main", Some(b.clone()));
+        assert_eq!(leaves(&a), vec![Trigger::Leave]);
+        assert!(leaves(&b).is_empty());
+
+        state.forget_window("main");
+        assert_eq!(leaves(&b), vec![Trigger::Leave]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -68,7 +68,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 状態: 有効
 - 場所: `scripts/check-drift.mjs`, `scripts/check-drift.mjs::通知の統一ルール（ADR-036 §3）`, `npm run check:drift`, `.github/workflows/ci.yml#frontend`, `scripts/bump-version.mjs`, `.specs/quality/acceptance-criteria.md`, `scripts/test-exceptions.json`, `scripts/notification-exceptions.json`
 - 監査 7・8 での拡張: package-lock.json は最上位と `packages[""]` の両方を見る。テストの無効化を AST（JS/TS）と属性の字句解析（Rust）で検出する: `skip` / `only` / `todo` / `fixme` / `skipIf` / `runIf` / `fails` / `fail` の呼び出しと取り出し（`ctx.skip()`・`testInfo.fixme()`・別名・`extend` した test を含む）、options の許可外キー（`{ skip: true }` など。許すのは timeout / retry / repeats / concurrent / sequential / tag / annotation だけ）と静的に読めない options、条件つきの登録（if・三項・`&&`）、本体の途中の return、空本体・本体なし・空の `each`、Rust の `#[ignore]`・`cfg_attr(…, ignore)`・テストや所属 mod に付いた `cfg(test)` 以外の cfg・`Ok(())` だけの本体・Cargo.toml の `test = false` など。必須の npm script（check・test ほか）は中身ごと固定し pre/post フックも禁じる。vitest.config.ts と Playwright 設定は許可したキーだけを認め、include と testDir を固定する。CI・E2E・Release の必須 run の順序・実行条件・shell を照合する（回帰テストは G-040）
-- ADR-036 §3 での拡張: `src/`（`*.test.ts(x)` を除く）を `parseSync` AST で走査し、(1) `alert` / `confirm` / `prompt` 呼び出し禁止、(2) `showToast` の静的オブジェクトリテラル 1 引数・静的文字列 `urgency` 必須化、(3) `direct_response_exception` の固定 2 箇所許可リスト（`src/app/App.tsx` の `onPdfDone`・`showReadingTime`）、(4) `legacy_info_only` の縮小専用許可台帳（`scripts/notification-exceptions.json`）との 1 対 1 照合および未使用・欠損検出、(5) `actions` の無い `action_required` の通常完了経路への配置禁止、(6) 許可一覧外ファイルでの `role="alert"` / `role="status"` / `aria-live` / `<dialog>` 無断新設禁止、を検査する（回帰テストは G-040）。PR #92（#87 のレビュー指摘）で、(5) を if / else・三項の条件の向き（真で失敗か偽で失敗か）で判定し直して else 節・`if (!(...))` の任意分岐・`if (error) return` 後の成功経路・`.then(成功).catch()` を通さないようにし、(7) `showToast` の別名（代入・分割代入・別キーのプロパティ・`call`/`apply`/`bind`・`ShowToast` 型の別名）と `setToast` の直呼び・持ち出しの禁止、(8) スプレッド属性や変数経由のオブジェクトの `role` / `aria-live` の検出、を足した。インラインエラーの `role="alert"`（ADR-036 §2.2(B)）は、ファイル全体ではなく「ファイル＋静的 className」の要素単位の許可一覧（`.title-error`・`.metadata-error`）で許す
+- ADR-036 §3 での拡張: `src/`（`*.test.ts(x)` を除く）を `parseSync` AST で走査し、(1) `alert` / `confirm` / `prompt` 呼び出し禁止、(2) `showToast` の静的オブジェクトリテラル 1 引数・静的文字列 `urgency` 必須化、(3) `direct_response_exception` の固定 2 箇所許可リスト（`src/features/preview/PrintSheet.tsx` の `notifyPdfDone`・`src/app/AppCommandPalette.tsx` の `showReadingTime`。PR #95 で Entry JS を軽くするため App.tsx から遅延読み込みのモジュールへ移した）、(4) `legacy_info_only` の縮小専用許可台帳（`scripts/notification-exceptions.json`）との 1 対 1 照合および未使用・欠損検出、(5) `actions` の無い `action_required` の通常完了経路への配置禁止、(6) 許可一覧外ファイルでの `role="alert"` / `role="status"` / `aria-live` / `<dialog>` 無断新設禁止、を検査する（回帰テストは G-040）。PR #92（#87 のレビュー指摘）で、(5) を if / else・三項の条件の向き（真で失敗か偽で失敗か）で判定し直して else 節・`if (!(...))` の任意分岐・`if (error) return` 後の成功経路・`.then(成功).catch()` を通さないようにし、(7) `showToast` の別名（代入・分割代入・別キーのプロパティ・`call`/`apply`/`bind`・`ShowToast` 型の別名）と `setToast` の直呼び・持ち出しの禁止、(8) スプレッド属性や変数経由のオブジェクトの `role` / `aria-live` の検出、を足した。インラインエラーの `role="alert"`（ADR-036 §2.2(B)）は、ファイル全体ではなく「ファイル＋静的 className」の要素単位の許可一覧（`.title-error`・`.metadata-error`）で許す
 - 例外: テスト無効化の正当な例外は `scripts/test-exceptions.json` に `{ file, rule, target, why }` で、ADR-036 の段階移行中の `legacy_info_only` 例外は `scripts/notification-exceptions.json` に `{ file, message, why }` で書く。why の無い例外と使われなくなった例外は誤りとして報告する
 - 防ぐもの: ADR 番号の重複（ファイル名と見出し）、バージョン表記の不一致（README / package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock）、Node のメジャー版の不一致（.nvmrc / engines / workflow の node-version）、台帳と実体のずれ（G-003 自身が台帳を読む）、受け入れ基準とテストのずれ（各項目の ID の形と重複、状態の書き忘れ、`[x]` の根拠のテストの実在、E2E の根拠のテスト名にその ID が入っていること、テスト名の AC ID が実在する項目を指すこと）、ADR-036 の通知統一ルール違反（過剰 Toast の追加、動的 urgency によるすり抜け、明示例外の無断増加、ブラウザ標準ダイアログや別製通知 UI の無断新設、移行例外の消し忘れ）。`bump-version.mjs` は書き込み後に同じ check-drift を実行し、ずれが残れば失敗する（bump の対象漏れをリリース前に止める）
 - きっかけ: PR #34（ADR 重複と README のバージョン表記）、PR #41（Node 指定）、PR #44（bump-version が README を更新せず check:drift が落ちた。README を対象に加え、bump 後の実行を追加）。台帳との照合は本台帳の導入 PR（#43）。受け入れ基準の照合は PR #57（項目の途中挿入で番号がずれ、E2E のテスト名の B・D 節の ID が別の項目を指していた。チェックボックスも全項目が空のまま放置されていた）。通知の統一ルール AST 検査は ADR-036（PR #87）、その抜け道の封鎖は PR #87 のレビュー指摘（PR #92）
@@ -148,9 +148,9 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 種類: スクリプト
 - 状態: 有効
 - 場所: `scripts/check-bundle-size.mjs`, `npm run check:bundle`, `.github/workflows/ci.yml#frontend`
-- 防ぐもの: 本番バンドルの肥大化。`dist/` の Entry JS・初期 JS 合計・初期 CSS・最大 JS チャンクの raw バイトが上限を超えたら、原因チャンクを出して CI を落とす（`npm run build` のあとに実行）
-- きっかけ: PR #35（チャンク分割とファビコンの修正。サイズの上限もチェックも入れていなかった）と、v0.1.9 のバンドル監査を受けた PR #42（上限チェックの導入）
-- 意図: 上限は v0.1.9 の実測値（Entry JS 96.55 kB / 初期 JS 829.40 kB / 初期 CSS 27.86 kB / 最大チャンク 338.82 kB）に約 11〜16% の余裕を足した値（`BUDGETS`。Entry JS 112 kB（+16.0%。#76 の修正後の実測 111.47 kB で 110 kB を超えたため上げた）/ 初期 JS 920 kB（+10.9%）/ 初期 CSS 32 kB（+14.8%）/ 最大チャンク 385 kB（+13.6%））。判定は圧縮実装で揺れない raw バイトで行う。依存の追加などで正当に超える場合は、理由を PR に書いて `BUDGETS` を上げる。消してよい条件は無い
+- 防ぐもの: 本番バンドルの肥大化。`dist/` の Entry JS・初期 JS 合計・初期 CSS・最大 JS チャンクの raw バイトが上限を超えたら、原因チャンクを出して CI を落とす（`npm run build` のあとに実行）。Entry JS は entry script に、modulepreload される app のチャンク（`vite.config.ts` の `codeSplitting.groups` の vendor と rolldown-runtime 以外）を足した「起動時に読むアプリ自身のコード」で測る。Rolldown が起動時と遅延チャンクで共有するモジュール（`errors.ts` など）を entry から別チャンクへ出すと、entry script だけでは起動時のコードが減っていないのに数字だけが下がるため（PR #95）
+- きっかけ: PR #35（チャンク分割とファビコンの修正。サイズの上限もチェックも入れていなかった）と、v0.1.9 のバンドル監査を受けた PR #42（上限チェックの導入）。PR #95（Entry JS が上限 112 kB まで 0.1 kB を切り、遅延読み込みで 98.6 kB へ下げて上限を 110 kB に戻した）
+- 意図: 上限は v0.1.9 の実測値（Entry JS 96.55 kB / 初期 JS 829.40 kB / 初期 CSS 27.86 kB / 最大チャンク 338.82 kB）に約 11〜16% の余裕を足した値（`BUDGETS`。Entry JS 110 kB（+13.9%。#76 の修正後に 111.47 kB で超えたため一度 112 kB に上げたが、PR #95 で起動時に要らない画面と操作を遅延読み込みへ移し、実測 98.6 kB（上限の 89.6%）にして 110 kB に戻した。規則は `docs/knowledge/lazy-loading-entry-budget.md`）/ 初期 JS 920 kB（+10.9%）/ 初期 CSS 32 kB（+14.8%）/ 最大チャンク 385 kB（+13.6%））。判定は圧縮実装で揺れない raw バイトで行う。依存の追加などで正当に超える場合は、理由を PR に書いて `BUDGETS` を上げる。消してよい条件は無い
 - 決定論的: はい
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
@@ -319,6 +319,28 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 決定論的: はい（Rust・Vitest は外部要因なし。実アプリ E2E は watcher の通知を poll で待つ）
 - 最終棚卸し: 2026-12-16
 - 統合・削除候補: なし
+
+### G-060 Quiet が上書きする前の内容を変更履歴に必ず残す
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`, `src-tauri/src/history/mod.rs::fn ac_s_2_before_overwrite_names_open_and_external`, `src-tauri/src/history/mod.rs::fn ac_s_13_failed_relocate_keeps_the_old_history`, `src-tauri/src/history/mod.rs::fn ac_s_6_prune_all_touches_only_history_and_drops_stale_orphans`
+- 防ぐもの: 保存 command が、開いたときの内容や外で変更された内容（Quiet の書いていない内容）を版に残さずに上書きすること。版が BOM・改行コードを変えて残ること。Rename の付け替えに失敗して旧い履歴を失うこと。掃除が `history/` の外（原本・`recovery/`）や書きかけの一時ファイルに触れること
+- きっかけ: PR #91（v0.3.0 PR2 履歴の記録。ADR-037「Quiet が上書きした内容は、必ず履歴にある」）
+- 意図: 「上書きの前」の判定は Frontend の経路ごと（autosave・Ctrl+S・競合の解消・終了時の保存）に呼び分けると漏れるので、保存 command の中に置いた（ADR-037 §1）。その位置から外れたり、自分の書いた内容の判定（`SelfWrites::last_written`）が変わったりしたら、ここで止まる。時刻は注入した時計で固定する。履歴の機能を廃止するまで残す
+- 決定論的: はい（時刻は注入。一時ディレクトリだけを使う）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
+
+### G-061 変更履歴の失敗で原本の保存を止めない
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn ac_s_12_history_failure_does_not_stop_saving`, `src-tauri/src/history/mod.rs::fn ac_s_12_history_failure_is_recorded_not_raised`
+- 防ぐもの: App Data の `history/` に書けない（場所がファイルで塞がれている・権限・容量）とき、保存 command がエラーを返して原本へ保存できなくなること。失敗が記録されず、一覧の先頭に出す材料が無くなること
+- きっかけ: PR #91（ADR-037 §6「版を書くのに失敗しても、原本の保存は止めない」）
+- 意図: 履歴は補助機能で、原本は無事なので ADR-036 の「データが失われそう」に当たらない。補助側の故障で主機能を止めない向きを固定する（G-025 の recovery と同じ向き）。競合の解消で外部の版を残せないときは上書きしない例外（ADR-038 §3）は PR4 で別に入れるので、そのときはこのガードと矛盾しないよう経路を分けて確かめる
+- 決定論的: はい
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: G-025（recovery の失敗で保存を止めない）と向きが同じ。棚卸しで「補助機能の失敗で保存を止めない」1 項目へ統合を検討してよい
 
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト

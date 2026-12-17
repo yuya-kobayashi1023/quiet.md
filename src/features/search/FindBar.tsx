@@ -13,7 +13,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorView } from "@codemirror/view";
 import { findMatches } from "@/domain/document/find";
 import { EditorSelection } from "@codemirror/state";
-import { ArrowDownIcon, ArrowUpIcon, CloseIcon } from "@/ui/components/icons";
+import { ArrowDownIcon, ArrowUpIcon } from "@/ui/components/deferred-icons";
+import { CloseIcon } from "@/ui/components/icons";
 import { whenNotComposing } from "@/ui/ime";
 import "./find.css";
 
