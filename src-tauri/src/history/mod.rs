@@ -778,7 +778,7 @@ impl History {
             Err(e) => {
                 // 本文はログに出さない（NFR §11）。パスと種別までに留める。
                 log::warn!(
-                    "変更履歴の版を残せませんでした（原本の保存は続けます）: {} ({}): {e}",
+                    "変更履歴の版を残せませんでした: {} ({}): {e}",
                     doc.display(),
                     trigger.as_str()
                 );
@@ -817,6 +817,10 @@ impl History {
         doc: &Path,
         current: &[u8],
     ) -> std::result::Result<(), ExternalNotKept> {
+        // 上限は置き場所より先に見る。置き場所が無くても、大きすぎる版は再試行しても残せないことを返す。
+        if current.len() as u64 > self.limits.max_version_bytes {
+            return Err(ExternalNotKept::TooLarge);
+        }
         match self.keep(doc, current, Trigger::External) {
             Some(Outcome::Recorded(_)) | Some(Outcome::Unchanged) => Ok(()),
             Some(Outcome::TooLarge) => Err(ExternalNotKept::TooLarge),

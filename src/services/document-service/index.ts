@@ -106,6 +106,8 @@ export class DocumentService {
   private openRequest = 0;
   private reloadRequest = 0;
   private lastNotification: { revision: DiskRevision } | null = null;
+  /** 競合の解消で外部の版 B に対して保存している間だけ持つ（ADR-038 §3）。B の重複通知を見分ける。 */
+  private resolving: { path: string; revision: DiskRevision } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -559,6 +561,13 @@ export class DocumentService {
           incoming: null,
           session: { ...backup.session, saveState: "dirty", problem: null },
         }));
+        // 基準版は A のまま、解消中の外部の版 B を別に覚える。incoming を消したあとに届く B の重複通知を
+        // A と比べて新しい変更と誤り、保存の結果（成功・記録失敗の理由）を競合で覆わないようにする。
+        const resolving = { path: backup.session.path, revision: backup.revision };
+        this.resolving = resolving;
+        return this.performSave(backup).finally(() => {
+          if (this.resolving === resolving) this.resolving = null;
+        });
       }
       return this.performSave(backup);
     };
@@ -745,6 +754,8 @@ export class DocumentService {
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
     if (known?.contentHash === revision.contentHash) return;
+    // 競合の解消で B に対して保存している間の B の重複通知。新しい C は下で競合にする。
+    if (this.resolving?.path === path && this.resolving.revision.contentHash === revision.contentHash) return;
     // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
     if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 

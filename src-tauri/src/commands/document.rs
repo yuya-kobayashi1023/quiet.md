@@ -519,6 +519,20 @@ mod tests {
                 Err(NativeError::ExternalTooLarge { .. })
             ));
             assert_eq!(std::fs::read(&note).unwrap(), b"# large B\n");
+
+            // 履歴の置き場所が無くても、上限を超える版は TooLarge（再試行を出さない）にする。
+            let huge = vec![b'a'; (Limits::DEFAULT.max_version_bytes + 1) as usize];
+            let big = fx.note("big.md", &huge);
+            let none = WindowState {
+                history: Arc::new(History::default()),
+                ..fx.state.clone()
+            };
+            let b = filesystem::current_revision(&big).unwrap();
+            assert!(matches!(
+                keep_mine(&none, &big, b),
+                Err(NativeError::ExternalTooLarge { .. })
+            ));
+            assert_eq!(std::fs::read(&big).unwrap(), huge);
         }
 
         /// AC-T-8: B に対してだけ書く。B のあとに届いた C は、記録も上書きもしない（競合のまま）。
