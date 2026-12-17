@@ -499,7 +499,9 @@ fn document_dirs(root: &Path) -> Vec<PathBuf> {
 /// 全文書をまたいで、合計が `max_total_bytes` を超える分を最も古い版から消す。
 ///
 /// 消せなかった版（ほかのプロセスが開いている等）は数から引かず、次に古い版へ進む。
-/// `protect` の版（今残したばかりの版）は消さない。版の無くなった鍵のディレクトリは残し、
+/// `protect` の版（今残したばかりの版）と、それより新しい版は消さない（`protect` の版に着いたら止める）。
+/// 新しい版は、その版を残した依頼がこのあと上限を当てる。古い依頼が後から届いた版を消さないため。
+/// 版の無くなった鍵のディレクトリは残し、
 /// その文書の次の掃除か起動後の掃除で消す（記録と同時に走っても持ち主の記録を消さないため）。
 pub fn enforce_total_size(root: &Path, max_total_bytes: u64, protect: &HashSet<PathBuf>) {
     let mut all: Vec<Version> = document_dirs(root)
@@ -516,7 +518,7 @@ pub fn enforce_total_size(root: &Path, max_total_bytes: u64, protect: &HashSet<P
             break;
         }
         if protect.contains(&v.file) {
-            continue;
+            break;
         }
         if remove_version(&v.file) {
             total = total.saturating_sub(v.size);
@@ -1635,6 +1637,35 @@ mod tests {
 
         assert!(list_versions(&document_dir(&root, a)).is_empty());
         assert_eq!(list_versions(&document_dir(&root, b)).len(), 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// 全体の上限: 古い依頼（a を残した）が、そのあと残された版（b）を消さない。b の依頼で a が消える。
+    #[test]
+    fn total_size_cap_does_not_remove_versions_newer_than_the_protected_one() {
+        let root = temp_dir("total-newer");
+        let limits = Limits::DEFAULT;
+        let Outcome::Recorded(a) =
+            record(&root, Path::new("C:/notes/a.md"), b"aaaa", Trigger::Save, T0, &limits).unwrap()
+        else {
+            panic!("not recorded");
+        };
+        let Outcome::Recorded(b) = record(
+            &root,
+            Path::new("C:/notes/b.md"),
+            b"bbbb",
+            Trigger::Save,
+            T0 + 1,
+            &limits,
+        )
+        .unwrap() else {
+            panic!("not recorded");
+        };
+
+        enforce_total_size(&root, 4, &HashSet::from([a.clone()]));
+        assert!(a.is_file() && b.is_file());
+        enforce_total_size(&root, 4, &HashSet::from([b.clone()]));
+        assert!(!a.is_file() && b.is_file());
         let _ = std::fs::remove_dir_all(root);
     }
 
