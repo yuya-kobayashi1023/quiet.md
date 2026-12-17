@@ -344,7 +344,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 v0.3.0 以降の機能追加で、静かさが崩れていないことを確かめる基準。機能ごとの節（S・T など）とは別に、版ごとに全体へかける。
 「ふだんの画面」は、Write モード・clean・問題なし・Popover / Palette / Find bar を閉じた状態をいう。
 
-- [ ] AC-R-1 ふだんの画面に常に見えている操作要素（ボタン・入力・リンク）とその並びが、許可した一覧と一致する。新しい常設 UI を足すには一覧の更新（ADR か IMPLEMENTATION-DECISIONS の行）が要る — 未実装
+- [ ] AC-R-1 ふだんの画面に常に見えている操作要素（ボタン・入力・リンク）とその並びが、許可した一覧と一致する。新しい常設 UI を足すには一覧の更新（ADR か IMPLEMENTATION-DECISIONS の行）が要る。この照合は v0.3.0 の本番の入口（PR5・PR6）より先に入れる — 未実装
 - [ ] AC-R-2 設定項目の一覧が、許可した一覧と一致する。v0.3.0 で増える設定項目は 0 — 未実装
 - [ ] AC-R-3 v0.3.0 の機能（変更履歴・競合の差分）は、ふだんの画面に何も出さない。版を残す・掃除する・履歴を書けないときも、Toast・banner・点・Status bar の表示が出ない — 未実装
 - [ ] AC-R-4 v0.3.0 の機能の入口は Command Palette・Context Menu・既存の Inline banner の中だけにある（AGENTS.md §4 の 1〜3） — 未実装
@@ -362,13 +362,13 @@ v0.3.0 以降の機能追加で、静かさが崩れていないことを確か�
 - [x] AC-S-3 文書の切り替え・閉じる・終了・Rename・Archive の前に、最後に保存した内容が最新の版と違えば版を残す — 根拠: `src-tauri/src/commands/mod.rs::fn ac_s_3_leaving_a_document_keeps_its_last_save`, `src-tauri/src/history/mod.rs::fn ac_s_3_leave_keeps_only_what_quiet_last_saved`, `src-tauri/src/commands/document.rs::fn ac_s_13_rename_keeps_last_save_and_moves_history`, `src-tauri/src/commands/document.rs::fn ac_s_3_archive_keeps_last_save_under_the_same_key`
 - [x] AC-S-4 版は App Data の `history/` にだけ置き、Workspace（原本のフォルダと `.quiet/`）にはファイルを足さない — 根拠: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`
 - [ ] AC-S-5 版はディスクのバイト列のまま残し、戻したあとに保存した原本は BOM と改行コードが版と同じ — 未実装
-- [x] AC-S-6 30 日・1 文書 100 版・全体 200 MB・1 版 10 MB の上限と、24 時間より古い版の 1 日 1 版への間引きを守る。`external` と `restore` の版は間引かない。掃除で原本と `recovery/` に触れない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_6_oversized_version_is_not_kept`, `src-tauri/src/history/mod.rs::fn ac_s_6_versions_older_than_thirty_days_before_the_latest_are_removed`, `src-tauri/src/history/mod.rs::fn ac_s_6_old_versions_are_thinned_to_one_per_day_except_external_and_restore`, `src-tauri/src/history/mod.rs::fn ac_s_6_each_document_keeps_at_most_the_newest_hundred`, `src-tauri/src/history/mod.rs::fn ac_s_6_total_size_cap_removes_the_oldest_across_documents`, `src-tauri/src/history/mod.rs::fn ac_s_6_prune_all_touches_only_history_and_drops_stale_orphans`
+- [x] AC-S-6 30 日・1 文書 100 版・全体 200 MB・1 版 10 MB の上限と、24 時間より古い版の 1 日 1 版への間引きを守る。`external` と `restore` の版は、最新の版と同じ内容（重複）でも書き、間引かない。再現条件: 外のツールが原本を最新の `save` 版と同じ内容に戻す →「自分の変更を残す」→ その日のうちに保存を続ける → 24 時間後の間引きのあとも、外部の版が `external` として一覧にある。掃除で原本と `recovery/` に触れない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_6_external_and_restore_are_kept_even_when_duplicate`, `src-tauri/src/history/mod.rs::fn ac_s_6_oversized_version_is_not_kept`, `src-tauri/src/history/mod.rs::fn ac_s_6_versions_older_than_thirty_days_before_the_latest_are_removed`, `src-tauri/src/history/mod.rs::fn ac_s_6_old_versions_are_thinned_to_one_per_day_except_external_and_restore`, `src-tauri/src/history/mod.rs::fn ac_s_6_each_document_keeps_at_most_the_newest_hundred`, `src-tauri/src/history/mod.rs::fn ac_s_6_total_size_cap_removes_the_oldest_across_documents`, `src-tauri/src/history/mod.rs::fn ac_s_6_prune_all_touches_only_history_and_drops_stale_orphans`
 - [ ] AC-S-7 Command Palette と Sidebar の行の Context Menu の「変更履歴…」から、版の一覧（いつ・きっかけ・字数の差）を新しい順に開ける。`recovery/discarded/` の退避も「保存されなかった変更（破棄）」として並ぶ — 未実装
 - [ ] AC-S-8 一覧で選んだ版を、Editor の場所で今の内容と比べられる。比べる画面は読み取り専用で、文字を選んでコピーできる — 未実装
-- [ ] AC-S-9 「この版に戻す」を選ぶまで原本は変わらない。選ぶと今の内容を `restore` の版として残してから、版の本文を Editor に 1 回の変更として入れ、通常の autosave で保存する。`Ctrl+Z` で戻す前の本文に戻る — 未実装
-- [ ] AC-S-10 比べる画面で、かたまりごとに「この部分を戻す」を選べ、結果は AC-S-9 と同じ流れで保存される — 未実装
+- [ ] AC-S-9 「この版に戻す」を選ぶまで原本は変わらない。選ぶと今の内容を `restore` の版として残してから、版の本文を Editor に 1 回の変更として入れ、通常の autosave で保存する。`Ctrl+Z` で戻す前の本文に戻る。今の内容を残せなければ戻さず、原本も Editor も変わらない。全体を戻すときは文書の BOM の有無と改行コードも版の値に替え、版と今の内容が BOM・改行コードだけ違う（本文が同じ）ときも dirty になって保存され、原本が版のバイト列どおりになる — 未実装
+- [ ] AC-S-10 比べる画面で、かたまりごとに「この部分を戻す」を選べ、結果は AC-S-9 と同じ流れ（今の内容を先に残し、残せなければ戻さない）で保存される — 未実装
 - [ ] AC-S-11 `conflict` / `missing` / `recovered` / `save_error` の間は「戻す」が無効で、理由が見出しに出る。dirty の間に戻すときは先に保存し、保存に失敗したら戻さない — 未実装
-- [ ] AC-S-12 版を書けない・読めないときも、原本の保存は止まらず、ほかの版と原本に触れない。失敗は一覧の先頭にだけ出る — 未実装
+- [ ] AC-S-12 版を書けない・読めないときも、原本の保存は止まらず、ほかの版と原本に触れない。失敗は一覧の先頭にだけ出る（例外: 戻す前の退避の失敗は AC-S-9 のとおり戻さない） — 未実装
 - [x] AC-S-13 Quiet の中で Rename・Archive した文書の履歴は、新しいパスで開ける。付け替えに失敗しても旧い履歴は消えない — 根拠: `src-tauri/src/history/mod.rs::fn ac_s_13_relocate_moves_versions_to_the_new_key`, `src-tauri/src/history/mod.rs::fn ac_s_13_failed_relocate_keeps_the_old_history`, `src-tauri/src/commands/document.rs::fn ac_s_13_rename_keeps_last_save_and_moves_history`
 - [x] AC-S-14 recovery snapshot の挙動（4 秒の snapshot、正常 save で消す、断っても退避する。ADR-035）は変わらず、snapshot は版にならない — 根拠: `src-tauri/src/commands/document.rs::fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first`
 
@@ -380,12 +380,13 @@ v0.3.0 以降の機能追加で、静かさが崩れていないことを確か�
 - [ ] AC-T-2 差分は、自分の版を基準にした 1 列で、行のかたまりごとに示し、変わった行の中は文字単位で強調する。日本語の 1 文字の違いも示す — 未実装
 - [ ] AC-T-3 違いは背景色に加えて色に頼らない印（`+` / `−` やラベル）でも示す。違いの無い長い範囲は前後 3 行を残して折りたたむ — 未実装
 - [ ] AC-T-4 開いた直後はすべてのかたまりが「自分」。かたまりごとに「自分 / 外部」を、ボタンとキーボード（`Alt+↑` / `Alt+↓`、`Enter`）で切り替えられる。「すべて自分の版」「すべて外部の版」もある — 未実装
-- [ ] AC-T-5 「この内容で決める」を押すまで原本は変わらない。押すと、外部の版を履歴に残してから、選んだ結果を Editor に入れて通常の保存で書く — 未実装
-- [ ] AC-T-6 「自分の変更を残す」と部分的な取り込みでは、上書きの直前に外部の版を履歴に残す。残せなければ上書きせず競合のままにし、その理由と「それでも自分の変更を残す」「コピーを保存…」を banner に出す — 未実装
-- [ ] AC-T-7 「外部の版にする」（「ディスクから再読込」を含む）では、自分の本文を `recovery/discarded/` へ退避し、変更履歴の一覧から取り出せる — 未実装
-- [ ] AC-T-8 比べている間に外部の版が再び変わったら、決めても書かず、差分を作り直して「もう一度選んでください」と出す — 未実装
+- [ ] AC-T-5 「この内容で決める」を押すまで原本は変わらない。部分的な取り込みでは、自分の本文を `discarded/` へ退避し、保存 command が外部の版 B を履歴に `external` として記録してから同じ command の中で結果を原本に書き（`expected_revision = B`）、それが成功してから結果を Editor に入れる。退避・記録・書き込みのどれかが失敗したら原本も Editor も変えず競合のまま — 未実装
+- [ ] AC-T-6 「自分の変更を残す」では、上書きの直前に外部の版を履歴に残す。記録と上書きは同じ保存 command の中で行う。残せなければ上書きせず競合のままにし、その理由と「差分を見る」「もう一度試す」「ディスクから再読込」「コピーを保存…」を banner に出す。控えなしで上書きする操作は無い。外部の版が 10 MB を超えるときは「もう一度試す」を出さず、再試行も失敗するときも競合のまま — 未実装
+- [ ] AC-T-7 「外部の版にする」（「ディスクから再読込」・比べる画面の「すべて外部の版」）は再読み込みだけで行い、原本を書かない。読み直す前に自分の本文を `recovery/discarded/` へ退避し、退避に失敗したら読み直さない。退避した本文は変更履歴の一覧から取り出せる（`discarded/` は全文書で最新 50 件まで。ADR-035）。比べる画面の「すべて外部の版」で読んだ内容が B でなければ Editor に入れず、AC-T-8 と同じく作り直して選び直させる — 未実装
+- [ ] AC-T-8 比べ始めたときの外部の版（B）を固定し、決めるときは B に対してだけ書く。再現条件: dirty の文書で外部変更 B → 「差分を見る」→ 比べている間に外部変更 C → 「この内容で決める」（または「すべて自分の版」「すべて外部の版」）。このとき C を上書きせず、差分を C で作り直して「もう一度選んでください」と出す。退避の書き込み中にディスクが変わった場合も同じ — 未実装
 - [ ] AC-T-9 「閉じる」は何も決めずに Editor に戻り、競合の banner は残り、autosave は止まったまま — 未実装
 - [ ] AC-T-10 IME の変換中は比べる画面を開かず、変換中・確定直後の文字を失わない。確定か取り消しのあと、同期した本文で開く — 実機確認
-- [ ] AC-T-11 比べている間も未保存の自分の本文は recovery snapshot に書かれ、比べる画面の途中で落ちても次に開くと復元の確認に出る — 未実装
+- [ ] AC-T-11 比べる画面を開くとき、4 秒の周期を待たずに recovery snapshot をすぐ書く。比べている間も未保存の自分の本文は recovery snapshot に書かれ、比べる画面を開いた直後・途中で落ちても次に開くと復元の確認に出る — 未実装
 - [ ] AC-T-12 比べる画面を開いたままの終了・切り替えでは、競合と同じ終了確認が出て、確認なしに閉じない — 未実装
 - [ ] AC-T-13 5 MB の文書でも差分の計算で UI が固まらない（粗い差分を先に出してよい） — 未実装
+- [ ] AC-T-14 競合の解消で残した本文を、変更履歴の一覧から通しで取り出せる。「ディスクから再読込」で `discarded/` へ退避した自分の本文と、「自分の変更を残す」で `external` に残した外部の版の両方が、AC-S-7 の一覧に並び、AC-S-8 で比べられる（競合の差分と履歴の一覧の結合。v0.3.0 の仕上げで確かめる） — 未実装
