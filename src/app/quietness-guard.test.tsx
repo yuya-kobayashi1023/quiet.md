@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 静かさのガード（G-029 / AC-R-1 / AC-R-2 / IDEA-005）の単体・結合テスト。
+ * 静かさのガード（G-062 / AC-R-1 / AC-R-2 / IDEA-005）の単体・結合テスト。
  *
  * - AC-R-1: ふだんの画面に常に見えている操作要素とその並びが許可一覧と一致すること、
  *   一覧にないボタン・入力・リンクの追加や並び替えで決定論的に失敗すること。
@@ -30,6 +30,7 @@ import {
 } from "@/domain/quietness/allowlist";
 import { App } from "./App";
 import { SettingsModal } from "@/features/settings/SettingsModal";
+import { WindowControls } from "@/features/shell/WindowControls";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
 import { externalWrite, resetFallback } from "@/services/native-bridge/browser-fallback";
@@ -290,6 +291,168 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
     expect(inlineDiff.unexpected).toContain("sidebar:button:削除");
     inlineBtn.remove();
   });
+
+  // PR #111 の独立レビューで、照合が ok のまま通ってしまった書き方（陽性対照）。どれも落ちなければならない。
+  it("AC-R-1: aria-hidden の中・クリックのハンドラだけ・セレクタの抜け・本文やノート行への紛れ込みも検出して失敗する", async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await waitForSelector(host, ".cm-content");
+    await waitForSelector(host, ".metadata-summary");
+    await flushRender();
+
+    const collapsed = expectedNormalControls({ sidebar: "collapsed", editMode: "live", hasFrontmatter: true });
+    const expectRejected = (mount: () => () => void, expectedKey: string, baseline = collapsed) => {
+      const unmount = mount();
+      try {
+        const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), baseline);
+        expect(diff.ok, `すり抜けた: ${expectedKey}`).toBe(false);
+        expect(diff.unexpected).toContain(expectedKey);
+      } finally {
+        unmount();
+      }
+      // 取り除いたあとは元どおり一致する（対照が後に残らない）。
+      const after = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), baseline);
+      expect(after.ok, after.summary).toBe(true);
+    };
+    const appendTo = (selector: string, html: string) => () => {
+      const wrapper = document.createElement("span");
+      wrapper.innerHTML = html;
+      host.querySelector(selector)!.appendChild(wrapper);
+      return () => wrapper.remove();
+    };
+
+    // 指摘 2: aria-hidden の祖先があっても、見えて押せるボタンは数える（許可一覧に載らない印が付く）。
+    expectRejected(
+      appendTo(".top-actions", '<span aria-hidden="true"><button type="button" class="icon-btn">履歴</button></span>'),
+      "topbar:button:履歴（aria-hidden の中）",
+    );
+    // 許可済みのボタンを aria-hidden で包んでも通さない。
+    {
+      const toc = host.querySelector<HTMLElement>('header.topbar button[aria-label="目次"]')!;
+      const wrapper = document.createElement("span");
+      wrapper.setAttribute("aria-hidden", "true");
+      toc.replaceWith(wrapper);
+      wrapper.appendChild(toc);
+      const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), collapsed);
+      wrapper.replaceWith(toc);
+      expect(diff.ok).toBe(false);
+      expect(diff.unexpected).toContain("topbar:button:目次（aria-hidden の中）");
+    }
+
+    // 指摘 3: React の onClick だけを持つ要素（role も tabindex も無い）。
+    expectRejected(() => {
+      const container = document.createElement("span");
+      host.querySelector("footer.statusbar")!.appendChild(container);
+      const inner = createRoot(container);
+      act(() => {
+        inner.render(
+          <span className="history-link" onClick={() => {}}>
+            履歴 3
+          </span>,
+        );
+      });
+      return () => {
+        act(() => inner.unmount());
+        container.remove();
+      };
+    }, "statusbar:clickable:履歴 3");
+
+    // 指摘 3: セレクタの抜け。
+    const missed: [string, string][] = [
+      ['<a onclick="void 0">履歴</a>', "topbar:clickable:履歴"],
+      ['<label><input type="checkbox" hidden>履歴</label>', "topbar:label:履歴"],
+      ["<details><p>履歴</p></details>", "topbar:button:履歴"],
+      ['<video controls aria-label="履歴の動画"></video>', "topbar:media:履歴の動画"],
+      ['<iframe title="履歴"></iframe>', "topbar:embed:履歴"],
+      ['<div role="searchbox" aria-label="履歴を探す"></div>', "topbar:searchbox:履歴を探す"],
+      ['<div role="menuitemcheckbox" aria-label="履歴を残す"></div>', "topbar:menuitemcheckbox:履歴を残す"],
+      ['<div role="option">履歴</div>', "topbar:option:履歴"],
+      ['<div contenteditable="plaintext-only" aria-label="履歴メモ"></div>', "topbar:textbox:履歴メモ"],
+      ['<div tabindex="0">履歴</div>', "topbar:focusable:履歴"],
+    ];
+    for (const [html, key] of missed) expectRejected(appendTo(".top-actions", html), key);
+    // onclick をプロパティで付けた要素（属性が無い）。
+    expectRejected(() => {
+      const span = document.createElement("span");
+      span.textContent = "履歴";
+      span.onclick = () => {};
+      host.querySelector(".top-actions")!.appendChild(span);
+      return () => span.remove();
+    }, "topbar:clickable:履歴");
+    // 開いた Shadow DOM の中のボタン。
+    expectRejected(() => {
+      const shadowHost = document.createElement("span");
+      shadowHost.attachShadow({ mode: "open" }).innerHTML = '<button type="button">履歴</button>';
+      host.querySelector(".top-actions")!.appendChild(shadowHost);
+      return () => shadowHost.remove();
+    }, "topbar:button:履歴");
+
+    // 指摘 4: アプリが CodeMirror の本文に足したボタンは数える（本文由来の目印が無い）。
+    expectRejected(appendTo(".cm-content", '<button type="button">履歴</button>'), "workspace:button:履歴");
+
+    // 指摘 4: ノート行のクラスを借りたボタン（Markdown のファイル名でない）はノート一覧にまとめない。
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="サイドバーを開く"]')!.click();
+    });
+    await flushRender();
+    const expanded = expectedNormalControls({
+      sidebar: "expanded",
+      editMode: "live",
+      hasFrontmatter: true,
+      hasArchived: true,
+      hasRecents: false,
+    });
+    const notesRows = () =>
+      [...host.querySelectorAll("nav.tree > section.tree-section")].find(
+        (sec) => sec.querySelector(":scope > .section-head > h2.section-label")?.textContent?.trim() === "ノート",
+      )!;
+    for (const html of [
+      '<button type="button" class="tree-row tree-row--file">履歴を見る</button>',
+      '<button type="button" class="tree-row tree-row--file"><span class="tree-label">履歴を見る</span></button>',
+      '<button type="button" class="tree-row tree-row--folder"><span class="tree-label">履歴を見る</span></button>',
+    ]) {
+      expectRejected(
+        () => {
+          const firstRow = notesRows().querySelector(".tree-row--file")!;
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          const injected = tmp.firstElementChild!;
+          firstRow.insertAdjacentElement("afterend", injected);
+          return () => injected.remove();
+        },
+        "sidebar:button:履歴を見る",
+        expanded,
+      );
+    }
+  });
+
+  it("AC-R-1: 実アプリだけに出る WindowControls（最小化・最大化・閉じる）が許可一覧の並びと一致する", async () => {
+    vi.spyOn(native, "isNative").mockReturnValue(true);
+    vi.spyOn(native, "onWindowMaximizeChange").mockResolvedValue(() => {});
+    await act(async () => {
+      root.render(
+        <header className="topbar">
+          <WindowControls />
+        </header>,
+      );
+    });
+    await flushRender(2);
+    const native_ = expectedNormalControls({
+      sidebar: "collapsed",
+      editMode: "live",
+      hasFrontmatter: true,
+      nativeWindowControls: true,
+    });
+    const browser = expectedNormalControls({ sidebar: "collapsed", editMode: "live", hasFrontmatter: true });
+    // 実アプリで増える分だけを取り出す（並びは TopBar の右端。Top bar のほかの部品の後ろ）。
+    const added = native_.filter((c) => !browser.some((b) => b.region === c.region && b.label === c.label));
+    const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), added);
+    expect(added.length).toBe(3);
+    expect(diff.ok, diff.summary).toBe(true);
+    const topbarTail = native_.filter((c) => c.region === "topbar").slice(-3);
+    expect(topbarTail).toEqual(added);
+  });
 });
 
 describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
@@ -357,6 +520,9 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
         const expectedSec = expectedSettingsSection(section.id, { contextMenuSupported });
         const secDiff = diffSettingsSection(section.id, snap.section, expectedSec);
         expect(secDiff.ok, secDiff.summary).toBe(true);
+
+        // 3 区画（タイトルバー・ナビ・コンテンツ）の外に操作部品は置かない。
+        expect(snap.strayControls, "設定画面の 3 区画の外に操作部品があります（AC-R-2）").toEqual([]);
       }
 
       await act(async () => {
@@ -432,6 +598,18 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     expect(navDiff.ok).toBe(false);
     expect(navDiff.unexpected).toEqual(["履歴"]);
     extraTab.remove();
+
+    // (d) 3 区画の外（コンテンツの手前・ダイアログの直下）に置いたボタン（PR #111 の独立レビュー指摘 1）
+    expect(collectSettingsModalSnapshot(dialog, { checkLayout: false }).strayControls).toEqual([]);
+    const strayBtn = document.createElement("button");
+    strayBtn.type = "button";
+    strayBtn.style.position = "absolute";
+    strayBtn.textContent = "履歴をすべて消す";
+    dialog.querySelector(".settings-content")!.insertAdjacentElement("beforebegin", strayBtn);
+    expect(collectSettingsModalSnapshot(dialog, { checkLayout: false }).strayControls).toEqual([
+      { kind: "button", label: "履歴をすべて消す" },
+    ]);
+    strayBtn.remove();
   });
 
   it("AC-R-1 AC-R-2: 許可一覧の全項目が実在する ADR・U 決定・AUTO 決定・仕様書を根拠に持つ", () => {
@@ -486,12 +664,12 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
         }
         const u = token.match(/^U-\d{3}$/);
         if (u) {
-          if (!openDecisions.includes(token)) broken.push(`${name}: ${token} が open-decisions.md に無い`);
+          if (!new RegExp(`\\b${token}(?!\\d)`).test(openDecisions)) broken.push(`${name}: ${token} が open-decisions.md に無い`);
           continue;
         }
         const auto = token.match(/^AUTO-\d{3}$/);
         if (auto) {
-          if (!implDecisions.includes(token)) broken.push(`${name}: ${token} が IMPLEMENTATION-DECISIONS.md に無い`);
+          if (!new RegExp(`\\b${token}(?!\\d)`).test(implDecisions)) broken.push(`${name}: ${token} が IMPLEMENTATION-DECISIONS.md に無い`);
           continue;
         }
         if (token === "ui-spec.md") {
@@ -507,5 +685,40 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     }
 
     expect(broken).toEqual([]);
+
+    // AC-R-1 の文言どおり、新しく足す項目は ADR か IMPLEMENTATION-DECISIONS の行（AUTO-NNN）を根拠に持つ。
+    // ui-spec.md・requirements.md・U-NNN だけを根拠にする項目は、PR #111 の時点で入っていた次の 23 件に限る。
+    // この一覧は減らす方向にだけ直す（根拠を ADR / AUTO に足したら消す）。増やす変更はレビューで止める。
+    const LEGACY_WEAK_RATIONALE = [
+      "topbar:button:その他",
+      "statusbar:button:文字数・語数切替",
+      "settings-header:完了",
+      "settings-nav:一般",
+      "settings:general:起動時に前回のノートを開く",
+      "settings-nav:エディタ",
+      "settings:editor:文字サイズ",
+      "settings:editor:行の折り返し",
+      "settings:editor:スペルチェック",
+      "settings:editor:タブ幅",
+      "settings-nav:外観",
+      "settings:appearance:プレビューの書体",
+      "settings:appearance:サイドバーを詰める",
+      "setting-key:openLastNoteOnLaunch",
+      "setting-key:defaultLocation",
+      "setting-key:lastWorkspace",
+      "setting-key:fontSize",
+      "setting-key:lineWrap",
+      "setting-key:spellCheck",
+      "setting-key:tabWidth",
+      "setting-key:previewTypeface",
+      "setting-key:compactSidebar",
+      "setting-key:countMode",
+    ];
+    const weak = allRationales
+      .filter(({ rationale }) => !/\b(?:ADR|AUTO)-\d{3}\b/.test(rationale))
+      .map(({ name }) => name);
+    expect([...weak].sort(), "ADR-NNN / AUTO-NNN の無い根拠の項目が、PR #111 時点の一覧と食い違います（AC-R-1）").toEqual(
+      [...LEGACY_WEAK_RATIONALE].sort(),
+    );
   });
 });

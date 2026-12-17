@@ -378,12 +378,12 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-062 ふだんの画面の常設操作要素と設定項目を許可一覧で照合する（静かさのガード）
 - 種類: テスト
 - 状態: 有効
-- 場所: `src/domain/quietness/allowlist.ts`（許可一覧と照合ロジック。テスト・E2E 専用で本番から import しない）, `src/app/quietness-guard.test.tsx::AC-R-1:`, `src/app/quietness-guard.test.tsx::AC-R-2:`, `src/app/quietness-guard.test.tsx::AC-R-1 AC-R-2: 許可一覧の全項目が実在する ADR・U 決定・AUTO 決定・仕様書を根拠に持つ`, `e2e/quietness.spec.ts::AC-R-1:`, `e2e/quietness.spec.ts::AC-R-2:`
-- 防ぐもの: 機能追加のついでに、ふだんの画面（Sidebar の折りたたみ・展開、Front Matter の有無、Live / Source）へ常設のボタン・入力・リンクが増える・並びが変わること。設定画面の項目・操作部品や `AppSettings` / `DEFAULT_SETTINGS` のキーが、ADR や IMPLEMENTATION-DECISIONS に理由を残さずに増えること。許可一覧の根拠 ID が実在しない決定を指すこと
-- きっかけ: IDEA-005（第1回アイデア会で採用）、PR #88（v0.3.0 の仕様。PR0 として本番の入口 PR5・PR6 より先に入れる）
-- 意図: 「画面は静かなまま」（AGENTS.md）をレビューの目だけに頼らず、一覧との完全一致で機械的に止める。新しい常設 UI・設定項目を足すときは、先に決定を残して `allowlist.ts` の `rationale` に根拠 ID を添える。差分は「足りない／余分／並びの違い」を名前つきで出す。静かさの原則を捨てるまで残す
+- 場所: `src/domain/quietness/allowlist.ts`（許可一覧と照合ロジック。テスト・E2E 専用で本番から import しない）, `src/app/quietness-guard.test.tsx::AC-R-1:`, `src/app/quietness-guard.test.tsx::AC-R-2:`, `src/app/quietness-guard.test.tsx::AC-R-1: aria-hidden の中・クリックのハンドラだけ・セレクタの抜け・本文やノート行への紛れ込みも検出して失敗する`, `src/app/quietness-guard.test.tsx::AC-R-1 AC-R-2: 許可一覧の全項目が実在する ADR・U 決定・AUTO 決定・仕様書を根拠に持つ`, `e2e/quietness.spec.ts::AC-R-1:`, `e2e/quietness.spec.ts::AC-R-2:`, `e2e/quietness.spec.ts::AC-R-1 AC-R-2: aria-hidden の中のボタン・クリックのハンドラだけの要素・設定画面の 3 区画の外のボタンを検出して失敗する`
+- 防ぐもの: 機能追加のついでに、ふだんの画面（Sidebar の折りたたみ・展開、Front Matter の有無、Live / Source）へ常設のボタン・入力・リンクが増える・並びが変わること。設定画面の項目・操作部品や `AppSettings` / `DEFAULT_SETTINGS` のキーが、ADR や IMPLEMENTATION-DECISIONS に理由を残さずに増えること。許可一覧の根拠 ID が実在しない決定を指すこと、新しく足す項目が ADR・AUTO 以外（ui-spec.md・requirements.md・U-NNN）だけを根拠にすること。数えるのをすり抜ける書き方（`aria-hidden` の祖先の中、role も tabindex も無いクリックのハンドラだけの要素、href の無いリンク、コントロールの見えない label、summary の無い details、video・iframe、ARIA の widget role、`contenteditable` の全値、開いた Shadow DOM、`.cm-content` の中に足したアプリの部品、ノート行のクラスを借りたボタン、設定画面の 3 区画の外）も数える
+- きっかけ: IDEA-005（第1回アイデア会で採用）、PR #88（v0.3.0 の仕様。PR0 として本番の入口 PR5・PR6 より先に入れる）、PR #111 の独立レビュー（すり抜け 19 通りのうち 15 通りが照合を通った）と追補の PR #115
+- 意図: 「画面は静かなまま」（AGENTS.md）をレビューの目だけに頼らず、一覧との完全一致で機械的に止める。新しい常設 UI・設定項目を足すときは、先に決定を残して `allowlist.ts` の `rationale` に根拠 ID を添える。差分は「足りない／余分／並びの違い」を名前つきで出す。収集は `scanQuietness` 1 つにまとめ、単体テスト（jsdom）と E2E（`locator.evaluate` で同じ関数を渡す）が同じ規則で数える。すり抜けの書き方は陽性対照として単体テストに並べ、どれも落ちることを確かめる。静かさの原則を捨てるまで残す
 - 決定論的: はい（固定の文書と表示状態だけを使い、時刻・乱数・待ち時間に依存しない）
-- 最終棚卸し: 2026-12-17
+- 最終棚卸し: 2026-12-18
 - 統合・削除候補: なし（G-040 系の通知の静的ガードは「どう知らせるか」、こちらは「何を常設するか」）
 
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
