@@ -19,7 +19,6 @@ import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { StatusBar, TopBar } from "@/features/shell/TopBar";
-import { useSyncScroll } from "@/features/shell/use-sync-scroll";
 import { saveCopy, useDocumentClose } from "@/features/shell/use-document-close";
 import { Editor } from "@/features/editor/Editor";
 import type { EditorContextTarget } from "@/features/editor/EditorContextMenu";
@@ -119,6 +118,9 @@ const FindBar = lazy(() =>
 );
 const SearchAllPanel = lazy(() =>
   import("@/features/search/SearchAllPanel").then((m) => ({ default: m.SearchAllPanel })),
+);
+const SyncScroll = lazy(() =>
+  import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
 );
 const EditorContextMenu = lazy(() =>
   import("@/features/editor/EditorContextMenu").then((m) => ({ default: m.EditorContextMenu })),
@@ -957,15 +959,8 @@ export function App() {
    * Split の scroll 同期（ADR-012）
    * ---------------------------------------------------------------- */
 
-  useSyncScroll({
-    editorPane,
-    previewPane,
-    editorView,
-    // 片方しか見えていないときに同期しても意味がない。
-    enabled: settings.syncScroll && settings.viewMode === "split" && session != null,
-    // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
-    revision: documentKey,
-  });
+  // 片方しか見えていないときに同期しても意味がない。Split 以外では読み込みもしない（SyncScroll）。
+  const syncScroll = settings.syncScroll && settings.viewMode === "split" && session != null;
 
   /* ---------------------------------------------------------------- *
    * Search All からの移動（ADR-011）
@@ -1887,6 +1882,19 @@ export function App() {
           />
         </div>
       </div>
+
+      {syncScroll ? (
+        <Suspense fallback={null}>
+          <SyncScroll
+            editorPane={editorPane}
+            previewPane={previewPane}
+            editorView={editorView}
+            enabled
+            // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
+            revision={documentKey}
+          />
+        </Suspense>
+      ) : null}
 
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {closeDialog}
