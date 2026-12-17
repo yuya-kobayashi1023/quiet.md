@@ -770,6 +770,137 @@ describe("DocumentService", () => {
     expect(service.session?.saveState).toBe("clean");
   });
 
+  /**
+   * 保存・競合解消の流れで確かめられなかったときは安全側に倒す（PR #117 再々レビュー）。
+   * 書き込み → 応答前に書き戻しの通知 → 応答、の順に固定し、応答のあとの確認を失敗させる。
+   */
+  async function saveWithWriteBack(
+    kind: "keepMine" | "partial" | "save",
+    fail: { revision?: boolean; read?: boolean },
+  ) {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const base = (await native.readDocument("/notes/a.md")).content;
+    let back = base;
+    let compare: Awaited<ReturnType<DocumentService["openConflictCompare"]>> = null;
+    if (kind === "save") service.edit("新しい本文");
+    else {
+      service.edit("mine");
+      externalWrite("/notes/a.md", "B");
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      back = "B";
+      if (kind === "partial") compare = await service.openConflictCompare();
+    }
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", back);
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      if (fail.revision) vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      if (fail.read) vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      return written;
+    });
+    let apply: string | null = null;
+    if (kind === "save") await service.save();
+    else if (kind === "keepMine") await service.keepMine();
+    else apply = (await service.decideConflict(compare!.revision, { content: "結果" })).apply;
+    await settle();
+    return { service, back, apply, written: kind === "save" ? "新しい本文" : kind === "keepMine" ? "mine" : "結果" };
+  }
+
+  it.each(["keepMine", "partial", "save"] as const)(
+    "確かめられないとき: 応答のあとの版の再照合に失敗したら（%s）、覚えた通知で読み直し、保存済みにしない",
+    async (kind) => {
+      const { service, back, apply } = await saveWithWriteBack(kind, { revision: true });
+      expect((await native.readDocument("/notes/a.md")).content).toBe(back);
+      expect(service.session?.text).toBe(back);
+      expect(apply).toBeNull();
+    },
+  );
+
+  it.each(["keepMine", "partial", "save"] as const)(
+    "確かめられないとき: 再照合も読み直しも失敗したら（%s）、clean にせず競合にし、本文と控えを残す",
+    async (kind) => {
+      const { service, written, apply } = await saveWithWriteBack(kind, { revision: true, read: true });
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem?.message).toBe(
+        "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見るか、もう一度選んでください。",
+      );
+      expect(service.session?.text).toBe(written);
+      expect(recoveryState().live.map((r) => r.content)).toEqual([written]);
+      expect(apply).toBeNull();
+      // autosave も走らない（ディスクの書き戻しを上書きしない）。
+      await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY * 2);
+      expect(service.session?.saveState).toBe("conflict");
+    },
+  );
+
+  it.each([
+    ["mine", "documentRevision"],
+    ["theirs", "readDocument"],
+  ] as const)(
+    "確かめられないとき: 比べる画面から %s で決めるときに %s が失敗したら、決めずに競合のまま（例外を外へ出さない）",
+    async (kind, api) => {
+      const { service, compare } = await openCompare();
+      vi.spyOn(native, api).mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      const decided = await service.decideConflict(compare.revision, kind);
+      expect(decided).toEqual({ outcome: "unresolved", apply: null });
+      expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾");
+      expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem?.message).toBe("ファイルの今の内容を確かめられないため、決めませんでした。");
+    },
+  );
+
+  it.each(["theirs", "partial"] as const)(
+    "確かめられないとき: 退避のあとの照合（%s）に失敗したら、読み込みも書き込みもせず競合のまま、live の snapshot を残す",
+    async (kind) => {
+      const { service, compare } = await openCompare();
+      const realDiscard = native.discardRecoverySnapshot;
+      vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+        vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+        return realDiscard(path);
+      });
+      const decision = kind === "partial" ? { content: "結果" } : kind;
+      expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("unresolved");
+      await settle();
+      expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾");
+      expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["共通\n自分の行\n末尾"]);
+    },
+  );
+
+  it("確かめられないとき: 保存の照合で競合し、今の版も読めなければ、競合にして本文を残す（外部の版は選ぶときに確かめ直す）", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("新しい本文");
+    externalWrite("/notes/a.md", "外部");
+    vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await service.save();
+    await settle();
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toBe("新しい本文");
+    expect((await native.readDocument("/notes/a.md")).content).toBe("外部");
+    // 選ぶときに今の版を確かめ直し、確かめたあとでもう一度選ばせる（控えなしで上書きしない）。
+    await service.keepMine();
+    expect((await native.readDocument("/notes/a.md")).content).toBe("外部");
+    expect(service.session?.problem?.message).toBe("ファイルの現在の内容を確認しました。もう一度選んでください。");
+  });
+
+  it("確かめられないとき: 比べる画面を開くときに外部の版を読めなければ、開かずに競合のまま", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "B");
+    await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await expect(service.openConflictCompare()).rejects.toThrow();
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.session?.text).toBe("mine");
+  });
+
   it("#116: 保存成功後の控え削除待ちに届いた、B と同じ本文の新しい外部変更を見逃さない", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

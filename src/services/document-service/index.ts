@@ -84,6 +84,9 @@ export interface ConflictDecision {
 }
 
 /** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
+/** 保存のあとディスクを確かめられなかったときの banner の文言。保存済みとは扱わない。 */
+export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見るか、もう一度選んでください。";
+
 export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
 /** 同じ版か（mtime・大きさ・本文のハッシュがすべて同じ）。 */
@@ -718,14 +721,24 @@ export class DocumentService {
 
       // 応答前に覚えた通知が、書き込みのあとの書き戻しだったか。ディスクが書いた版のままでなければ、
       // 今のディスクの版を外部変更として扱い直す（clean なら読み直し、dirty なら競合）。
+      // 確かめられない（版を読めない）ときも、違ったときと同じく安全側に倒す: 覚えた通知を外部変更として扱い直す。
+      // それも失敗したら（読み直せない）、保存済みにせず競合にして本文と控えを残す（PR #117 再々レビュー P1）。
       if (flight.deferred) {
+        const deferred = flight.deferred;
         const now = await native.documentRevision(session.path).catch(() => null);
-        if (now && !sameRevision(now, revision)) await this.handleExternalChange(session.path, now);
+        if (!now || !sameRevision(now, revision)) {
+          const handled = await this.handleExternalChange(session.path, now ?? deferred).then(
+            () => true,
+            () => false,
+          );
+          if (!handled) await this.holdUnverified(session.path, now ?? deferred);
+        }
       }
 
       if (textChanged) {
         this.scheduleAutosave();
-      } else if (!stillDirty) {
+      } else if (!stillDirty && this.session?.path === session.path && this.session.saveState === "clean") {
+        // 控えを消すのは、確かめたうえで clean のときだけ。
         await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
       }
     } catch (raw) {
@@ -988,7 +1001,17 @@ export class DocumentService {
     b: DiskRevision,
     decision: "mine" | "theirs" | { content: string },
   ): Promise<ConflictDecision> {
-    const outcome = await this.runDecision(b, decision);
+    let outcome: ConflictOutcome;
+    try {
+      outcome = await this.runDecision(b, decision);
+    } catch {
+      // ディスクを読めない・照合できない。決めずに競合のまま（原本も本文も変えていない）。
+      outcome = "unresolved";
+      const latest = this.session;
+      if (latest?.saveState === "conflict") {
+        this.patchSession({ problem: { kind: "conflict", message: "ファイルの今の内容を確かめられないため、決めませんでした。" } });
+      }
+    }
     const { session, loadId } = this.store.get();
     const content = typeof decision === "object" ? decision.content : null;
     return {
@@ -998,6 +1021,27 @@ export class DocumentService {
           ? content
           : null,
     };
+  }
+
+  /**
+   * 保存のあとディスクを確かめられなかった（読めない）。保存済みにせず競合にし、autosave を止めて、
+   * 今の本文を recovery snapshot に残す。利用者は banner から差分を見る・選び直す・再読込できる。
+   */
+  private async holdUnverified(path: string, revision: DiskRevision): Promise<void> {
+    const latest = this.session;
+    if (latest?.path !== path) return;
+    this.cancelAutosave();
+    this.store.set((prev) => ({
+      ...prev,
+      incoming: { revision },
+      session: prev.session
+        ? { ...prev.session, saveState: "conflict", problem: { kind: "conflict", message: UNVERIFIED_MESSAGE } }
+        : null,
+    }));
+    await this.queueRecovery(async () => {
+      const current = this.session;
+      if (current?.path === path) await this.writeSnapshot(path, current.text, current.revision);
+    }).catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
   }
 
   /** decideConflict を始めたときの loadId。書いたあとに読み直したら、組み立てた結果を Editor に入れない。 */
