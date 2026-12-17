@@ -240,19 +240,109 @@ describe("Crash recovery", () => {
     expect(live()).toBeUndefined();
   });
 
-  it("AC-O-1: 古い控えで「自分の変更を残す」を選んでも、新版を退避できなければ上書きしない", async () => {
-    const next = await reopenWithStaleSnapshot();
-    await next.save();
-    vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValueOnce(
-      new native.NativeError("IO_ERROR"),
-    );
+  /** 落ちている間に原本が変わった。未保存の A は控えが唯一の原稿。 */
+  const recoverDraft = async (legacy = false) => {
+    seedRecovery(A, "未保存の A", legacy ? undefined : await native.documentRevision(A));
+    await vi.advanceTimersByTimeAsync(1000);
+    externalWrite(A, "外部版 B");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(service.session?.problem?.message).toBe(RECOVERED_STALE_MESSAGE);
+    return service;
+  };
 
-    await next.keepMine();
-    expect(await disk()).toBe("新版 B");
-    expect(next.session).toMatchObject({ text: "旧版 A", saveState: "conflict" });
-    // 復元した本文は live の控えに戻してある。
-    expect(live()).toBe("旧版 A");
-    expect(discarded()).toEqual([]);
+  it.each(["現形式", "v0.1.9"])(
+    "AC-O-1: 古い控えで「自分の変更を残す」を選んでも、退避失敗後の再起動と Ctrl+S で原本を失わない（%s）",
+    async (format) => {
+      const service = await recoverDraft(format === "v0.1.9");
+      const base = service.session!.revision;
+      await service.save();
+      vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      await service.keepMine();
+      expect(service.session).toMatchObject({ text: "未保存の A", saveState: "conflict" });
+      expect(await disk()).toBe("外部版 B");
+      expect(live()).toBe("未保存の A");
+
+      const next = new DocumentService();
+      await next.open(A);
+      await next.save();
+      expect(await disk()).toBe("外部版 B");
+      expect(next.session).toMatchObject({ text: "未保存の A", saveState: "conflict", revision: base });
+      expect(recoveryState().live[0]?.base).toEqual(base);
+      expect(discarded()).toEqual([]);
+    },
+  );
+
+  it("AC-O-1 AC-K-3: 退避後に再競合したら再選択した外部版も退避する", async () => {
+    const service = await recoverDraft();
+    const base = service.session!.revision;
+    await service.save();
+    const save = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce((input) => {
+      externalWrite(A, "外部版 C");
+      return save(input);
+    });
+    await service.keepMine();
+    expect(service.session?.saveState).toBe("conflict");
+    expect(await disk()).toBe("外部版 C");
+    expect(discarded()).toEqual(["外部版 B"]);
+    const remaining = recoveryState().live[0];
+    await service.keepMine();
+    expect(await disk()).toBe("未保存の A");
+    expect(discarded()).toEqual(["外部版 B", "外部版 C"]);
+    expect(remaining).toMatchObject({ content: "未保存の A", base });
+    expect(live()).toBeUndefined();
+  });
+
+  it("AC-O-1: 外部版の退避中に停止しても原稿と基準版を復元できる", async () => {
+    const service = await recoverDraft();
+    const base = service.session!.revision;
+    await service.save();
+    const pending = vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(
+      () => new Promise<never>(() => {}),
+    );
+    void service.keepMine();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending).toHaveBeenCalledOnce();
+
+    const next = new DocumentService();
+    await next.open(A);
+    expect(next.session).toMatchObject({ text: "未保存の A", saveState: "recovered", revision: base });
+    expect(recoveryState().live[0]).toMatchObject({ content: "未保存の A", base });
+    expect(await disk()).toBe("外部版 B");
+  });
+
+  it("AC-O-1: 退避後に控えの更新と原本保存の両方が失敗しても原稿を失わない", async () => {
+    const service = await recoverDraft();
+    const base = service.session!.revision;
+    await service.save();
+    const write = native.writeRecoverySnapshot;
+    vi.spyOn(native, "writeRecoverySnapshot").mockImplementation(async (path, text, revision) => {
+      if (text === "未保存の A") throw new native.NativeError("IO_ERROR");
+      await write(path, text, revision);
+    });
+    vi.spyOn(native, "saveDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await service.keepMine();
+    expect(discarded()).toEqual(["外部版 B"]);
+    expect(await disk()).toBe("外部版 B");
+    vi.restoreAllMocks();
+    const next = new DocumentService();
+    await next.open(A);
+    expect(next.session).toMatchObject({ text: "未保存の A", saveState: "recovered", revision: base });
+  });
+
+  it("AC-O-1: 古い控えの確認中に改名しても新パスの外部版を退避する", async () => {
+    const service = await recoverDraft();
+    const base = service.session!.revision;
+    expect(await service.rename("renamed.md")).toBe(true);
+    const path = "/notes/renamed.md";
+    expect(recoveryState().live).toMatchObject([{ path, content: "未保存の A", base }]);
+    await service.save();
+    expect(service.session?.saveState).toBe("conflict");
+    await service.keepMine();
+    expect(await disk(path)).toBe("未保存の A");
+    expect(recoveryState().discarded).toMatchObject([{ path, content: "外部版 B" }]);
+    expect(live(path)).toBeUndefined();
   });
 
   it("AC-O-1: 古い控えの確認中に、開いたときと同じ版の通知が来ても競合にしない", async () => {
