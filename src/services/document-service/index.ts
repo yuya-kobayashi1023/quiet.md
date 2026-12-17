@@ -88,7 +88,7 @@ export class DocumentService {
     wasClean: boolean;
   } | null = null;
 
-  /** 補助機能（crash recovery）の失敗を、保存を止めずに知らせる先。App が Toast に出す。 */
+  /** 補助機能（crash recovery）の失敗を、保存を止めずに知らせる先。App が持続する Inline banner に出す。 */
   onRecoveryWarning(listener: (message: string) => void): () => void {
     this.recoveryWarning = listener;
     return () => {

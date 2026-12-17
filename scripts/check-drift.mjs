@@ -14,6 +14,8 @@
 //      アイデア台帳（.specs/ideas/ideas.md）・育成台帳（.specs/org/growth.md）の必須欄、
 //      技術ナレッジ（docs/knowledge/）の最終確認日と索引（AGENTS.md §14 / §15）
 //   7. テストの無効化と CI・リリースの必須ステップの欠落
+//   8. 実アプリの E2E のフォーカス奪取防止（G-027）と CDP 接続前待機（G-028）
+//   9. 通知の統一ルール（ADR-036 §3）の AST 静的検査と縮小専用移行例外台帳
 // 第 1 引数でリポジトリのルートを差し替えられる（テスト用）。
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -86,6 +88,14 @@ for (const wf of readdirSync(join(root, '.github/workflows'))) {
 const workflowJobs = (wf) => Object.keys(workflows.get(wf) ?? {});
 const npmScripts = JSON.parse(read('package.json')).scripts ?? {};
 const exists = (rel) => existsSync(join(root, rel));
+const parsedCache = new Map();
+const parseFile = (file) => {
+  if (parsedCache.has(file)) return parsedCache.get(file);
+  const source = read(file);
+  const parsed = { source, ...parseSync(file, source) };
+  parsedCache.set(file, parsed);
+  return parsed;
+};
 const testTitles = new Map();
 // §7 の正当な例外（テストの無効化検出の許可リスト）。
 const EXCEPTIONS_FILE = 'scripts/test-exceptions.json';
@@ -633,8 +643,7 @@ const FOCUS_STEALERS = ['bringToFront', 'setFocus', 'set_focus', 'unminimize', '
   'SendKeys', 'keybd_event', 'mouse_event', 'AppActivate', 'clipboard', 'robotjs', 'nut-js', 'nircmd'];
 const stealerIn = (text) => FOCUS_STEALERS.find((name) => text.toLowerCase().includes(name.toLowerCase()));
 function checkFocusStealers(file, pick) {
-  const source = read(file);
-  const { program } = parseSync(file, source);
+  const { source, program } = parseFile(file);
   const lineOf = (node) => source.slice(0, node.start).split('\n').length;
   const walk = (node) => {
     const texts = [];
@@ -724,6 +733,281 @@ exceptions.forEach((e, i) => {
   if (!e.why?.trim()) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} に why（意図）が無い`);
   if (!usedExceptions.has(i)) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} はもう使われていない（消す）`);
 });
+
+// 9. 通知の統一ルール（ADR-036 §3）
+//   - alert / confirm / prompt 呼び出しを禁止する
+//   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
+//   - direct_response_exception は固定 2 箇所の許可リスト（App.tsx の onPdfDone・showReadingTime）に限定する
+//   - legacy_info_only は縮小専用許可台帳（scripts/notification-exceptions.json）と 1 対 1 照合し、未使用を残さない
+//   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
+//   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
+{
+  const NOTIFICATION_EXCEPTIONS_FILE = 'scripts/notification-exceptions.json';
+  const notificationExceptions = exists(NOTIFICATION_EXCEPTIONS_FILE)
+    ? JSON.parse(read(NOTIFICATION_EXCEPTIONS_FILE))
+    : [];
+  const usedNotificationExceptions = new Set();
+
+  const DIRECT_RESPONSE_ALLOWLIST = [
+    { file: 'src/app/App.tsx', owner: 'onPdfDone' },
+    { file: 'src/app/App.tsx', owner: 'showReadingTime' },
+  ];
+  const usedDirectResponses = new Set();
+
+  const NOTIFICATION_UI_ALLOWLIST = new Set([
+    'src/ui/components/Banner.tsx',
+    'src/features/shell/use-document-close.tsx',
+    'src/features/settings/SettingsModal.tsx',
+    'src/features/editor/TableDialog.tsx',
+    'src/features/search/FindBar.tsx',
+    'src/features/search/SearchAllPanel.tsx',
+    'src/features/shell/TopBar.tsx',
+  ]);
+
+  const ALLOWED_URGENCIES = new Set([
+    'action_required',
+    'data_risk_supplement',
+    'direct_response_exception',
+    'legacy_info_only',
+  ]);
+  const BANNED_DIALOG_APIS = new Set(['alert', 'confirm', 'prompt']);
+  const GLOBAL_DIALOG_RECEIVERS = new Set(['window', 'globalThis', 'self']);
+  const ERROR_HANDLER_RE = /^on.*(?:Error|Fail|Reject)/i;
+  const ERROR_IDENT_RE = /(?:error|err|fail|invalid|missing|notFound)/i;
+
+  const staticStringOf = (node) =>
+    node && (node.type === 'Literal' || node.type === 'StringLiteral') && typeof node.value === 'string'
+      ? node.value
+      : null;
+
+  const messageKeyOf = (node, source) => {
+    const str = staticStringOf(node);
+    if (str !== null) return str;
+    if (node?.type === 'TemplateLiteral') return source.slice(node.start + 1, node.end - 1);
+    return null;
+  };
+
+  const enclosingOwnerName = (ancestors) => {
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+      const a = ancestors[i];
+      if (a.type === 'VariableDeclarator' && a.id?.type === 'Identifier') return a.id.name;
+      if (a.type === 'FunctionDeclaration' && a.id?.type === 'Identifier') return a.id.name;
+      if ((a.type === 'Property' || a.type === 'MethodDefinition') && keyName(a.key)) return keyName(a.key);
+    }
+    return null;
+  };
+
+  const containsErrorIdent = (node) => {
+    if (!node || typeof node !== 'object') return false;
+    if (node.type === 'Identifier' && ERROR_IDENT_RE.test(node.name)) return true;
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        if (child.some((item) => item?.type && containsErrorIdent(item))) return true;
+      } else if (child?.type && containsErrorIdent(child)) return true;
+    }
+    return false;
+  };
+
+  const isGuardTest = (test) => {
+    if (!test) return false;
+    if (test.type === 'UnaryExpression' && test.operator === '!') return true;
+    if (test.type === 'BinaryExpression') {
+      if (['===', '==', '!==', '!='].includes(test.operator)) {
+        const isNullish = (n) =>
+          (n?.type === 'Literal' && (n.value === null || n.value === false)) ||
+          (n?.type === 'Identifier' && n.name === 'undefined');
+        if (isNullish(test.left) || isNullish(test.right)) return true;
+      }
+      if (test.operator === 'instanceof') return true;
+    }
+    if (test.type === 'LogicalExpression') return isGuardTest(test.left) || isGuardTest(test.right);
+    return containsErrorIdent(test);
+  };
+
+  const branchTerminates = (node) => {
+    if (!node) return false;
+    if (node.type === 'ReturnStatement' || node.type === 'ThrowStatement') return true;
+    if (node.type === 'BlockStatement') {
+      return node.body.some((stmt) => stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement');
+    }
+    return false;
+  };
+
+  const hasErrorParamGuard = (fn) => {
+    const hasErrParam = (fn.params ?? []).some(
+      (p) => p.type === 'Identifier' && ERROR_IDENT_RE.test(p.name),
+    );
+    if (!hasErrParam || fn.body?.type !== 'BlockStatement') return false;
+    return fn.body.body.some(
+      (stmt) => stmt.type === 'IfStatement' && isGuardTest(stmt.test) && branchTerminates(stmt.consequent),
+    );
+  };
+
+  const isErrorOrGuardContext = (ancestors) => {
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+      const a = ancestors[i];
+      if (a.type === 'CatchClause') return true;
+      if (a.type === 'JSXAttribute' && typeof a.name?.name === 'string' && ERROR_HANDLER_RE.test(a.name.name)) {
+        return true;
+      }
+      if (a.type === 'CallExpression') {
+        const prop = a.callee.type === 'MemberExpression'
+          ? (a.callee.computed ? keyName(a.callee.property) : a.callee.property?.name)
+          : (a.callee.type === 'Identifier' ? a.callee.name : null);
+        if (prop === 'catch' || (prop && ERROR_HANDLER_RE.test(prop))) return true;
+      }
+      if (a.type === 'IfStatement') {
+        const branch = ancestors[i + 1];
+        if (branch === a.alternate) return true;
+        if (branch === a.consequent && isGuardTest(a.test) && branchTerminates(a.consequent)) return true;
+      }
+      if (FUNCTIONS.includes(a.type) || a.type === 'FunctionDeclaration') {
+        if (hasErrorParamGuard(a)) return true;
+        // コールバック引数や JSX 属性へ直接渡された関数（.catch(...) / onError={...} / onDropRejected(...)）だけ親を 1 段見る。
+        const parent = ancestors[i - 1];
+        const attachedToCallback =
+          parent?.type === 'CallExpression' ||
+          parent?.type === 'JSXExpressionContainer';
+        if (!attachedToCallback) return false;
+      }
+    }
+    return false;
+  };
+
+  const hasAlertOrStatusRole = (node) => {
+    if (!node) return null;
+    const direct = staticStringOf(node);
+    if (direct === 'alert' || direct === 'status') return direct;
+    if (node.type === 'JSXExpressionContainer') {
+      const inner = staticStringOf(node.expression);
+      if (inner === 'alert' || inner === 'status') return inner;
+      let found = null;
+      const scan = (n) => {
+        if (!n || typeof n !== 'object' || found) return;
+        const s = staticStringOf(n);
+        if (s === 'alert' || s === 'status') { found = s; return; }
+        for (const child of Object.values(n)) {
+          if (Array.isArray(child)) child.forEach((item) => { if (item?.type) scan(item); });
+          else if (child?.type) scan(child);
+        }
+      };
+      scan(node.expression);
+      return found;
+    }
+    return null;
+  };
+
+  for (const file of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+
+    const walk = (node, ancestors) => {
+      if (node.type === 'CallExpression') {
+        // 1) alert / confirm / prompt 禁止
+        let bannedApi = null;
+        if (node.callee.type === 'Identifier' && BANNED_DIALOG_APIS.has(node.callee.name)) {
+          bannedApi = node.callee.name;
+        } else if (
+          node.callee.type === 'MemberExpression' &&
+          node.callee.object.type === 'Identifier' &&
+          GLOBAL_DIALOG_RECEIVERS.has(node.callee.object.name)
+        ) {
+          const prop = node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name;
+          if (prop && BANNED_DIALOG_APIS.has(prop)) bannedApi = `${node.callee.object.name}.${prop}`;
+        }
+        if (bannedApi) {
+          errors.push(`${file}:${lineOf(node)} ${bannedApi}(): ブラウザ標準ダイアログは禁止（ADR-036 §3.2、G-003）`);
+        }
+
+        // 2) showToast(...) 呼び出しの静的検証
+        const isShowToast =
+          (node.callee.type === 'Identifier' && node.callee.name === 'showToast') ||
+          (node.callee.type === 'MemberExpression' &&
+            (node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name) === 'showToast');
+
+        if (isShowToast) {
+          const [arg, ...rest] = node.arguments;
+          if (rest.length > 0 || arg?.type !== 'ObjectExpression') {
+            errors.push(`${file}:${lineOf(node)} showToast: 静的オブジェクトリテラル 1 引数で urgency を明示する（ADR-036 §3.2、G-003）`);
+          } else if (arg.properties.some((p) => p.type === 'SpreadElement')) {
+            errors.push(`${file}:${lineOf(node)} showToast: スプレッドで urgency や引数を隠せない（ADR-036 §3.2、G-003）`);
+          } else {
+            const urgencyNode = propOf(arg, 'urgency');
+            const urgency = staticStringOf(urgencyNode);
+            if (!urgency || !ALLOWED_URGENCIES.has(urgency)) {
+              errors.push(`${file}:${lineOf(node)} showToast: urgency は許可された静的文字列リテラルで書く（ADR-036 §3.2、G-003）`);
+            } else if (urgency === 'direct_response_exception') {
+              const owner = enclosingOwnerName(ancestors);
+              const idx = DIRECT_RESPONSE_ALLOWLIST.findIndex(
+                (entry, i) => !usedDirectResponses.has(i) && entry.file === file && entry.owner === owner,
+              );
+              if (idx < 0) {
+                errors.push(`${file}:${lineOf(node)} showToast: direct_response_exception は許可された固定 2 箇所のみ（${owner ?? '<無名>'} は未許可。ADR-036 §3.2、G-003）`);
+              } else {
+                usedDirectResponses.add(idx);
+              }
+            } else if (urgency === 'legacy_info_only') {
+              const msgKey = messageKeyOf(propOf(arg, 'message'), source);
+              if (msgKey === null) {
+                errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only は静的な message で許可台帳と照合する必要がある（ADR-036 §3.2、G-003）`);
+              } else {
+                const idx = notificationExceptions.findIndex(
+                  (entry, i) => !usedNotificationExceptions.has(i) && entry.file === file && entry.message === msgKey,
+                );
+                if (idx < 0) {
+                  errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only「${msgKey}」は ${NOTIFICATION_EXCEPTIONS_FILE} に未登録（ADR-036 §3.2、G-003）`);
+                } else {
+                  usedNotificationExceptions.add(idx);
+                }
+              }
+            } else if (urgency === 'action_required') {
+              const actionsNode = propOf(arg, 'actions');
+              const hasActions =
+                actionsNode?.type === 'ArrayExpression' && actionsNode.elements.length > 0;
+              if (!hasActions && !isErrorOrGuardContext(ancestors)) {
+                errors.push(`${file}:${lineOf(node)} showToast: actions の無い action_required を通常完了経路に置けない（ADR-036 §3.2、G-003）`);
+              }
+            }
+          }
+        }
+      }
+
+      // 3) 別製通知 UI（role="alert" / role="status" / aria-live / <dialog>）の無断新設禁止
+      if (node.type === 'JSXOpeningElement' && !NOTIFICATION_UI_ALLOWLIST.has(file)) {
+        if (node.name?.type === 'JSXIdentifier' && node.name.name === 'dialog') {
+          errors.push(`${file}:${lineOf(node)} <dialog>: 許可一覧外のファイルで通知・ダイアログ UI を新設できない（ADR-036 §3.2、G-003）`);
+        }
+        for (const attr of node.attributes ?? []) {
+          if (attr.type !== 'JSXAttribute' || attr.name?.type !== 'JSXIdentifier') continue;
+          if (attr.name.name === 'aria-live') {
+            errors.push(`${file}:${lineOf(attr)} aria-live: 許可一覧外のファイルでライブリージョンを新設できない（ADR-036 §3.2、G-003）`);
+          }
+          if (attr.name.name === 'role') {
+            const role = hasAlertOrStatusRole(attr.value);
+            if (role) {
+              errors.push(`${file}:${lineOf(attr)} role="${role}": 許可一覧外のファイルで通知ロールを新設できない（ADR-036 §3.2、G-003）`);
+            }
+          }
+        }
+      }
+
+      const next = [...ancestors, node];
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item, next); });
+        else if (child?.type) walk(child, next);
+      }
+    };
+    walk(program, []);
+  }
+
+  notificationExceptions.forEach((e, i) => {
+    if (!e.file?.trim() || !e.message?.trim() || !e.why?.trim()) {
+      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: index ${i} に file / message / why の欠けがある（ADR-036 §3.2、G-003）`);
+    } else if (!usedNotificationExceptions.has(i)) {
+      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: ${e.file}「${e.message}」はもう使われていない（消す。ADR-036 §3.2、G-003）`);
+    }
+  });
+}
 
 if (errors.length) {
   console.error('drift check failed:\n- ' + errors.join('\n- '));

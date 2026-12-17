@@ -287,3 +287,73 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
   const excepted = expectErrors(/focus\.spec\.ts:4 clipboard:/, /test-exceptions\.json: .* unminimize に why/);
   expect(excepted).not.toMatch(/focus\.spec\.ts:\d+ bringToFront/);
 });
+
+it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す', () => {
+  mkdirSync(join(root, 'src/app'), { recursive: true });
+  mkdirSync(join(root, 'src/ui/components'), { recursive: true });
+  mkdirSync(join(root, 'src/features/custom'), { recursive: true });
+
+  // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、許可済み legacy_info_only、catch/guard 内の action_required、許可済み通知基盤 UI
+  write('src/app/App.tsx', [
+    '// alert("コメント内の文字は検出しない") role="alert" showToast("コメント")',
+    'const onPdfDone = () => { showToast({ urgency: "direct_response_exception", message: "PDF を保存しました" }); };',
+    'const showReadingTime = () => { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); };',
+    'const copyPath = () => { showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" }); };',
+    'const onSave = async () => {',
+    '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
+    '  try { await run(); } catch { showToast({ urgency: "action_required", message: "失敗しました" }); }',
+    '};',
+    'const archive = () => { showToast({ urgency: "action_required", message: "アーカイブしました", actions: [{ label: "元に戻す", onClick: () => {} }] }); };',
+  ].join('\n'));
+  write('src/ui/components/Banner.tsx', 'export const Banner = () => <div role="alert" aria-live="polite" />;');
+  write('.specs/quality/guards.md', read('.specs/quality/guards.md') + '\n- `scripts/notification-exceptions.json` — fixture');
+  write('scripts/notification-exceptions.json', JSON.stringify([
+    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
+  ]));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 違反ケースを一括で仕込み、すべて検出されることを確かめる。
+  write('src/features/custom/Bad.tsx', [
+    'export function Bad(showToast: (x: unknown) => void, dyn: string, req: object) {',
+    '  window.alert("ng");',
+    '  confirm("ng");',
+    '  globalThis.prompt("ng");',
+    '  showToast("文字列 1 引数");',
+    '  showToast({ urgency: dyn, message: "動的 urgency" });',
+    '  showToast({ ...req });',
+    '  showToast({ urgency: "direct_response_exception", message: "未許可の直接応答" });',
+    '  showToast({ urgency: "legacy_info_only", message: "未登録の移行例外" });',
+    '  showToast({ urgency: "action_required", message: "通常完了に action_required" });',
+    '  return <dialog><div role="status" aria-live="polite"><span role="alert">x</span></div></dialog>;',
+    '}',
+  ].join('\n'));
+  write('scripts/notification-exceptions.json', JSON.stringify([
+    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
+    { file: 'src/app/App.tsx', message: 'もう消された通知', why: '未使用例外' },
+    { file: 'src/app/App.tsx', message: '理由なしの例外', why: '' },
+  ]));
+  // 許可ファイル（App.tsx）内でも未許可関数での direct_response_exception を検出する。
+  write('src/app/App.tsx', read('src/app/App.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
+
+  const stderr = expectErrors(
+    /Bad\.tsx:2 window\.alert\(\)/,
+    /Bad\.tsx:3 confirm\(\)/,
+    /Bad\.tsx:4 globalThis\.prompt\(\)/,
+    /Bad\.tsx:5 showToast: 静的オブジェクトリテラル/,
+    /Bad\.tsx:6 showToast: urgency は許可された静的文字列リテラル/,
+    /Bad\.tsx:7 showToast: スプレッドで urgency/,
+    /Bad\.tsx:8 showToast: direct_response_exception は許可された固定 2 箇所のみ/,
+    /Bad\.tsx:9 showToast: legacy_info_only「未登録の移行例外」は/,
+    /Bad\.tsx:10 showToast: actions の無い action_required を通常完了経路に置けない/,
+    /Bad\.tsx:11 <dialog>: 許可一覧外のファイルで/,
+    /Bad\.tsx:11 role="status": 許可一覧外のファイルで/,
+    /Bad\.tsx:11 aria-live: 許可一覧外のファイルで/,
+    /Bad\.tsx:11 role="alert": 許可一覧外のファイルで/,
+    /App\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
+    /notification-exceptions\.json: src\/app\/App\.tsx「もう消された通知」はもう使われていない/,
+    /notification-exceptions\.json: index 2 に file \/ message \/ why の欠けがある/,
+  );
+  expect(stderr).not.toMatch(/Banner\.tsx/);
+  expect(stderr).not.toMatch(/App\.tsx:1 /);
+});
