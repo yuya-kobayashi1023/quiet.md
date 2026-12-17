@@ -239,3 +239,45 @@ for (const mode of ["Live", "Source"] as const) {
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
 }
+
+test("AC-K-2: 外部変更の読み込み失敗は 3 秒後も消えないバナーで知らせ、再読み込みで最新本文へ更新できる", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-12-17T09:00:00Z") });
+  await page.goto("/");
+  const app = new QuietApp(page);
+  await expect(app.editor).toBeVisible();
+  await app.expandSidebar();
+  await app.openNote("scratch.md");
+  await expect(app.editor).toContainText("scratch");
+
+  await page.clock.pauseAt(new Date("2026-12-17T10:00:00Z"));
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __quietFallback: { setReadError: (code: string | null) => void };
+      }
+    ).__quietFallback.setReadError("IO_ERROR");
+  });
+  await externalChange(page, "scratch\nupdated outside\n");
+
+  const banner = page.getByRole("alert");
+  await expect(banner).toContainText("外部の変更を読み込めませんでした");
+  await expect(app.toast).toHaveCount(0);
+
+  // 3 秒以上経過してもバナーは消えない。
+  await page.clock.runFor(10_000);
+  await expect(banner).toContainText("外部の変更を読み込めませんでした");
+
+  // 読み込み障害が直ったあとに「再読み込み」を押すと最新本文へ更新されバナーが消える。
+  await page.evaluate(() => {
+    (
+      window as unknown as {
+        __quietFallback: { setReadError: (code: string | null) => void };
+      }
+    ).__quietFallback.setReadError(null);
+  });
+  await banner.getByRole("button", { name: "再読み込み" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(app.editor).toContainText("updated outside");
+});

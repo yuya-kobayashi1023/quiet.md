@@ -17,13 +17,7 @@ import {
 } from "react";
 import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
-import {
-  Sidebar,
-  FileContextMenu,
-  MultiFileContextMenu,
-  RecentContextMenu,
-  WorkspaceContextMenu,
-} from "@/features/sidebar/Sidebar";
+import { Sidebar } from "@/features/sidebar/Sidebar";
 import { StatusBar, TopBar } from "@/features/shell/TopBar";
 import { useSyncScroll } from "@/features/shell/use-sync-scroll";
 import { saveCopy, useDocumentClose } from "@/features/shell/use-document-close";
@@ -41,7 +35,7 @@ import { HEADING_MARGIN } from "@/features/toc/use-active-heading";
 import {
   ProblemBanner,
   Toast,
-  type BannerAction,
+  type ShowToast,
   type ToastState,
 } from "@/ui/components/Banner";
 import { whenNotComposing } from "@/ui/ime";
@@ -84,9 +78,24 @@ import {
   type FocusToggle,
 } from "@/features/shell/focus-toggles";
 import "@/ui/global.css";
+import "@/ui/components/context-menu.css";
 
 const loadPreview = () => import("@/features/preview/Preview");
 const loadTocPopover = () => import("@/features/toc/TocPopover");
+const loadSidebarContextMenus = () => import("@/features/sidebar/SidebarContextMenus");
+
+const FileContextMenu = lazy(() =>
+  loadSidebarContextMenus().then((m) => ({ default: m.FileContextMenu })),
+);
+const MultiFileContextMenu = lazy(() =>
+  loadSidebarContextMenus().then((m) => ({ default: m.MultiFileContextMenu })),
+);
+const RecentContextMenu = lazy(() =>
+  loadSidebarContextMenus().then((m) => ({ default: m.RecentContextMenu })),
+);
+const WorkspaceContextMenu = lazy(() =>
+  loadSidebarContextMenus().then((m) => ({ default: m.WorkspaceContextMenu })),
+);
 
 const Preview = lazy(() => loadPreview().then((m) => ({ default: m.Preview })));
 const PrintSheet = lazy(() =>
@@ -200,6 +209,11 @@ export function App() {
   const [pdfExport, setPdfExport] = useState<{ path: string } | null>(null);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
+  const [externalChangeError, setExternalChangeError] = useState<{
+    path: string;
+    message: string;
+  } | null>(null);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   // 文書を離れる瞬間に読むための写し。state は render 待ちで遅れる。
   const cursorRef = useRef(cursor);
@@ -247,12 +261,12 @@ export function App() {
   // Read モードで遅延読み込み中の Preview へスクロール復元を引き継ぐための行番号。
   const pendingReadScrollLine = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string, ...actions: BannerAction[]) => {
-    setToast({ id: Date.now(), message, actions });
+  const showToast: ShowToast = useCallback((request) => {
+    setToast({ id: Date.now(), message: request.message, actions: request.actions ?? [] });
   }, []);
 
-  // 復元用の控え（crash recovery）は補助機能。更新できなくても保存は続け、Toast で控えめに知らせる。
-  useEffect(() => documentService.onRecoveryWarning(showToast), [showToast]);
+  // 復元用の控え（crash recovery）は補助機能。更新できなくても保存は続け、持続する Inline banner で知らせる（ADR-036）。
+  useEffect(() => documentService.onRecoveryWarning(setRecoveryWarning), []);
 
   const openFind = useCallback((query?: string) => {
     const view = editorView.current;
@@ -265,7 +279,14 @@ export function App() {
   }, []);
 
   useEffect(() => setFind(null), [session?.path]);
-  const { closeDocument, closeDialog } = useDocumentClose(cursorRef, showToast);
+  useEffect(() => setExternalChangeError(null), [session?.path]);
+  const {
+    closeDocument,
+    closeDialog,
+    closeGuardError,
+    retryCloseGuard,
+    dismissCloseGuardError,
+  } = useDocumentClose(cursorRef, showToast);
 
   /**
    * 絶対パスで文書を開く（ADR-013）。
@@ -315,7 +336,10 @@ export function App() {
     (entry: WorkspaceEntry, error: unknown): boolean => {
       if (!(error instanceof NativeError && error.code === "NOT_FOUND")) return false;
       settingsService.forgetWorkspace(entry.path);
-      showToast(`${entry.name} が見つかりません。履歴から削除しました`);
+      showToast({
+        urgency: "action_required",
+        message: `${entry.name} が見つかりません。履歴から削除しました`,
+      });
       return true;
     },
     [showToast],
@@ -342,7 +366,10 @@ export function App() {
         } catch (error) {
           // 切り替えに失敗しても、対象のファイルは単体ファイルとして開く（ADR-018 §2）。
           if (!forgetMissingWorkspace(owner, error)) {
-            showToast(error instanceof NativeError ? error.message : "フォルダを開けません");
+            showToast({
+              urgency: "action_required",
+              message: error instanceof NativeError ? error.message : "フォルダを開けません",
+            });
           }
         }
       }
@@ -391,7 +418,10 @@ export function App() {
       if (target?.kind === "file") {
         await openPath(target.path).catch((error: unknown) => {
           // 関連付けから開いたファイルが無い・読めない場合。黙って空の画面にしない。
-          showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+          showToast({
+            urgency: "action_required",
+            message: error instanceof NativeError ? error.message : "ファイルを開けません",
+          });
         });
         return;
       }
@@ -429,7 +459,10 @@ export function App() {
             return;
           }
           await openFileTarget(target.path).catch((error: unknown) => {
-            showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+            showToast({
+              urgency: "action_required",
+              message: error instanceof NativeError ? error.message : "ファイルを開けません",
+            });
           });
         })();
       })
@@ -451,7 +484,10 @@ export function App() {
     void native
       .onDropRejected(() => {
         if (disposed) return;
-        showToast("Markdown ファイルかフォルダをドロップしてください");
+        showToast({
+          urgency: "action_required",
+          message: "Markdown ファイルかフォルダをドロップしてください",
+        });
       })
       .then((fn) => {
         if (disposed) fn();
@@ -483,6 +519,7 @@ export function App() {
         if (disposed) return;
         if (event.type === "removed") {
           documentService.handleExternalDelete(event.path);
+          setExternalChangeError((current) => (current?.path === event.path ? null : current));
           void workspaceService.refresh();
           return;
         }
@@ -490,9 +527,20 @@ export function App() {
           void workspaceService.refresh();
           return;
         }
-        void documentService.handleExternalChange(event.path, event.revision).catch(() => {
-          showToast("外部の変更を読み込めませんでした");
-        });
+        void documentService
+          .handleExternalChange(event.path, event.revision)
+          .then(() => {
+            if (disposed) return;
+            setExternalChangeError((current) => (current?.path === event.path ? null : current));
+          })
+          .catch(() => {
+            if (disposed) return;
+            setExternalChangeError({
+              path: event.path,
+              message:
+                "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。",
+            });
+          });
       })
       .then((fn) => {
         if (disposed) fn();
@@ -502,7 +550,7 @@ export function App() {
       disposed = true;
       dispose?.();
     };
-  }, [showToast]);
+  }, []);
 
   /* ---------------------------------------------------------------- *
    * 即時 save（U-008）
@@ -687,7 +735,10 @@ export function App() {
     try {
       return await openPath(doc.path);
     } catch (error) {
-      showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+      showToast({
+        urgency: "action_required",
+        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+      });
       return false;
     }
   }, [openPath, showToast]);
@@ -696,7 +747,12 @@ export function App() {
     const path = relativeNoteTarget(baseDir, href);
     const target = workspace.snapshot?.documents.find((d) => d.path === path);
     if (target) void openDocument(target);
-    else showToast("リンク先のノートがワークスペースに見つかりません");
+    else {
+      showToast({
+        urgency: "action_required",
+        message: "リンク先のノートがワークスペースに見つかりません",
+      });
+    }
   }, [baseDir, workspace.snapshot, openDocument, showToast]);
   const live = settings.viewMode === "write" && settings.editMode === "live";
   const liveOptions = useMemo(() => live ? { baseDir, openDocument: openRelative, openTable: setTable } : undefined,
@@ -710,10 +766,16 @@ export function App() {
       } catch (error) {
         if (error instanceof NativeError && error.code === "NOT_FOUND") {
           settingsService.forgetRecent(file.path);
-          showToast(`${file.filename} が見つかりません。履歴から削除しました`);
+          showToast({
+            urgency: "action_required",
+            message: `${file.filename} が見つかりません。履歴から削除しました`,
+          });
           return;
         }
-        showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "ファイルを開けません",
+        });
       }
     },
     [openPath, showToast],
@@ -726,7 +788,10 @@ export function App() {
     try {
       await openPath(path);
     } catch (error) {
-      showToast(error instanceof NativeError ? error.message : "ファイルを開けません");
+      showToast({
+        urgency: "action_required",
+        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+      });
     }
   }, [openPath, showToast]);
 
@@ -737,7 +802,7 @@ export function App() {
 
   const newNote = useCallback(async () => {
     if (!workspace.snapshot) {
-      showToast("先に Workspace を開いてください");
+      showToast({ urgency: "action_required", message: "先に Workspace を開いてください" });
       return;
     }
     try {
@@ -748,7 +813,10 @@ export function App() {
       // 作成直後は Rename 状態に入る（interactions.md §4）。
       beginRename(doc.title);
     } catch (error) {
-      showToast(error instanceof NativeError ? error.message : "作成できません");
+      showToast({
+        urgency: "action_required",
+        message: error instanceof NativeError ? error.message : "作成できません",
+      });
     }
   }, [beginRename, openDocument, showToast, workspace.snapshot]);
 
@@ -757,7 +825,10 @@ export function App() {
     async (file: File): Promise<string | null> => {
       const path = documentService.session?.path;
       if (!path) {
-        showToast("ノートを開いてから貼り付けてください");
+        showToast({
+          urgency: "action_required",
+          message: "ノートを開いてから貼り付けてください",
+        });
         return null;
       }
       const filename = pastedImageFilename(new Date(), file.type);
@@ -766,7 +837,10 @@ export function App() {
         const saved = await native.savePastedImage(path, filename, await fileToBase64(file));
         return saved.relativePath;
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "画像を保存できません");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "画像を保存できません",
+        });
         return null;
       }
     },
@@ -779,7 +853,10 @@ export function App() {
     try {
       await openWorkspacePath(path);
     } catch (error) {
-      showToast(error instanceof NativeError ? error.message : "フォルダを開けません");
+      showToast({
+        urgency: "action_required",
+        message: error instanceof NativeError ? error.message : "フォルダを開けません",
+      });
     }
   }, [openWorkspacePath, showToast]);
 
@@ -794,7 +871,10 @@ export function App() {
         await openWorkspacePath(entry.path);
       } catch (error) {
         if (forgetMissingWorkspace(entry, error)) return;
-        showToast(error instanceof NativeError ? error.message : "フォルダを開けません");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "フォルダを開けません",
+        });
       }
     },
     [forgetMissingWorkspace, openWorkspacePath, showToast],
@@ -812,7 +892,7 @@ export function App() {
             break;
           case "copy-path":
             await navigator.clipboard.writeText(entry.path);
-            showToast("パスをコピーしました");
+            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
             break;
           case "reveal":
             await native.revealPath(entry.path);
@@ -822,7 +902,10 @@ export function App() {
             break;
         }
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+        });
       }
     },
     [openWorkspaceEntry, showToast],
@@ -944,37 +1027,49 @@ export function App() {
           case "duplicate":
             await native.duplicateDocument(doc.path);
             await workspaceService.refresh();
-            showToast(`${doc.filename} を複製しました`);
+            showToast({ urgency: "legacy_info_only", message: `${doc.filename} を複製しました` });
             break;
           case "copy-path":
             await navigator.clipboard.writeText(doc.path);
-            showToast("パスをコピーしました");
+            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
             break;
           case "reveal":
             await native.revealInFileManager(doc.path);
             break;
           case "archive":
             await workspaceService.setArchived([doc.relativePath], true);
-            showToast(`${doc.filename} をアーカイブしました`, {
-              label: "元に戻す",
-              onClick: () => void workspaceService.setArchived([doc.relativePath], false),
+            showToast({
+              urgency: "action_required",
+              message: `${doc.filename} をアーカイブしました`,
+              actions: [
+                {
+                  label: "元に戻す",
+                  onClick: () => void workspaceService.setArchived([doc.relativePath], false),
+                },
+              ],
             });
             break;
           case "restore":
             await workspaceService.setArchived([doc.relativePath], false);
-            showToast(`${doc.filename} を戻しました`);
+            showToast({ urgency: "legacy_info_only", message: `${doc.filename} を戻しました` });
             break;
           case "pin":
             await workspaceService.setPinned([doc.relativePath], true);
-            showToast(`${doc.filename} をピン止めしました`);
+            showToast({ urgency: "legacy_info_only", message: `${doc.filename} をピン止めしました` });
             break;
           case "unpin":
             await workspaceService.setPinned([doc.relativePath], false);
-            showToast(`${doc.filename} のピン止めを外しました`);
+            showToast({
+              urgency: "legacy_info_only",
+              message: `${doc.filename} のピン止めを外しました`,
+            });
             break;
         }
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+        });
       }
     },
     [beginRename, openDocument, showToast],
@@ -993,28 +1088,40 @@ export function App() {
           case "archive": {
             const targets = paths.filter((path) => !workspaceService.isArchived(path));
             await workspaceService.setArchived(targets, true);
-            showToast(`${targets.length} 件をアーカイブしました`, {
-              label: "元に戻す",
-              onClick: () => void workspaceService.setArchived(targets, false),
+            showToast({
+              urgency: "action_required",
+              message: `${targets.length} 件をアーカイブしました`,
+              actions: [
+                {
+                  label: "元に戻す",
+                  onClick: () => void workspaceService.setArchived(targets, false),
+                },
+              ],
             });
             break;
           }
           case "restore": {
             const targets = paths.filter((path) => workspaceService.isArchived(path));
             await workspaceService.setArchived(targets, false);
-            showToast(`${targets.length} 件を戻しました`);
+            showToast({ urgency: "legacy_info_only", message: `${targets.length} 件を戻しました` });
             break;
           }
           case "pin": {
             const targets = paths.filter((path) => !workspaceService.isPinned(path));
             await workspaceService.setPinned(targets, true);
-            showToast(`${targets.length} 件をピン止めしました`);
+            showToast({
+              urgency: "legacy_info_only",
+              message: `${targets.length} 件をピン止めしました`,
+            });
             break;
           }
           case "unpin": {
             const targets = paths.filter((path) => workspaceService.isPinned(path));
             await workspaceService.setPinned(targets, false);
-            showToast(`${targets.length} 件のピン止めを外しました`);
+            showToast({
+              urgency: "legacy_info_only",
+              message: `${targets.length} 件のピン止めを外しました`,
+            });
             break;
           }
           case "copy-path": {
@@ -1024,14 +1131,17 @@ export function App() {
               return doc ? [doc.path] : [];
             });
             await navigator.clipboard.writeText(full.join("\n"));
-            showToast("パスをコピーしました");
+            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
             break;
           }
         }
         // どの操作でも選択は解除する（ADR-024 §4）。「選択を解除」はこれだけを行う。
         setSelection(EMPTY_SELECTION);
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+        });
       }
     },
     [showToast],
@@ -1057,7 +1167,7 @@ export function App() {
           }
           case "copy-path":
             await navigator.clipboard.writeText(file.path);
-            showToast("パスをコピーしました");
+            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
             break;
           case "reveal":
             // Reveal は Workspace 内か、明示的に開いたファイルにしか使えない。
@@ -1070,7 +1180,10 @@ export function App() {
             break;
         }
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+        });
       }
     },
     [openPath, openRecent, openWorkspacePath, showToast],
@@ -1145,7 +1258,7 @@ export function App() {
   const exportPdf = useCallback(async () => {
     const current = documentService.session;
     if (!current) {
-      showToast("先にノートを開いてください");
+      showToast({ urgency: "action_required", message: "先にノートを開いてください" });
       return;
     }
     const target = await native.saveAsPdf(`${current.title}.pdf`);
@@ -1158,23 +1271,38 @@ export function App() {
     (path: string, error: unknown) => {
       setPdfExport(null);
       if (error) {
-        showToast(error instanceof NativeError ? error.message : "PDF を書き出せませんでした");
+        showToast({
+          urgency: "action_required",
+          message: error instanceof NativeError ? error.message : "PDF を書き出せませんでした",
+        });
         return;
       }
-      showToast(
-        "PDF を保存しました",
-        {
-          label: "開く",
-          // OS の既定のアプリで PDF そのものを開く。
-          onClick: () => void native.openPdf(path).catch(() => showToast("PDF を開けませんでした")),
-        },
-        {
-          label: "フォルダを開く",
-          // 保存先のフォルダを開き、書き出した PDF を選択状態にする。
-          onClick: () =>
-            void native.revealPath(path).catch(() => showToast("保存先を開けませんでした")),
-        },
-      );
+      showToast({
+        urgency: "direct_response_exception",
+        message: "PDF を保存しました",
+        actions: [
+          {
+            label: "開く",
+            // OS の既定のアプリで PDF そのものを開く。
+            onClick: () =>
+              void native
+                .openPdf(path)
+                .catch(() =>
+                  showToast({ urgency: "action_required", message: "PDF を開けませんでした" }),
+                ),
+          },
+          {
+            label: "フォルダを開く",
+            // 保存先のフォルダを開き、書き出した PDF を選択状態にする。
+            onClick: () =>
+              void native
+                .revealPath(path)
+                .catch(() =>
+                  showToast({ urgency: "action_required", message: "保存先を開けませんでした" }),
+                ),
+          },
+        ],
+      });
     },
     [showToast],
   );
@@ -1188,7 +1316,10 @@ export function App() {
     (key: FocusToggle) => {
       const next = !settingsService.get()[key];
       settingsService.update({ [key]: next });
-      showToast(`${FOCUS_TOGGLES[key].label}を${next ? "オン" : "オフ"}にしました`);
+      showToast({
+        urgency: "legacy_info_only",
+        message: `${FOCUS_TOGGLES[key].label}を${next ? "オン" : "オフ"}にしました`,
+      });
     },
     [showToast],
   );
@@ -1202,7 +1333,7 @@ export function App() {
   const showReadingTime = useCallback(async () => {
     const current = documentService.session;
     if (!current) {
-      showToast("先にノートを開いてください");
+      showToast({ urgency: "action_required", message: "先にノートを開いてください" });
       return;
     }
     // Read モードでは Editor が非表示なので、古い選択を誤参照せず本文全体を対象にする。
@@ -1216,7 +1347,10 @@ export function App() {
     const { calculateReadingTime, formatReadingTime } = await import(
       "@/domain/document/reading-time"
     );
-    showToast(formatReadingTime(calculateReadingTime(current.text, selectedText)));
+    showToast({
+      urgency: "direct_response_exception",
+      message: formatReadingTime(calculateReadingTime(current.text, selectedText)),
+    });
   }, [showToast]);
 
   const commands: Command[] = useMemo(
@@ -1357,11 +1491,29 @@ export function App() {
       try {
         await action();
       } catch (error) {
-        showToast(error instanceof NativeError ? error.message : "操作に失敗しました");
+        showToast({
+          urgency: "data_risk_supplement",
+          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+        });
       }
     },
     [showToast],
   );
+
+  const retryExternalReload = useCallback(async () => {
+    try {
+      await documentService.reloadFromDisk();
+      setExternalChangeError(null);
+    } catch (error) {
+      setExternalChangeError((current) => ({
+        path: documentService.session?.path ?? current?.path ?? "",
+        message:
+          error instanceof NativeError
+            ? `外部の変更を読み込めませんでした（${error.message}）。現在の表示は古い内容の可能性があります。`
+            : "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。",
+      }));
+    }
+  }, []);
 
   const problem = session?.problem ?? null;
   const problemActions = useMemo(() => {
@@ -1369,7 +1521,9 @@ export function App() {
     const copy = () =>
       void handleProblem(async () => {
         const current = documentService.session;
-        if (current && (await saveCopy(current))) showToast("コピーを保存しました");
+        if (current && (await saveCopy(current))) {
+          showToast({ urgency: "legacy_info_only", message: "コピーを保存しました" });
+        }
       });
     const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
     switch (problem.kind) {
@@ -1397,10 +1551,16 @@ export function App() {
           const text = await documentService.discardRecovered();
           if (text == null) return;
           // 破棄した本文は App Data に退避してある。ここでも取り消せるようにする。
-          showToast("復元した変更を破棄しました", {
-            label: "元に戻す",
-            onClick: () =>
-              void handleProblem(() => documentService.undoDiscardRecovered(path, text)),
+          showToast({
+            urgency: "action_required",
+            message: "復元した変更を破棄しました",
+            actions: [
+              {
+                label: "元に戻す",
+                onClick: () =>
+                  void handleProblem(() => documentService.undoDiscardRecovered(path, text)),
+              },
+            ],
           });
         });
         return [
@@ -1410,6 +1570,37 @@ export function App() {
       }
     }
   }, [problem, sessionPath, closeDocument, handleProblem, showToast]);
+
+  const closeGuardBanner = closeGuardError ? (
+    <ProblemBanner
+      problem={{
+        message:
+          "終了時の保存確認を開始できませんでした。ウィンドウを閉じる前に手動で保存してください。",
+      }}
+      actions={[
+        { label: "再試行", onClick: retryCloseGuard },
+        { label: "閉じる", onClick: dismissCloseGuardError },
+      ]}
+    />
+  ) : null;
+
+  const recoveryWarningBanner = recoveryWarning ? (
+    <ProblemBanner
+      problem={{ message: recoveryWarning }}
+      actions={[{ label: "閉じる", onClick: () => setRecoveryWarning(null) }]}
+    />
+  ) : null;
+
+  const externalChangeErrorBanner =
+    externalChangeError && session?.path === externalChangeError.path ? (
+      <ProblemBanner
+        problem={{ message: externalChangeError.message }}
+        actions={[
+          { label: "再読み込み", onClick: () => void retryExternalReload() },
+          { label: "閉じる", onClick: () => setExternalChangeError(null) },
+        ]}
+      />
+    ) : null;
 
   return (
     <>
@@ -1507,8 +1698,15 @@ export function App() {
                     </Suspense>
                   ) : null}
                   <div className="editor-wrap">
-                    {settings.viewMode !== "read" && session.problem ? (
-                      <ProblemBanner problem={session.problem} actions={problemActions} />
+                    {settings.viewMode !== "read" ? (
+                      <>
+                        {closeGuardBanner}
+                        {recoveryWarningBanner}
+                        {externalChangeErrorBanner}
+                        {session.problem ? (
+                          <ProblemBanner problem={session.problem} actions={problemActions} />
+                        ) : null}
+                      </>
                     ) : null}
 
                     <div className="editor-header">
@@ -1620,8 +1818,15 @@ export function App() {
                 </section>
 
                 <section className="pane preview-pane" ref={previewPane}>
-                  {settings.viewMode === "read" && session.problem ? (
-                    <ProblemBanner problem={session.problem} actions={problemActions} />
+                  {settings.viewMode === "read" ? (
+                    <>
+                      {closeGuardBanner}
+                      {recoveryWarningBanner}
+                      {externalChangeErrorBanner}
+                      {session.problem ? (
+                        <ProblemBanner problem={session.problem} actions={problemActions} />
+                      ) : null}
+                    </>
                   ) : null}
                   {settings.viewMode !== "write" ? (
                     <Suspense fallback={null}>
@@ -1643,6 +1848,8 @@ export function App() {
               </>
             ) : (
               <div className="empty-state">
+                {closeGuardBanner}
+                {recoveryWarningBanner}
                 {workspace.snapshot ? (
                   <>
                     <p>ノートを開く</p>
@@ -1685,32 +1892,38 @@ export function App() {
       {closeDialog}
 
       {recentMenu ? (
-        <RecentContextMenu
-          file={recentMenu.file}
-          position={recentMenu.position}
-          onClose={() => setRecentMenu(null)}
-          onAction={(action, file) => void onRecentAction(action, file)}
-        />
+        <Suspense fallback={null}>
+          <RecentContextMenu
+            file={recentMenu.file}
+            position={recentMenu.position}
+            onClose={() => setRecentMenu(null)}
+            onAction={(action, file) => void onRecentAction(action, file)}
+          />
+        </Suspense>
       ) : null}
 
       {workspaceMenu ? (
-        <WorkspaceContextMenu
-          entry={workspaceMenu.entry}
-          position={workspaceMenu.position}
-          onClose={() => setWorkspaceMenu(null)}
-          onAction={(action, entry) => void onWorkspaceAction(action, entry)}
-        />
+        <Suspense fallback={null}>
+          <WorkspaceContextMenu
+            entry={workspaceMenu.entry}
+            position={workspaceMenu.position}
+            onClose={() => setWorkspaceMenu(null)}
+            onAction={(action, entry) => void onWorkspaceAction(action, entry)}
+          />
+        </Suspense>
       ) : null}
 
       {contextMenu ? (
-        <FileContextMenu
-          document={contextMenu.document}
-          position={contextMenu.position}
-          archived={workspaceService.isArchived(contextMenu.document.relativePath)}
-          pinned={workspaceService.isPinned(contextMenu.document.relativePath)}
-          onClose={() => setContextMenu(null)}
-          onAction={(action, doc) => void onContextAction(action, doc)}
-        />
+        <Suspense fallback={null}>
+          <FileContextMenu
+            document={contextMenu.document}
+            position={contextMenu.position}
+            archived={workspaceService.isArchived(contextMenu.document.relativePath)}
+            pinned={workspaceService.isPinned(contextMenu.document.relativePath)}
+            onClose={() => setContextMenu(null)}
+            onAction={(action, doc) => void onContextAction(action, doc)}
+          />
+        </Suspense>
       ) : null}
 
       {editorMenu ? (
@@ -1720,7 +1933,7 @@ export function App() {
             target={editorMenu}
             view={editorView.current}
             onSearch={openFind}
-            onError={showToast}
+            onError={(message) => showToast({ urgency: "action_required", message })}
             onClose={() => setEditorMenu(null)}
           />
         </Suspense>
@@ -1733,14 +1946,16 @@ export function App() {
       ) : null}
 
       {multiMenu ? (
-        <MultiFileContextMenu
-          paths={multiMenu.paths}
-          position={multiMenu.position}
-          archived={workspace.metadata?.archived ?? []}
-          pinned={workspace.metadata?.pinned ?? []}
-          onClose={() => setMultiMenu(null)}
-          onAction={(action, paths) => void onMultiAction(action, paths)}
-        />
+        <Suspense fallback={null}>
+          <MultiFileContextMenu
+            paths={multiMenu.paths}
+            position={multiMenu.position}
+            archived={workspace.metadata?.archived ?? []}
+            pinned={workspace.metadata?.pinned ?? []}
+            onClose={() => setMultiMenu(null)}
+            onAction={(action, paths) => void onMultiAction(action, paths)}
+          />
+        </Suspense>
       ) : null}
 
       {moreMenu ? (
