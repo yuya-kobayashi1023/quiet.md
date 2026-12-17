@@ -6,7 +6,12 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTOSAVE_DELAY, DocumentService } from "./index";
+import {
+  AUTOSAVE_DELAY,
+  DocumentService,
+  RECOVERED_STALE_MESSAGE,
+  STALE_CONFLICT_MESSAGE,
+} from "./index";
 import {
   externalWrite,
   recoveryState,
@@ -142,6 +147,183 @@ describe("Crash recovery", () => {
     },
   );
 
+  it.each(["削除失敗", "削除前に停止"])(
+    "AC-O-2: 旧版の snapshot を更新できず%sしても、再起動後の Ctrl+S で保存済みの新版を上書きしない",
+    async (phase) => {
+      const service = new DocumentService();
+      const warnings: string[] = [];
+      service.onRecoveryWarning((message) => warnings.push(message));
+      await service.open(A);
+      service.setAutosave(false);
+      service.edit("旧版 A");
+      await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+      expect(live()).toBe("旧版 A");
+      service.edit("新版 B");
+
+      // 保存前の更新は失敗し（警告だけ出して保存は続ける）、保存後の削除も控えを消せない。
+      vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValueOnce(
+        new native.NativeError("IO_ERROR"),
+      );
+      if (phase === "削除失敗") {
+        vi.spyOn(native, "clearRecoverySnapshot").mockResolvedValueOnce(undefined);
+        await service.save();
+        expect(service.session).toMatchObject({ text: "新版 B", saveState: "clean" });
+      } else {
+        const save = native.saveDocument;
+        vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+          await save(input);
+          return new Promise<never>(() => {});
+        });
+        void service.save();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(warnings).toHaveLength(1);
+      vi.restoreAllMocks();
+      expect(await disk()).toBe("新版 B");
+      expect(live()).toBe("旧版 A");
+
+      const next = new DocumentService();
+      await next.open(A);
+      // 控えは保存済みの版より前の版を元にしている。見せるが、選ぶまでファイルには書かない。
+      expect(next.session).toMatchObject({ text: "旧版 A", saveState: "recovered" });
+      await next.save();
+      expect(await disk()).toBe("新版 B");
+      expect(next.session).toMatchObject({ text: "旧版 A", saveState: "conflict" });
+      expect(live()).toBe("旧版 A");
+
+      // ディスクの版を選べば、旧版は消さずに退避する。
+      await next.reloadFromDisk();
+      expect(next.session).toMatchObject({ text: "新版 B", saveState: "clean" });
+      expect(await disk()).toBe("新版 B");
+      expect(live()).toBeUndefined();
+      expect(discarded()).toEqual(["旧版 A"]);
+    },
+  );
+
+  /** #76 の複合障害のあと再起動し、旧版 A の控えを開いた状態（原本は新版 B）。 */
+  const reopenWithStaleSnapshot = async () => {
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    service.edit("旧版 A");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+    service.edit("新版 B");
+    vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValueOnce(
+      new native.NativeError("IO_ERROR"),
+    );
+    vi.spyOn(native, "clearRecoverySnapshot").mockResolvedValueOnce(undefined);
+    await service.save();
+    vi.restoreAllMocks();
+    const next = new DocumentService();
+    await next.open(A);
+    expect(next.session).toMatchObject({
+      text: "旧版 A",
+      saveState: "recovered",
+      problem: { message: RECOVERED_STALE_MESSAGE },
+    });
+    return next;
+  };
+
+  it("AC-O-1: 古い控えの Ctrl+S は古い控えだと分かる競合にし、「自分の変更を残す」は新版を退避してから上書きする", async () => {
+    const next = await reopenWithStaleSnapshot();
+    await next.save();
+    expect(next.session).toMatchObject({
+      saveState: "conflict",
+      problem: { kind: "conflict", message: STALE_CONFLICT_MESSAGE },
+    });
+
+    await next.keepMine();
+    expect(await disk()).toBe("旧版 A");
+    expect(next.session).toMatchObject({ text: "旧版 A", saveState: "clean" });
+    // 上書きした新版は消さずに退避してある。
+    expect(discarded()).toEqual(["新版 B"]);
+    expect(live()).toBeUndefined();
+  });
+
+  it("AC-O-1: 古い控えで「自分の変更を残す」を選んでも、新版を退避できなければ上書きしない", async () => {
+    const next = await reopenWithStaleSnapshot();
+    await next.save();
+    vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValueOnce(
+      new native.NativeError("IO_ERROR"),
+    );
+
+    await next.keepMine();
+    expect(await disk()).toBe("新版 B");
+    expect(next.session).toMatchObject({ text: "旧版 A", saveState: "conflict" });
+    // 復元した本文は live の控えに戻してある。
+    expect(live()).toBe("旧版 A");
+    expect(discarded()).toEqual([]);
+  });
+
+  it("AC-O-1: 古い控えの確認中に、開いたときと同じ版の通知が来ても競合にしない", async () => {
+    const next = await reopenWithStaleSnapshot();
+    await next.handleExternalChange(A, await native.documentRevision(A));
+    expect(next.session).toMatchObject({ text: "旧版 A", saveState: "recovered" });
+  });
+
+  it("AC-O-1: 版情報の無い v0.1.9 の控えでも、控えより後に原本が保存されていれば Ctrl+S で上書きしない", async () => {
+    seedRecovery(A, "旧版 A");
+    await vi.advanceTimersByTimeAsync(1000);
+    externalWrite(A, "新版 B");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(service.session).toMatchObject({
+      text: "旧版 A",
+      saveState: "recovered",
+      problem: { message: RECOVERED_STALE_MESSAGE },
+    });
+    await service.save();
+    expect(await disk()).toBe("新版 B");
+    expect(service.session?.saveState).toBe("conflict");
+    expect(live()).toBe("旧版 A");
+  });
+
+  it("AC-O-1: 元にした版から原本が変わっていなければ、再起動後の Ctrl+S で未保存の本文を保存する", async () => {
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    service.edit("未保存の A");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+    expect(recoveryState().live[0]?.base?.contentHash).toBe(
+      (await native.documentRevision(A)).contentHash,
+    );
+
+    // 保存せずに落ちた。
+    const next = new DocumentService();
+    await next.open(A);
+    expect(next.session).toMatchObject({ text: "未保存の A", saveState: "recovered" });
+    await next.save();
+    expect(await disk()).toBe("未保存の A");
+    expect(next.session?.saveState).toBe("clean");
+    expect(live()).toBeUndefined();
+  });
+
+  it("AC-O-1: 落ちている間に外で原本が変わったら、復元した本文の Ctrl+S は競合にして外の版を上書きしない", async () => {
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    service.edit("未保存の A");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+    externalWrite(A, "外部版");
+
+    const next = new DocumentService();
+    await next.open(A);
+    expect(next.session).toMatchObject({ text: "未保存の A", saveState: "recovered" });
+    await next.save();
+    expect(await disk()).toBe("外部版");
+    expect(next.session?.saveState).toBe("conflict");
+    expect(live()).toBe("未保存の A");
+
+    // 「ファイルの内容に戻す」→「元に戻す」をしても、元にした版は失わない。
+    const reopened = new DocumentService();
+    await reopened.open(A);
+    const text = await reopened.discardRecovered();
+    expect(await reopened.undoDiscardRecovered(A, text!)).toBe(true);
+    await reopened.save();
+    expect(await disk()).toBe("外部版");
+    expect(reopened.session?.saveState).toBe("conflict");
+  });
+
   it("AC-O-1: 保存前の snapshot 確認中に競合したら最新の追記を即時に残す", async () => {
     seedRecovery(A, "旧版 A");
     const service = new DocumentService();
@@ -226,9 +408,9 @@ describe("Crash recovery", () => {
     const service = new DocumentService();
     await service.open(A);
     const write = native.writeRecoverySnapshot;
-    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text) => {
+    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text, base) => {
       service.markPendingEdit(path, service.store.get().loadId, () => "書きかけ＋変換中");
-      await write(path, text);
+      await write(path, text, base);
     });
     expect(await service.close()).toBe(false);
     expect(await service.close()).toBe(true);
@@ -541,9 +723,9 @@ describe("Crash recovery", () => {
     await service.open(A);
     service.setAutosave(false);
     const write = native.writeRecoverySnapshot;
-    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text) => {
+    vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (path, text, base) => {
       await new Promise((resolve) => setTimeout(resolve, 50));
-      await write(path, text);
+      await write(path, text, base);
     });
     service.edit("旧版");
     await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);

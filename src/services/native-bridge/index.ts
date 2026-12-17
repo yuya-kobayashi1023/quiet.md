@@ -228,9 +228,11 @@ export const savePastedImage = (notePath: string, filename: string, dataBase64: 
  * Recovery（U-014）
  * ------------------------------------------------------------------ */
 
-export const writeRecoverySnapshot = (path: string, content: string) =>
-  invoke<void>("write_recovery_snapshot", { path, content });
+/** `base` は本文が元にしたディスクの版（#76）。 */
+export const writeRecoverySnapshot = (path: string, content: string, base: DiskRevision | null) =>
+  invoke<void>("write_recovery_snapshot", { path, content, base });
 
+/** 残っていた snapshot を消す。消せなければ reject する（無ければ成功）。 */
 export const clearRecoverySnapshot = (path: string) =>
   invoke<void>("clear_recovery_snapshot", { path });
 
