@@ -50,6 +50,13 @@ const RECOVERED: DocumentProblem = { kind: "recovered", message: RECOVERED_MESSA
  * 復元した本文が元にした版から、原本が変わっていたとき（#76）。保存済みの新版より古い控えか、
  * 落ちている間に外で変更されたかは区別できないので、どちらでも保存は競合として扱う。
  */
+/**
+ * 古い控えを保存しようとして競合したとき（#76）。「自分の変更を残す」はファイルの版を退避してから上書きする。
+ */
+export const STALE_CONFLICT_MESSAGE =
+  "ファイルには新しい版が保存されています。この復元した内容は、その版より古いものです。";
+/** v0.1.9 の控えで原本の方が新しいときの基準版。どの版とも一致しないので、保存は必ず競合になる。 */
+const UNKNOWN_BASE = (savedAt: number): DiskRevision => ({ modifiedAt: savedAt, size: 0, contentHash: "" });
 export const RECOVERED_STALE_MESSAGE =
   "前回保存されなかった変更を復元しました。ファイルはその後に変更されています。選ぶまでファイルには書き込みません。";
 const RECOVERED_STALE: DocumentProblem = { kind: "recovered", message: RECOVERED_STALE_MESSAGE };
@@ -69,6 +76,18 @@ export class DocumentService {
   private snapshotMayExist = false;
   /** 「ファイルの内容に戻す」で捨てた本文と、その本文が元にした版。「元に戻す」で版ごと戻す（#76）。 */
   private lastDiscarded: { path: string; text: string; revision: DiskRevision | null } | null = null;
+  /**
+   * 原本より古い版を元にした本文を開いている（#76）。disk は開いたときの原本の版。
+   * 同じ版の通知で競合にしない・競合の文言・「自分の変更を残す」の退避に使う。読込し直すと loadId で外れる。
+   */
+  private stale: { path: string; loadId: number; disk: DiskRevision } | null = null;
+
+  private staleFor(session: DocumentSession): DiskRevision | null {
+    const stale = this.stale;
+    return stale?.path === session.path && stale.loadId === this.store.get().loadId
+      ? stale.disk
+      : null;
+  }
   private openRequest = 0;
   private reloadRequest = 0;
   private lastNotification: { revision: DiskRevision } | null = null;
@@ -183,9 +202,14 @@ export class DocumentService {
     const recovered = snapshot == null || snapshot.content === doc.content ? null : snapshot;
     // 控えが元にした版から原本が変わっていたら、復元した本文はその版を基準に保存する。
     // Ctrl+S（復元の承認）でも保存は競合になり、保存済みの新版や外の変更を上書きしない（#76）。
-    // 版情報の無い v0.1.9 の控えは、今の原本を元にしたものとして扱う（従来どおり）。
-    const base = recovered?.base ?? null;
+    // 版情報の無い v0.1.9 の控えは、控えを書いた後に原本が更新されていれば同じく古いものとして扱う。
+    const base =
+      recovered == null
+        ? null
+        : recovered.base ??
+          (recovered.savedAt < doc.revision.modifiedAt ? UNKNOWN_BASE(recovered.savedAt) : null);
     const stale = base != null && base.contentHash !== doc.revision.contentHash;
+    this.stale = stale ? { path: doc.path, loadId: this.loads + 1, disk: doc.revision } : null;
     this.store.set({
       loadId: ++this.loads,
       session: {
@@ -367,6 +391,9 @@ export class DocumentService {
     if (this.session !== session) return false;
     this.clearTimers();
     this.pendingEdit = null;
+    this.stale = stale && session.revision
+      ? { path, loadId: this.loads + 1, disk: session.revision }
+      : null;
     this.store.set((prev) => ({
       ...prev,
       loadId: ++this.loads,
@@ -606,7 +633,7 @@ export class DocumentService {
       if (current.saveState !== "conflict") {
         const problem: DocumentProblem =
           error.code === "CONFLICT"
-            ? { kind: "conflict", message: error.message }
+            ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
             : error.code === "NOT_FOUND"
               ? { kind: "missing", message: error.message }
               : { kind: "save_error", message: error.message };
@@ -684,6 +711,8 @@ export class DocumentService {
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
     if (known?.contentHash === revision.contentHash) return;
+    // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
+    if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 
     if (session.saveState === "clean" && !this.hasPendingEditFor(session.path)) {
       await this.reloadFromDisk();
@@ -753,12 +782,46 @@ export class DocumentService {
       }));
       return;
     }
+    // 古い控えで上書きする前に、ファイルの新しい版を退避する。退避できなければ上書きしない（#76）。
+    if (this.staleFor(session)) {
+      const kept = await this.setAsideDisk(session, revision);
+      if (this.session !== session) return;
+      if (!kept) {
+        this.patchSession({
+          problem: {
+            kind: "conflict",
+            message: "ファイルの今の内容を退避できないため、上書きしませんでした。",
+          },
+        });
+        return;
+      }
+      this.stale = null;
+    }
     this.store.set((prev) => ({
       ...prev,
       incoming: null,
       session: { ...session, revision, saveState: "dirty", problem: null },
     }));
     await this.save();
+  }
+
+  /**
+   * ファイルの今の版（revision）を recovery/discarded へ退避する。live の控えを経由するので、
+   * 終わったら手元の本文を live へ書き戻す（上書きの保存が終わるまで残す）。
+   */
+  private setAsideDisk(session: DocumentSession, revision: DiskRevision): Promise<boolean> {
+    return this.queueRecovery(async () => {
+      const doc = await native.readDocument(session.path);
+      if (doc.revision.contentHash !== revision.contentHash) return false;
+      try {
+        await this.writeSnapshot(session.path, doc.content, doc.revision);
+        await native.discardRecoverySnapshot(session.path);
+        return true;
+      } finally {
+        const text = this.session?.path === session.path ? this.session.text : session.text;
+        await this.writeSnapshot(session.path, text, revision).catch(() => {});
+      }
+    }).catch(() => false);
   }
 
   /** 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。 */

@@ -15,11 +15,11 @@ import { gzipSync } from "node:zlib";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-// パフォーマンス予算（raw バイト基準。v0.1.9 計測値 + 約 11〜15% のマージン）。
+// パフォーマンス予算（raw バイト基準。v0.1.9 計測値 + 約 11〜16% のマージン）。
 // gzip は圧縮実装（OS / Node / Rolldown）で微差が出るため、判定は決定的な raw バイトで行い、
 // gzip サイズは参考値として出力に併記する。
 export const BUDGETS = {
-  entryJsBytes: 112_000, // 計測 96.55 kB (+16.0%)。#76 のデータ保全の修正で 110.34 kB になり 110 kB から上げた
+  entryJsBytes: 112_000, // 計測 96.55 kB (+16.0%)。#76 のデータ保全の修正後の実測 111.47 kB で 110 kB を超えたため上げた
   initialJsBytes: 920_000, // 計測 829.40 kB (+10.9%)
   initialCssBytes: 32_000, // 計測 27.86 kB (+14.8%)
   maxJsChunkBytes: 385_000, // 計測 338.82 kB (+13.6%)
