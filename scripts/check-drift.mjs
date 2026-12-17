@@ -588,8 +588,10 @@ function checkConfigKeys(file, obj, allowedKeys) {
 }
 for (const [file, dir] of [['playwright.config.ts', 'e2e'], ['playwright.native.config.ts', 'e2e-native']]) {
   const o = configObject(file, (x) => x);
-  checkConfigKeys(file, o, ['testDir', 'fullyParallel', 'forbidOnly', 'retries', 'workers', 'timeout', 'reporter',
-    'outputDir', 'use', 'projects', 'webServer', 'expect']);
+  const allowedKeys = ['testDir', 'fullyParallel', 'forbidOnly', 'retries', 'workers', 'timeout', 'reporter',
+    'outputDir', 'use', 'projects', 'webServer', 'expect'];
+  if (dir === 'e2e-native') allowedKeys.push('globalSetup');
+  checkConfigKeys(file, o, allowedKeys);
   if (o && propOf(o, 'testDir')?.value !== dir) errors.push(`${file}: testDir が ${dir} でない`);
   const projects = o && propOf(o, 'projects');
   for (const p of projects?.type === 'ArrayExpression' ? projects.elements : []) {
@@ -701,31 +703,229 @@ for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
   }
 }
 {
-  const file = 'e2e-native/fixtures.ts';
-  if (!exists(file)) errors.push(`${file} が無い（G-028）`);
-  else {
-    const source = read(file);
-    const { program } = parseSync(file, source);
+  // G-028:
+  //   (1) playwright.native.config.ts に globalSetup が設定され、指しているファイルが実在する
+  //   (2) e2e-native/ 配下で connectOverCDP を呼ぶすべてのファイルが /json/list で type === "page" を待つ
+  //   (3) e2e-native の起動失敗リカバリ経路（fixtures.ts の launch と globalSetup）で EBWebView のクリーンアップを維持する
+  const nativeConfig = configObject('playwright.native.config.ts', (x) => x);
+  const globalSetupProp = nativeConfig && propOf(nativeConfig, 'globalSetup');
+  const globalSetupPath =
+    globalSetupProp && (globalSetupProp.type === 'Literal' || globalSetupProp.type === 'StringLiteral') &&
+    typeof globalSetupProp.value === 'string'
+      ? globalSetupProp.value.replace(/^\.\//, '')
+      : null;
+  if (!globalSetupPath) {
+    errors.push('playwright.native.config.ts: globalSetup が静的文字列で設定されていない（WebView2 事前ウォームアップが無い。G-028）');
+  } else if (!exists(globalSetupPath)) {
+    errors.push(`playwright.native.config.ts: globalSetup のファイル ${globalSetupPath} が存在しない（G-028）`);
+  }
+
+  const nativeFiles = testFiles('e2e-native', (n) => /\.(?:ts|mts|js|mjs)$/.test(n));
+  let totalCdpCalls = 0;
+
+  const walkAst = (node, fn) => {
+    fn(node);
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walkAst(item, fn); });
+      else if (child?.type) walkAst(child, fn);
+    }
+  };
+  const inspectSignals = (node) => {
+    const signals = { hasLocalAppData: false, hasEbWebView: false, hasRm: false, callees: new Set() };
+    walkAst(node, (n) => {
+      if (n.type === 'Identifier' && n.name === 'LOCALAPPDATA') signals.hasLocalAppData = true;
+      if ((n.type === 'Literal' || n.type === 'StringLiteral') && typeof n.value === 'string') {
+        if (n.value === 'LOCALAPPDATA') signals.hasLocalAppData = true;
+        if (n.value.includes('EBWebView')) signals.hasEbWebView = true;
+      }
+      if (n.type === 'TemplateElement') {
+        const text = n.value.cooked ?? n.value.raw ?? '';
+        if (text.includes('EBWebView')) signals.hasEbWebView = true;
+      }
+      if (n.type === 'CallExpression') {
+        if (n.callee.type === 'Identifier') {
+          signals.callees.add(n.callee.name);
+          if (n.callee.name === 'rm' || n.callee.name === 'rmSync') signals.hasRm = true;
+        } else if (n.callee.type === 'MemberExpression') {
+          const prop = n.callee.computed ? keyName(n.callee.property) : n.callee.property?.name;
+          if (prop === 'rm' || prop === 'rmSync') signals.hasRm = true;
+        }
+      }
+    });
+    return signals;
+  };
+  const resolveRelativeNativeFile = (fromFile, spec) => {
+    if (!spec.startsWith('.')) return null;
+    const base = join(dirname(fromFile), spec).replace(/\\/g, '/');
+    for (const candidate of [base, `${base}.ts`, `${base}.mts`, `${base}.js`, `${base}.mjs`]) {
+      if (nativeFiles.includes(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  // ファイルごとの関数定義・import・関数シグナルを集める
+  const fileFuncs = new Map();
+  const fileImports = new Map();
+  const fnSignals = new Map();
+  const fnKey = (f, name) => `${f}::${name}`;
+
+  for (const file of nativeFiles) {
+    const { source, program } = parseFile(file);
     const calls = [];
-    const walk = (node, fn) => {
+    const walkCdp = (node, fn) => {
       const isFn = FUNCTIONS.includes(node.type) || node.type === 'FunctionDeclaration';
       const owner = isFn ? node : fn;
-      if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
-        node.callee.property?.name === 'connectOverCDP') calls.push({ call: node, fn: owner });
+      if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+        const prop = node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name;
+        if (prop === 'connectOverCDP') calls.push({ call: node, fn: owner });
+      }
       for (const child of Object.values(node)) {
-        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item, owner); });
-        else if (child?.type) walk(child, owner);
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walkCdp(item, owner); });
+        else if (child?.type) walkCdp(child, owner);
       }
     };
-    walk(program, null);
-    if (calls.length === 0) errors.push(`${file}: connectOverCDP が無い（G-028 の検査対象が消えた）`);
-    if (!source.includes('/json/list')) errors.push(`${file}: /json/list で CDP の target を見ていない（G-028）`);
-    for (const { call, fn } of calls) {
-      const before = fn ? source.slice(fn.start, call.start) : '';
-      if (!/\.type\s*===\s*["']page["']/.test(before)) {
-        errors.push(`${file}:${source.slice(0, call.start).split('\n').length} connectOverCDP の前に、type が page のアプリのページを待っていない（G-028）`);
+    walkCdp(program, null);
+    if (calls.length > 0) {
+      totalCdpCalls += calls.length;
+      if (!source.includes('/json/list')) errors.push(`${file}: /json/list で CDP の target を見ていない（G-028）`);
+      for (const { call, fn } of calls) {
+        const before = fn ? source.slice(fn.start, call.start) : source.slice(0, call.start);
+        if (!/\.type\s*===\s*["']page["']/.test(before)) {
+          errors.push(`${file}:${source.slice(0, call.start).split('\n').length} connectOverCDP の前に、type が page のアプリのページを待っていない（G-028）`);
+        }
       }
     }
+
+    const funcs = new Map();
+    const imports = new Map();
+    for (const stmt of program.body) {
+      if (stmt.type === 'ImportDeclaration' && typeof stmt.source?.value === 'string') {
+        const target = resolveRelativeNativeFile(file, stmt.source.value);
+        if (target) {
+          for (const spec of stmt.specifiers ?? []) {
+            if (spec.type === 'ImportSpecifier') {
+              const imported = keyName(spec.imported);
+              if (imported) imports.set(spec.local.name, fnKey(target, imported));
+            }
+          }
+        }
+      }
+      const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt;
+      if (decl?.type === 'FunctionDeclaration' && decl.id?.name) {
+        funcs.set(decl.id.name, decl);
+      } else if (decl?.type === 'VariableDeclaration') {
+        for (const d of decl.declarations ?? []) {
+          if (d.id?.type === 'Identifier' && d.init && FUNCTIONS.includes(d.init.type)) {
+            funcs.set(d.id.name, d.init);
+          }
+        }
+      }
+    }
+    fileFuncs.set(file, funcs);
+    fileImports.set(file, imports);
+    for (const [name, node] of funcs) {
+      fnSignals.set(fnKey(file, name), inspectSignals(node));
+    }
+  }
+
+  if (totalCdpCalls === 0) errors.push('e2e-native/: connectOverCDP が無い（G-028 の検査対象が消えた）');
+
+  // 関数呼び出し・import をたどって LOCALAPPDATA + EBWebView + rm の到達を不動点計算する
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [file, funcs] of fileFuncs) {
+      const imports = fileImports.get(file);
+      for (const name of funcs.keys()) {
+        const sig = fnSignals.get(fnKey(file, name));
+        for (const callee of sig.callees) {
+          const targetKey = funcs.has(callee) ? fnKey(file, callee) : imports.get(callee);
+          const targetSig = targetKey ? fnSignals.get(targetKey) : null;
+          if (!targetSig) continue;
+          for (const flag of ['hasLocalAppData', 'hasEbWebView', 'hasRm']) {
+            if (targetSig[flag] && !sig[flag]) {
+              sig[flag] = true;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  const isEbCleanupKey = (key) => {
+    const sig = fnSignals.get(key);
+    return Boolean(sig && sig.hasLocalAppData && sig.hasEbWebView && sig.hasRm);
+  };
+  const catchDoesEbCleanup = (file, catchNode) => {
+    const sig = inspectSignals(catchNode.body);
+    if (sig.hasLocalAppData && sig.hasEbWebView && sig.hasRm) return true;
+    const funcs = fileFuncs.get(file) ?? new Map();
+    const imports = fileImports.get(file) ?? new Map();
+    for (const callee of sig.callees) {
+      const targetKey = funcs.has(callee) ? fnKey(file, callee) : imports.get(callee);
+      if (targetKey && isEbCleanupKey(targetKey)) return true;
+    }
+    return false;
+  };
+
+  if (!exists('e2e-native/fixtures.ts')) {
+    errors.push('e2e-native/fixtures.ts が無い（G-028）');
+  } else {
+    const launchFn = fileFuncs.get('e2e-native/fixtures.ts')?.get('launch');
+    const catches = [];
+    if (launchFn) {
+      walkAst(launchFn, (n) => { if (n.type === 'CatchClause') catches.push(n); });
+    }
+    if (!catches.some((c) => catchDoesEbCleanup('e2e-native/fixtures.ts', c))) {
+      errors.push('e2e-native/fixtures.ts: launch() の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い（G-028）');
+    }
+  }
+
+  if (globalSetupPath && exists(globalSetupPath) && nativeFiles.includes(globalSetupPath)) {
+    const { program } = parseFile(globalSetupPath);
+    const catches = [];
+    walkAst(program, (n) => { if (n.type === 'CatchClause') catches.push(n); });
+    if (!catches.some((c) => catchDoesEbCleanup(globalSetupPath, c))) {
+      errors.push(`${globalSetupPath}: ウォームアップ失敗時の catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い（G-028）`);
+    }
+  }
+}
+
+// G-029: 実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない。
+//   入力（keyboard.type / keyboard.insertText / replaceBody）のあと、点が出た（dirtyDot の toBeVisible）
+//   ことを見る前に dirtyDot の toHaveCount(0) を待つと、(1) 点が出る前に空振りで通り保存を確かめない、
+//   (2) 自動保存の 700ms と保存の IO を 1 つの待ちに押し込む（run 50064255930 の file-io.spec.ts:77）。
+//   同じブロックの文を順に見る（入力 → 点が出た → 点が無い の順でなければ止める）。
+//   正当な例外は scripts/test-exceptions.json に { file, rule: "vacuous-save-wait", target: 行番号, why } で書く。
+{
+  const INPUT = /\.keyboard\.(?:type|insertText)\s*\(|\.replaceBody\s*\(/;
+  const SHOWN = /dirtyDot\s*\)\s*\.toBeVisible\s*\(/;
+  const GONE = /dirtyDot\s*\)\s*\.toHaveCount\s*\(\s*0\s*\)/;
+  for (const file of testFiles('e2e-native', (n) => /\.spec\.(?:ts|mts|js|mjs)$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const hasBlock = (node) => node.type === 'BlockStatement' || Object.values(node).some((child) =>
+      Array.isArray(child) ? child.some((item) => item?.type && hasBlock(item)) : child?.type && hasBlock(child));
+    const walk = (node) => {
+      if (node.type === 'BlockStatement' || node.type === 'Program') {
+        let typed = false;
+        for (const statement of node.body) {
+          const text = source.slice(statement.start, statement.end);
+          // ブロックを含む文（test・describe の登録、for・if）は中のブロックを自分の順で見る。ここでは葉の文だけを見る。
+          if (hasBlock(statement)) continue;
+          if (INPUT.test(text)) typed = true;
+          if (SHOWN.test(text)) typed = false;
+          if (typed && GONE.test(text) && !excepted(file, 'vacuous-save-wait', String(lineOf(statement)))) {
+            errors.push(`${file}:${lineOf(statement)} 入力のあと、点が出た（dirtyDot の toBeVisible）のを見る前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+          }
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
   }
 }
 
@@ -737,20 +937,28 @@ exceptions.forEach((e, i) => {
 // 9. 通知の統一ルール（ADR-036 §3）
 //   - alert / confirm / prompt 呼び出しを禁止する
 //   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
-//   - direct_response_exception は固定 2 箇所の許可リスト（App.tsx の onPdfDone・showReadingTime）に限定する
-//   - legacy_info_only は縮小専用許可台帳（scripts/notification-exceptions.json）と 1 対 1 照合し、未使用を残さない
+//   - direct_response_exception は固定 2 箇所の許可リスト（PrintSheet.tsx の notifyPdfDone・AppCommandPalette.tsx の showReadingTime）に限定する
+//   - info_only / legacy_info_only の Toast は全面禁止とし、scripts/notification-exceptions.json は空配列 [] のまま維持する
 //   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
 //   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
 {
   const NOTIFICATION_EXCEPTIONS_FILE = 'scripts/notification-exceptions.json';
-  const notificationExceptions = exists(NOTIFICATION_EXCEPTIONS_FILE)
-    ? JSON.parse(read(NOTIFICATION_EXCEPTIONS_FILE))
-    : [];
-  const usedNotificationExceptions = new Set();
+  if (exists(NOTIFICATION_EXCEPTIONS_FILE)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(read(NOTIFICATION_EXCEPTIONS_FILE));
+    } catch {
+      parsed = null;
+    }
+    if (!Array.isArray(parsed) || parsed.length > 0) {
+      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: 移行完了済みのため空配列 [] でなければならない（legacy_info_only / info_only 例外は再追加禁止。ADR-036 §3.2、G-003）`);
+    }
+  }
 
   const DIRECT_RESPONSE_ALLOWLIST = [
-    { file: 'src/app/App.tsx', owner: 'onPdfDone' },
-    { file: 'src/app/App.tsx', owner: 'showReadingTime' },
+    // どちらも遅延読み込みのモジュールにある（Entry JS に置かない。#95）。
+    { file: 'src/features/preview/PrintSheet.tsx', owner: 'notifyPdfDone' },
+    { file: 'src/app/AppCommandPalette.tsx', owner: 'showReadingTime' },
   ];
   const usedDirectResponses = new Set();
 
@@ -782,7 +990,6 @@ exceptions.forEach((e, i) => {
     'action_required',
     'data_risk_supplement',
     'direct_response_exception',
-    'legacy_info_only',
   ]);
   const BANNED_DIALOG_APIS = new Set(['alert', 'confirm', 'prompt']);
   const GLOBAL_DIALOG_RECEIVERS = new Set(['window', 'globalThis', 'self']);
@@ -793,13 +1000,6 @@ exceptions.forEach((e, i) => {
     node && (node.type === 'Literal' || node.type === 'StringLiteral') && typeof node.value === 'string'
       ? node.value
       : null;
-
-  const messageKeyOf = (node, source) => {
-    const str = staticStringOf(node);
-    if (str !== null) return str;
-    if (node?.type === 'TemplateLiteral') return source.slice(node.start + 1, node.end - 1);
-    return null;
-  };
 
   const enclosingOwnerName = (ancestors) => {
     for (let i = ancestors.length - 1; i >= 0; i--) {
@@ -824,8 +1024,14 @@ exceptions.forEach((e, i) => {
 
   const unwrapExpr = (node) => {
     let n = node;
-    while (n && ['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression'].includes(n.type)) {
-      n = n.expression;
+    while (n) {
+      if (['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion'].includes(n.type)) {
+        n = n.expression;
+      } else if (n.type === 'SequenceExpression' && n.expressions?.length > 0) {
+        n = n.expressions[n.expressions.length - 1];
+      } else {
+        break;
+      }
     }
     return n;
   };
@@ -887,6 +1093,22 @@ exceptions.forEach((e, i) => {
     const u = unwrapExpr(node);
     return (u?.type === 'Identifier' && u.name === 'showToast') ||
       (u?.type === 'MemberExpression' && memberName(u) === 'showToast');
+  };
+  const REACT_HOOK_DEP_NAMES = new Set([
+    'useCallback',
+    'useEffect',
+    'useMemo',
+    'useLayoutEffect',
+    'useInsertionEffect',
+    'useImperativeHandle',
+  ]);
+  const isReactDepsArray = (arrayNode, arrayParent) => {
+    if (arrayParent?.type !== 'CallExpression') return false;
+    const c = unwrapExpr(arrayParent.callee);
+    const name = c?.type === 'Identifier' ? c.name : c?.type === 'MemberExpression' ? memberName(c) : null;
+    if (!name || !REACT_HOOK_DEP_NAMES.has(name)) return false;
+    const depIdx = name === 'useImperativeHandle' ? 2 : 1;
+    return arrayParent.arguments[depIdx] === arrayNode;
   };
 
   const branchTerminates = (node) => {
@@ -994,11 +1216,8 @@ exceptions.forEach((e, i) => {
           errors.push(`${file}:${lineOf(node)} ${bannedApi}(): ブラウザ標準ダイアログは禁止（ADR-036 §3.2、G-003）`);
         }
 
-        // 2) showToast(...) 呼び出しの静的検証
-        const isShowToast =
-          (node.callee.type === 'Identifier' && node.callee.name === 'showToast') ||
-          (node.callee.type === 'MemberExpression' &&
-            (node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name) === 'showToast');
+        // 2) showToast(...) 呼び出しの静的検証（非 null 表明・括弧・型アサーション等も剥がして検査する）
+        const isShowToast = isShowToastRef(node.callee);
 
         if (isShowToast) {
           const [arg, ...rest] = node.arguments;
@@ -1009,7 +1228,9 @@ exceptions.forEach((e, i) => {
           } else {
             const urgencyNode = propOf(arg, 'urgency');
             const urgency = staticStringOf(urgencyNode);
-            if (!urgency || !ALLOWED_URGENCIES.has(urgency)) {
+            if (urgency === 'legacy_info_only' || urgency === 'info_only') {
+              errors.push(`${file}:${lineOf(node)} showToast: 知らせるだけ（${urgency}）の Toast は禁止（移行完了済み。ADR-036 §3.2、G-003）`);
+            } else if (!urgency || !ALLOWED_URGENCIES.has(urgency)) {
               errors.push(`${file}:${lineOf(node)} showToast: urgency は許可された静的文字列リテラルで書く（ADR-036 §3.2、G-003）`);
             } else if (urgency === 'direct_response_exception') {
               const owner = enclosingOwnerName(ancestors);
@@ -1020,20 +1241,6 @@ exceptions.forEach((e, i) => {
                 errors.push(`${file}:${lineOf(node)} showToast: direct_response_exception は許可された固定 2 箇所のみ（${owner ?? '<無名>'} は未許可。ADR-036 §3.2、G-003）`);
               } else {
                 usedDirectResponses.add(idx);
-              }
-            } else if (urgency === 'legacy_info_only') {
-              const msgKey = messageKeyOf(propOf(arg, 'message'), source);
-              if (msgKey === null) {
-                errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only は静的な message で許可台帳と照合する必要がある（ADR-036 §3.2、G-003）`);
-              } else {
-                const idx = notificationExceptions.findIndex(
-                  (entry, i) => !usedNotificationExceptions.has(i) && entry.file === file && entry.message === msgKey,
-                );
-                if (idx < 0) {
-                  errors.push(`${file}:${lineOf(node)} showToast: legacy_info_only「${msgKey}」は ${NOTIFICATION_EXCEPTIONS_FILE} に未登録（ADR-036 §3.2、G-003）`);
-                } else {
-                  usedNotificationExceptions.add(idx);
-                }
               }
             } else if (urgency === 'action_required') {
               const actionsNode = propOf(arg, 'actions');
@@ -1069,14 +1276,15 @@ exceptions.forEach((e, i) => {
       // 4) showToast の別名・setToast の直呼びで 2) の静的検証をすり抜けない
       const parent = ancestors[ancestors.length - 1];
       if (node.type === 'CallExpression') {
+        const callee = unwrapExpr(node.callee);
         if (
-          node.callee.type === 'MemberExpression' &&
-          isShowToastRef(node.callee.object) &&
-          ['call', 'apply', 'bind'].includes(memberName(node.callee))
+          callee?.type === 'MemberExpression' &&
+          isShowToastRef(callee.object) &&
+          ['call', 'apply', 'bind'].includes(memberName(callee))
         ) {
-          errors.push(`${file}:${lineOf(node)} showToast.${memberName(node.callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
+          errors.push(`${file}:${lineOf(node)} showToast.${memberName(callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
         }
-        if (node.callee.type === 'Identifier' && node.callee.name === 'setToast') {
+        if (callee?.type === 'Identifier' && callee.name === 'setToast') {
           const [arg] = node.arguments;
           const closes = node.arguments.length === 1 && unwrapExpr(arg)?.type === 'Literal' && unwrapExpr(arg).value === null;
           const inShowToast = file === 'src/app/App.tsx' && enclosingOwnerName(ancestors) === 'showToast';
@@ -1122,6 +1330,14 @@ exceptions.forEach((e, i) => {
         keyName(node.key) !== 'showToast') {
         errors.push(`${file}:${lineOf(node)} showToast: 別のキー名のプロパティに入れて別名にできない（ADR-036 §3.2、G-003）`);
       }
+      if (node.type === 'ArrayExpression' && !isReactDepsArray(node, parent) &&
+        (node.elements ?? []).some((el) => el && isShowToastRef(el.type === 'SpreadElement' ? el.argument : el))) {
+        errors.push(`${file}:${lineOf(node)} showToast: 配列へ入れて別名や間接呼び出しにできない（React Hook の依存配列のみ許可。ADR-036 §3.2、G-003）`);
+      }
+      if (node.type === 'AssignmentPattern' && isShowToastRef(node.right) &&
+        !(node.left?.type === 'Identifier' && node.left.name === 'showToast')) {
+        errors.push(`${file}:${lineOf(node)} showToast: デフォルト値で別名にできない（ADR-036 §3.2、G-003）`);
+      }
 
       // 5) スプレッド属性（{...{ role: "alert" }}）や変数経由のオブジェクトで 3) をすり抜けない
       if (node.type === 'Property' && parent?.type === 'ObjectExpression' && !NOTIFICATION_UI_ALLOWLIST.has(file)) {
@@ -1145,14 +1361,117 @@ exceptions.forEach((e, i) => {
     };
     walk(program, []);
   }
+}
 
-  notificationExceptions.forEach((e, i) => {
-    if (!e.file?.trim() || !e.message?.trim() || !e.why?.trim()) {
-      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: index ${i} に file / message / why の欠けがある（ADR-036 §3.2、G-003）`);
-    } else if (!usedNotificationExceptions.has(i)) {
-      errors.push(`${NOTIFICATION_EXCEPTIONS_FILE}: ${e.file}「${e.message}」はもう使われていない（消す。ADR-036 §3.2、G-003）`);
+// 10. ブラウザ E2E の決定論性と差分計算の Worker 退避（G-005、AC-T-13）
+//   - e2e/ では壁時計・固定時間タイマー（waitForTimeout / performance.now / Date.now / setInterval / setTimeout）を禁じる
+//   - src/ の本体コード（*.test.ts(x) を除く）は、重い差分関数（computeConflictDiff / buildCompareModel / runCompareJob）を
+//     定義元と compare-worker.ts 以外から直接 import / 呼び出しできない
+//   - CompareView がある間は compute-compare.ts が compare-worker.ts を module Worker で起動する
+{
+  const GLOBAL_TIMER_RECEIVERS = new Set(['window', 'globalThis', 'self']);
+  const BANNED_TIMERS = new Set(['setInterval', 'setTimeout']);
+  for (const file of testFiles('e2e', (n) => /\.ts$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const walk = (node) => {
+      if (node.type === 'CallExpression') {
+        const c = node.callee;
+        let hit = null;
+        if (c.type === 'Identifier' && BANNED_TIMERS.has(c.name)) {
+          hit = `${c.name}()`;
+        } else if (c.type === 'MemberExpression') {
+          const prop = c.computed ? keyName(c.property) : c.property?.name;
+          if (prop === 'waitForTimeout') {
+            hit = 'waitForTimeout()';
+          } else if (c.object.type === 'Identifier' && GLOBAL_TIMER_RECEIVERS.has(c.object.name) && prop && BANNED_TIMERS.has(prop)) {
+            hit = `${c.object.name}.${prop}()`;
+          } else if (c.object.type === 'Identifier' && (c.object.name === 'performance' || c.object.name === 'Date') && prop === 'now') {
+            hit = `${c.object.name}.now()`;
+          }
+        }
+        if (hit) {
+          errors.push(`${file}:${lineOf(node)} ${hit}: ブラウザ E2E で壁時計や固定タイマーに依存しない（Playwright の clock または因果順序で検証する。G-005）`);
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
+  }
+
+  const HEAVY_DIFF_FNS = new Set(['computeConflictDiff', 'buildCompareModel', 'runCompareJob']);
+  // Worker が使えないときのフォールバックだけは、compute-compare.ts から runCompareJob を呼べる。
+  const isFallback = (file, name) => file === 'src/features/compare/compute-compare.ts' && name === 'runCompareJob';
+  const HEAVY_DIFF_ALLOWED = new Set([
+    'src/domain/document/conflict-diff.ts',
+    'src/domain/document/compare-view.ts',
+    'src/features/compare/compare-worker.ts',
+  ]);
+  for (const file of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
+    if (HEAVY_DIFF_ALLOWED.has(file)) continue;
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const walk = (node) => {
+      if (node.type === 'ImportDeclaration' && node.importKind !== 'type') {
+        for (const spec of node.specifiers ?? []) {
+          if (spec.type === 'ImportSpecifier' && spec.importKind !== 'type') {
+            const imported = keyName(spec.imported);
+            if (imported && HEAVY_DIFF_FNS.has(imported) && !isFallback(file, imported)) {
+              errors.push(`${file}:${lineOf(spec)} ${imported}: 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接 import しない（AC-T-13、G-005）`);
+            }
+          }
+        }
+      }
+      if (node.type === 'CallExpression') {
+        const c = node.callee;
+        const name =
+          c.type === 'Identifier'
+            ? c.name
+            : c.type === 'MemberExpression'
+              ? (c.computed ? keyName(c.property) : c.property?.name)
+              : null;
+        if (name && HEAVY_DIFF_FNS.has(name) && !isFallback(file, name)) {
+          errors.push(`${file}:${lineOf(node)} ${name}(): 重い差分計算は compare-worker.ts 経由（Worker）で実行し、メインスレッドから直接呼ばない（AC-T-13、G-005）`);
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
+  }
+
+  const COMPARE_VIEW = 'src/features/compare/CompareView.tsx';
+  const COMPUTE_COMPARE = 'src/features/compare/compute-compare.ts';
+  if (exists(COMPARE_VIEW) || exists(COMPUTE_COMPARE)) {
+    if (!exists(COMPUTE_COMPARE)) {
+      errors.push(`${COMPUTE_COMPARE} が無い（差分計算を Worker へ逃がす経路が消えた。AC-T-13、G-005）`);
+    } else {
+      const { source, program } = parseFile(COMPUTE_COMPARE);
+      let hasCompareWorker = false;
+      const walk = (node) => {
+        if (node.type === 'NewExpression' && node.callee?.type === 'Identifier' && node.callee.name === 'Worker') {
+          const [urlArg, optArg] = node.arguments ?? [];
+          const urlSlice = urlArg ? source.slice(urlArg.start, urlArg.end) : '';
+          const typeVal = optArg?.type === 'ObjectExpression' ? propOf(optArg, 'type') : null;
+          const isModule = typeVal && (typeVal.type === 'Literal' || typeVal.type === 'StringLiteral') && typeVal.value === 'module';
+          if (urlSlice.includes('compare-worker.ts') && isModule) hasCompareWorker = true;
+        }
+        for (const child of Object.values(node)) {
+          if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+          else if (child?.type) walk(child);
+        }
+      };
+      walk(program);
+      if (!hasCompareWorker) {
+        errors.push(`${COMPUTE_COMPARE}: compare-worker.ts を type: "module" の Worker で起動していない（AC-T-13、G-005）`);
+      }
     }
-  });
+  }
 }
 
 if (errors.length) {

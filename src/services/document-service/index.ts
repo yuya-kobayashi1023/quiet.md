@@ -533,15 +533,25 @@ export class DocumentService {
     return this.enqueueSave();
   }
 
-  private enqueueSave(): Promise<void> {
-    this.saveChain = this.saveChain.then(
-      () => this.performSave(),
-      () => this.performSave(),
-    );
+  private enqueueSave(backup?: { session: DocumentSession; revision: DiskRevision }): Promise<void> {
+    const run = () => {
+      if (backup) {
+        // 退避した版を上書きできるのは、選択時の競合に対する今回の保存だけ。
+        this.syncPendingEdit(false);
+        if (this.session !== backup.session) return;
+        this.store.set((prev) => ({
+          ...prev,
+          incoming: null,
+          session: { ...backup.session, saveState: "dirty", problem: null },
+        }));
+      }
+      return this.performSave(backup?.revision);
+    };
+    this.saveChain = this.saveChain.then(run, run);
     return this.saveChain as Promise<void>;
   }
 
-  private async performSave(): Promise<void> {
+  private async performSave(backedUpRevision?: DiskRevision): Promise<void> {
     this.cancelAutosave();
     if (this.renaming) await this.renaming.catch(() => {});
 
@@ -594,7 +604,8 @@ export class DocumentService {
         content: snapshot,
         lineEnding: session.lineEnding,
         hasBom: session.hasBom,
-        expectedRevision: session.revision,
+        // 退避できた外部版は保存時の照合だけに使い、原稿の基準版にはしない。
+        expectedRevision: backedUpRevision ?? session.revision,
       });
 
       const current = currentSave();
@@ -610,6 +621,7 @@ export class DocumentService {
       if (!textChanged && hasPending && this.pendingEdit) {
         this.pendingEdit.wasClean = true;
       }
+      this.stale = null;
       this.patchSession({
         revision,
         saveState: stillDirty ? "dirty" : "clean",
@@ -672,6 +684,7 @@ export class DocumentService {
     }
 
     this.renaming = native.renameDocument(session.path, toFilename).then(async (result) => {
+      if (this.stale && this.staleFor(session)) this.stale.path = result.path;
       this.patchSession({ path: result.path, filename: result.filename, title: result.title });
       // 復元の確認中の本文は snapshot にしか無い。新しい名前の側へ付け替える（ADR-035）。
       const current = this.session;
@@ -784,7 +797,8 @@ export class DocumentService {
     }
     // 古い控えで上書きする前に、ファイルの新しい版を退避する。退避できなければ上書きしない（#76）。
     if (this.staleFor(session)) {
-      const kept = await this.setAsideDisk(session, revision);
+      const kept = await this.queueRecovery(() => native.backupExternalRevision(session.path, revision))
+        .then(() => true, () => false);
       if (this.session !== session) return;
       if (!kept) {
         this.patchSession({
@@ -795,7 +809,7 @@ export class DocumentService {
         });
         return;
       }
-      this.stale = null;
+      return this.enqueueSave({ session, revision });
     }
     this.store.set((prev) => ({
       ...prev,
@@ -814,25 +828,6 @@ export class DocumentService {
   async retryExternalChange(path: string): Promise<void> {
     const revision = await native.documentRevision(path);
     await this.handleExternalChange(path, revision);
-  }
-
-  /**
-   * ファイルの今の版（revision）を recovery/discarded へ退避する。live の控えを経由するので、
-   * 終わったら手元の本文を live へ書き戻す（上書きの保存が終わるまで残す）。
-   */
-  private setAsideDisk(session: DocumentSession, revision: DiskRevision): Promise<boolean> {
-    return this.queueRecovery(async () => {
-      const doc = await native.readDocument(session.path);
-      if (doc.revision.contentHash !== revision.contentHash) return false;
-      try {
-        await this.writeSnapshot(session.path, doc.content, doc.revision);
-        await native.discardRecoverySnapshot(session.path);
-        return true;
-      } finally {
-        const text = this.session?.path === session.path ? this.session.text : session.text;
-        await this.writeSnapshot(session.path, text, revision).catch(() => {});
-      }
-    }).catch(() => false);
   }
 
   /** 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。 */

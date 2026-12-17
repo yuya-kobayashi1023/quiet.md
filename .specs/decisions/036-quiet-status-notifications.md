@@ -134,9 +134,9 @@ Quiet は `principles.md` §1「Quiet by default」、§4「Feedback should be l
 
 ### 2.2 本ルールに違反する現行箇所（別 PR で是正）
 
-#### (A) 過剰通知: `知らせるだけ` なのに Toast を使っている **13 箇所**
+#### (A) 過剰通知: `知らせるだけ` なのに Toast を使っている **13 箇所**（移行完了）
 
-以下はすべて本ルールに違反する（明示例外の `App.tsx:1219` 読了時間・`App.tsx:1164` PDF 書き出し完了は除外済み）。**本 PR ではアプリケーションコードを変更せず、後続の別 PR で段階的に是正する。**
+以下 13 箇所はすべて静かな表現へ移行完了し、`scripts/notification-exceptions.json` は空配列 `[]` となった（明示例外の `App.tsx` 読了時間・PDF 書き出し完了の 2 箇所のみ恒久例外として維持）。**`LegacyToastUrgency` も削除済みであり、以降は `info_only` / `legacy_info_only` の Toast を型（`G-004`）と AST（`G-003`）の両面で全面禁止する。**
 
 | # | 場所（ファイル:行） | 今の出し方 | 違反理由 | 別 PR での是正方向 |
 |---|---|---|---|---|
@@ -226,9 +226,9 @@ export interface ToastRequest {
    - `showToast(...)` の呼び出しを AST で抽出し、`urgency` がオブジェクトリテラル上の静的文字列であることを要求する（動的変数・スプレッドで隠す形をエラーにする）。
    - `urgency: "action_required"` で `actions` が空の呼び出しが `catch` 節・エラーハンドラ・前提ガード以外の通常完了経路に置かれていないか検査する。
    - **恒久の明示例外（固定 allowlist）**: `urgency: "direct_response_exception"` を許可する箇所を明示一覧で固定する（現時点では `src/app/App.tsx` の **2 件**: 読了時間表示・PDF 書き出し完了のみ）。未登録ファイル・未登録箇所での `direct_response_exception` 使用は即座に CI で落とす。
-   - **移行期の許可台帳（縮小専用）**: `scripts/test-exceptions.json` と同じ構造で `scripts/notification-exceptions.json`（`{ file, message, why }`）を持ち、段階移行中の既存是正対象（§2.2 (A) の過剰通知 **13 件**＋§2.2 (B) の Inline banner 昇格対象 **3 件**。一括是正が完了すれば **0 件** へ収束）だけを登録する。新規の未登録 Toast は即座に CI で落とし、是正済みで不要になった例外が残っている場合もエラーにする（`check-drift.mjs` の `usedExceptions` と同じ仕組みで確実に 0 件へ収束させる）。
+   - **移行期の許可台帳（移行完了・空配列固定）**: 段階移行に使っていた `scripts/notification-exceptions.json` は 13 件すべての移行完了により空配列 `[]` へ収束させた。以降は `info_only` / `legacy_info_only` の Toast 呼び出しおよび `scripts/notification-exceptions.json` への再追加をすべて CI で落とす。
 3. **別製通知 UI の無断新設の検出**:
-   - `role="alert"` / `role="status"` / `aria-live` / `<dialog>` を持つ JSX 要素を AST で抽出し、許可された通知基盤・受動表示コンポーネント一覧（`Banner.tsx`、`use-document-close.tsx`、`SettingsModal.tsx`、`TableDialog.tsx`、`FindBar.tsx`、`SearchAllPanel.tsx`、Status bar 端の切替フィードバックを持つ `TopBar.tsx`、および導入する `.sr-only` ライブリージョン）以外のファイルへの無断追加を検出する。
+   - `role="alert"` / `role="status"` / `aria-live` / `<dialog>` を持つ JSX 要素を AST で抽出し、許可された通知基盤・受動表示コンポーネント一覧（`Banner.tsx`〔`ProblemBanner`・`Toast`・単一の `.sr-only` ライブリージョン `QuietStatus`〕、`use-document-close.tsx`、`SettingsModal.tsx`、`TableDialog.tsx`、`FindBar.tsx`、`SearchAllPanel.tsx`、Status bar 端の約 2 秒フィードバック `.status-cue` を持つ `TopBar.tsx`）以外のファイルへの無断追加を検出する。
    - 新たに通知面を増やす場合は、ADR または許可一覧の明示更新を必要にし、PR の差分に必ず現れるようにする。
 
 ### 3.3 誤検知の回避と回帰テスト

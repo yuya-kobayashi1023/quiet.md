@@ -295,7 +295,14 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     resetFallback();
-    settingsService.update({ openLastNoteOnLaunch: false, lastWorkspace: null });
+    settingsService.update({
+      openLastNoteOnLaunch: false,
+      lastWorkspace: null,
+      viewMode: "write",
+      focusMode: false,
+      typewriterMode: false,
+      zenMode: false,
+    });
     vi.spyOn(settingsService, "load").mockResolvedValue();
     vi.spyOn(native, "takeLaunchTarget").mockResolvedValue(null);
     vi.spyOn(native, "registerDocumentWindow").mockResolvedValue();
@@ -350,7 +357,8 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     expect(documentService.session?.problem).toBeNull();
 
     // Toast ではなく role="alert" + アイコン付きの Inline banner で出る。
-    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
     const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
     expect(banner?.textContent).toContain(RECOVERY_WARNING);
     expect(banner?.querySelector("svg")).not.toBeNull();
@@ -401,7 +409,8 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
 
     // 既存セッションの内容は壊さず、Toast ではなく持続する Inline banner を出す。
     expect(documentService.session?.text).toBe("# A\n");
-    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
     const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
     expect(banner?.textContent).toContain("外部の変更を読み込めませんでした");
     expect(banner?.querySelector("svg")).not.toBeNull();
@@ -446,6 +455,77 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     });
     expect(host.querySelector('.banner[role="alert"]')).toBeNull();
     expect(documentService.session?.text).toBe("# A\n外で更新された本文");
+  });
+
+  it.each([
+    ["別文書", "/notes/b.md", "成功"],
+    ["別文書", "/notes/b.md", "失敗"],
+    ["同じ文書", "/notes/a.md", "成功"],
+    ["同じ文書", "/notes/a.md", "失敗"],
+  ])("外部変更の古い再試行が新しい警告を消さず書き換えない（%s %s、再試行は%s）", async (_, path, result) => {
+    let emitFileChange!: (event: native.FileWatchEvent) => void;
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockImplementation(async (handler) => {
+      emitFileChange = handler;
+      return () => {};
+    });
+    const first = "/notes/a.md";
+    await documentService.open(first);
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    const read = vi.spyOn(native, "readDocument");
+    const failChange = async (target: string, text: string) => {
+      externalWrite(target, text);
+      const revision = await native.documentRevision(target);
+      read.mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      await act(async () => {
+        emitFileChange({ type: "changed", path: target, revision });
+        await flushMicrotasks();
+      });
+    };
+    const banner = () => host.querySelector('.banner[role="alert"]');
+    const retry = async () => {
+      const button = [...banner()!.querySelectorAll("button")].find(
+        (b) => b.textContent === "再読み込み",
+      )!;
+      await act(async () => {
+        button.click();
+        await flushMicrotasks();
+      });
+    };
+
+    await failChange(first, "最初の外部変更");
+    const old = await native.readDocument(first);
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    read.mockImplementationOnce(async () => {
+      await pending;
+      if (result === "失敗") throw new native.NativeError("IO_ERROR");
+      return old;
+    });
+    await retry();
+    if (path !== first) {
+      await act(async () => {
+        await documentService.open(path);
+      });
+    }
+    const before = documentService.session?.text;
+    await failChange(path, "新しい外部変更");
+    const warning = banner()?.textContent;
+    expect(warning).toContain("外部の変更を読み込めませんでした");
+
+    await act(async () => {
+      finish();
+      await flushMicrotasks();
+    });
+    expect(documentService.session?.text).toBe(before);
+    expect(banner()?.textContent).toBe(warning);
+    await retry();
+    expect(documentService.session?.text).toBe("新しい外部変更");
+    expect(banner()).toBeNull();
   });
 
   it("外部変更の読み込み失敗のあと打鍵して dirty になってから「再読み込み」を押しても、本文を置き換えず競合バナーで明示的な選択を求める", async () => {
@@ -636,7 +716,8 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
 
     // ノート未選択（.empty-state）でも持続する Inline banner が描画される。
     expect(documentService.session).toBeNull();
-    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
     const banner = host.querySelector<HTMLElement>('.empty-state .banner[role="alert"]');
     expect(banner?.textContent).toContain("終了時の保存確認を開始できませんでした");
     expect(banner?.querySelector("svg")).not.toBeNull();
@@ -679,5 +760,118 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
       closeBtn.click();
     });
     expect(host.querySelector('.banner[role="alert"]')).toBeNull();
+  });
+
+  it("ADR-036: フォーカス切替は Write では Status bar 表示も Toast も出さず、Read では Status bar 端に約 2 秒表示し、.sr-only は常時伝える", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    settingsService.update({ viewMode: "write", focusMode: false, zenMode: false });
+    await documentService.open("/notes/a.md");
+
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    // Write モード: F8 でフォーカスモード切替 → Toast なし・Status bar cue なし・.sr-only 通知あり
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    });
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector(".status-cue")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "フォーカスモードをオンにしました",
+    );
+
+    // Read モード: 本文の見た目が変わらないため Status bar 端に約 2 秒間だけ表示する
+    await act(async () => {
+      settingsService.update({ viewMode: "read" });
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    });
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector(".statusbar .status-cue")?.textContent).toBe("フォーカスモード オフ");
+    expect(host.querySelector(".topbar .status-cue")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "フォーカスモードをオフにしました",
+    );
+
+    // 2 秒後に自動消去される
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(host.querySelector(".status-cue")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+
+    // Read + 集中表示（Status bar が display: none で隠れる）: TopBar 端に表示して見失わない
+    await act(async () => {
+      settingsService.update({ zenMode: true });
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    });
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector(".statusbar .status-cue")).toBeNull();
+    expect(host.querySelector(".topbar .status-cue")?.textContent).toBe("フォーカスモード オン");
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "フォーカスモードをオンにしました",
+    );
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    });
+    expect(host.querySelector(".topbar .status-cue")?.textContent).toBe("タイプライターモード オン");
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "タイプライターモードをオンにしました",
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(host.querySelector(".status-cue")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+  });
+
+  it("ADR-036: 問題バナーのコピー保存は Toast を出さずボタン内のローカル FB と .sr-only で伝え、約 2 秒で元に戻る", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    vi.spyOn(native, "saveMarkdownCopy").mockResolvedValue(true);
+
+    await documentService.open("/notes/a.md");
+    documentService.edit("# A\n編集中");
+    // 外部削除を発生させて missing 問題バナーを出す
+    documentService.handleExternalDelete("/notes/a.md");
+
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
+    const copyBtn = [...banner!.querySelectorAll("button")].find(
+      (b) => b.textContent === "コピーを保存…",
+    )!;
+    await act(async () => {
+      copyBtn.click();
+      await flushMicrotasks();
+    });
+
+    // Toast は出ず、バナー内ボタンが Check + 完了文言へ切り替わり、読み上げは .sr-only のみに一本化する
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(banner?.querySelector(".banner-actions")?.getAttribute("aria-live")).toBe("off");
+    expect(copyBtn.classList.contains("is-done")).toBe(true);
+    expect(copyBtn.getAttribute("aria-label")).toBe("コピーを保存…");
+    expect(copyBtn.querySelector('[aria-hidden="true"]')?.textContent).toBe("コピーを保存しました");
+    expect(copyBtn.querySelector("svg")).not.toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "コピーを保存しました",
+    );
+
+    // 2 秒後にボタン文言が元に戻る（accessible name は終始変わらない）
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(copyBtn.classList.contains("is-done")).toBe(false);
+    expect(copyBtn.getAttribute("aria-label")).toBeNull();
+    expect(copyBtn.textContent).toBe("コピーを保存…");
   });
 });

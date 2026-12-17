@@ -530,6 +530,18 @@ export async function browserFallback<T>(
     case "read_recovery_snapshot":
       return (recovery.get(arg("path") as string) ?? null) as T;
 
+    case "backup_external_revision": {
+      const path = arg("path") as string;
+      if (readError) throw new NativeError(readError, { path });
+      const file = files.get(path);
+      if (!file) throw new NativeError("NOT_FOUND", { path });
+      const base = arg("expected") as DiskRevision;
+      if (revisionOf(file).contentHash !== base.contentHash) throw new NativeError("CONFLICT", { path });
+      if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
+      discardedRecovery.push({ path, content: file.content, savedAt: Date.now(), base });
+      return undefined as T;
+    }
+
     case "discard_recovery_snapshot": {
       const path = arg("path") as string;
       const snapshot = recovery.get(path);

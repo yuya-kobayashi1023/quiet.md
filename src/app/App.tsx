@@ -16,10 +16,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { EditorView } from "@codemirror/view";
-import { EditorSelection } from "@codemirror/state";
 import { Sidebar } from "@/features/sidebar/Sidebar";
 import { StatusBar, TopBar } from "@/features/shell/TopBar";
-import { useSyncScroll } from "@/features/shell/use-sync-scroll";
 import { saveCopy, useDocumentClose } from "@/features/shell/use-document-close";
 import { Editor } from "@/features/editor/Editor";
 import type { EditorContextTarget } from "@/features/editor/EditorContextMenu";
@@ -28,17 +26,18 @@ import {
   captureReloadCarry,
   type ReloadCarry,
 } from "@/features/editor/reload-carry";
-import type { Command } from "@/features/command-palette/CommandPalette";
+import type { AppCommandActions } from "./AppCommandPalette";
 import type { SearchHit } from "@/features/search/SearchAllPanel";
 import type { TableTarget } from "@/features/editor/table-edit";
-import { HEADING_MARGIN } from "@/features/toc/use-active-heading";
 import {
   ProblemBanner,
+  QuietStatus,
   Toast,
   type ShowToast,
   type ToastState,
 } from "@/ui/components/Banner";
 import { whenNotComposing } from "@/ui/ime";
+import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
 import {
   addFrontmatter,
   detectFrontmatter,
@@ -50,22 +49,21 @@ import {
   derivedStatsDelayMs,
 } from "@/domain/document/edit-performance";
 import { relativeNoteTarget } from "@/domain/document/note-path";
-import { pastedImageFilename } from "@/domain/document/pasted-image";
-import { toggleTaskLine } from "@/domain/document/task-list";
 import {
   filenameWithExtension,
-  HEADING_ID_PREFIX,
   type DocumentSummary,
 } from "@/domain/document/types";
 import {
   filenameOf,
   isInsideWorkspace,
+  parentOf,
   RECENT_LIMIT,
   visibleRecents,
   type RecentFile,
 } from "@/domain/document/recents";
 import { workspaceForPath, type WorkspaceEntry } from "@/domain/document/workspaces";
 import { EMPTY_SELECTION, type SidebarSelection } from "@/domain/document/selection";
+import type { SidebarActionDeps } from "./sidebar-actions";
 import { documentService } from "@/services/document-service";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
@@ -73,7 +71,7 @@ import * as native from "@/services/native-bridge";
 import { NativeError } from "@/domain/document/errors";
 import { resolveShortcut } from "@/features/shell/shortcuts";
 import {
-  FOCUS_TOGGLES,
+  focusToggleFeedback,
   sidebarToggle,
   type FocusToggle,
 } from "@/features/shell/focus-toggles";
@@ -82,8 +80,15 @@ import type { CompareViewProps } from "@/features/compare/CompareView";
 import "@/ui/components/context-menu.css";
 
 const loadPreview = () => import("@/features/preview/Preview");
+const loadDeferredEditing = () => import("./deferred-editing");
 const loadTocPopover = () => import("@/features/toc/TocPopover");
-const loadSidebarContextMenus = () => import("@/features/sidebar/SidebarContextMenus");
+const loadSidebarActions = () => import("./sidebar-actions");
+type SidebarActions = Awaited<ReturnType<typeof loadSidebarActions>>;
+const loadSidebarContextMenus = () => {
+  // メニューを出すと同時に、選んだときに使う操作も読み始める。
+  loadSidebarActions().catch(() => {});
+  return import("@/features/sidebar/SidebarContextMenus");
+};
 
 const FileContextMenu = lazy(() =>
   loadSidebarContextMenus().then((m) => ({ default: m.FileContextMenu })),
@@ -99,33 +104,53 @@ const WorkspaceContextMenu = lazy(() =>
 );
 
 const Preview = lazy(() => loadPreview().then((m) => ({ default: m.Preview })));
-const PrintSheet = lazy(() =>
-  import("@/features/preview/PrintSheet").then((m) => ({ default: m.PrintSheet })),
-);
+const loadPrintSheet = () => import("@/features/preview/PrintSheet");
+const PrintSheet = lazy(() => loadPrintSheet().then((m) => ({ default: m.PrintSheet })));
 const Metadata = lazy(() =>
   import("@/features/frontmatter/Metadata").then((m) => ({ default: m.Metadata })),
 );
 const TocOutline = lazy(() => loadTocPopover().then((m) => ({ default: m.TocOutline })));
-const TableDialog = lazy(() =>
-  import("@/features/editor/TableDialog").then((m) => ({ default: m.TableDialog })),
+/*
+ * 入力欄を持つ画面。起動して手が空いたら先読みし（preloadWhenIdle）、初めて開いたときも
+ * 同じ描画で入力欄を出す。開くキーの直後に打った文字（IME を含む）を本文へ取りこぼさない。
+ */
+const TableDialog = preloadable(() =>
+  import("@/features/editor/TableDialog").then((m) => m.TableDialog),
 );
-const SettingsModal = lazy(() =>
-  import("@/features/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+const SettingsModal = preloadable(() =>
+  import("@/features/settings/SettingsModal").then((m) => m.SettingsModal),
 );
-const CommandPalette = lazy(() =>
-  import("@/features/command-palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+const CommandPalette = preloadable(() =>
+  import("./AppCommandPalette").then((m) => m.AppCommandPalette),
+);
+const FindBar = preloadable(() => import("@/features/search/FindBar").then((m) => m.FindBar));
+const SearchAllPanel = preloadable(() =>
+  import("@/features/search/SearchAllPanel").then((m) => m.SearchAllPanel),
 );
 // 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
 const CompareView = lazy(() => import("@/features/compare/CompareView"));
-const FindBar = lazy(() =>
-  import("@/features/search/FindBar").then((m) => ({ default: m.FindBar })),
-);
-const SearchAllPanel = lazy(() =>
-  import("@/features/search/SearchAllPanel").then((m) => ({ default: m.SearchAllPanel })),
+const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
+const SyncScroll = lazy(() =>
+  import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
 );
 const EditorContextMenu = lazy(() =>
   import("@/features/editor/EditorContextMenu").then((m) => ({ default: m.EditorContextMenu })),
 );
+
+const COPY_SAVED_MSG = "コピーを保存しました";
+const OPEN_FILE_ERR = "ファイルを開けません";
+const OPEN_FOLDER_ERR = "フォルダを開けません";
+
+const errorMessage = (error: unknown, fallback = "操作に失敗しました"): string =>
+  error instanceof NativeError ? error.message : fallback;
+
+type QuietTuple = readonly [
+  seq: number,
+  srMessage: string,
+  statusCue?: string,
+  flashPaths?: readonly string[],
+  bannerCopyPath?: string,
+];
 
 function useStore<T>(store: { get: () => T; subscribe: (fn: () => void) => () => void }): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -144,29 +169,6 @@ function targetFromLocation(): native.OpenTarget | null {
   const workspace = params.get("workspace");
   if (workspace) return { kind: "workspace", path: workspace };
   return null;
-}
-
-/** パスの親フォルダ。区切りは Native が返した形をそのまま使う。 */
-function parentOf(path: string): string {
-  const separator = path.includes("\\") ? "\\" : "/";
-  const at = path.lastIndexOf(separator);
-  return at <= 0 ? path : path.slice(0, at);
-}
-
-/**
- * File を base64 にする。`btoa` に大きな文字列を組んで渡すと数 MB で stack を食うので、
- * FileReader の data URL から本文だけを切り出す。
- */
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = typeof reader.result === "string" ? reader.result : "";
-      resolve(url.slice(url.indexOf(",") + 1));
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
 }
 
 /** `target` の上端が pane の上端から `margin` px 下に来る scrollTop。 */
@@ -215,6 +217,9 @@ export function App() {
   const [pdfExport, setPdfExport] = useState<{ path: string } | null>(null);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [quiet, setQuiet] = useState<QuietTuple | null>(null);
+  const quietSeq = useRef(0);
+  const quietTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
   const [externalChangeError, setExternalChangeError] = useState<{
     path: string;
@@ -270,6 +275,45 @@ export function App() {
   const showToast: ShowToast = useCallback((request) => {
     setToast({ id: Date.now(), message: request.message, actions: request.actions ?? [] });
   }, []);
+
+  useEffect(
+    () =>
+      preloadWhenIdle(
+        [
+          CommandPalette.preload,
+          FindBar.preload,
+          SearchAllPanel.preload,
+          SettingsModal.preload,
+          TableDialog.preload,
+          MoreMenu.preload,
+          loadDeferredEditing,
+          loadSidebarActions,
+        ],
+        "app",
+      ),
+    [],
+  );
+
+  /** 緊急でない完了・切替の静かなフィードバック（ADR-036）。約 2 秒で自動消去する。 */
+  const notifyQuiet = useCallback(
+    (msg: string, cue?: string | true, paths?: readonly string[], copyPath?: string) => {
+      if (quietTimer.current) clearTimeout(quietTimer.current);
+      const seq = ++quietSeq.current;
+      setQuiet([seq, msg, cue === true ? msg : cue, paths, copyPath]);
+      quietTimer.current = setTimeout(() => {
+        quietTimer.current = null;
+        setQuiet(null);
+      }, 2000);
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (quietTimer.current) clearTimeout(quietTimer.current);
+    },
+    [],
+  );
 
   // 復元用の控え（crash recovery）は補助機能。更新できなくても保存は続け、持続する Inline banner で知らせる（ADR-036）。
   useEffect(() => documentService.onRecoveryWarning(setRecoveryWarning), []);
@@ -374,7 +418,7 @@ export function App() {
           if (!forgetMissingWorkspace(owner, error)) {
             showToast({
               urgency: "action_required",
-              message: error instanceof NativeError ? error.message : "フォルダを開けません",
+              message: errorMessage(error, OPEN_FOLDER_ERR),
             });
           }
         }
@@ -426,7 +470,7 @@ export function App() {
           // 関連付けから開いたファイルが無い・読めない場合。黙って空の画面にしない。
           showToast({
             urgency: "action_required",
-            message: error instanceof NativeError ? error.message : "ファイルを開けません",
+            message: errorMessage(error, OPEN_FILE_ERR),
           });
         });
         return;
@@ -467,7 +511,7 @@ export function App() {
           await openFileTarget(target.path).catch((error: unknown) => {
             showToast({
               urgency: "action_required",
-              message: error instanceof NativeError ? error.message : "ファイルを開けません",
+              message: errorMessage(error, OPEN_FILE_ERR),
             });
           });
         })();
@@ -743,7 +787,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+        message: errorMessage(error, OPEN_FILE_ERR),
       });
       return false;
     }
@@ -764,29 +808,6 @@ export function App() {
   const liveOptions = useMemo(() => live ? { baseDir, openDocument: openRelative, openTable: setTable } : undefined,
     [live, baseDir, openRelative]);
 
-  /** Recent の行を開く。無くなっていたらその場で履歴から外す（ADR-013）。 */
-  const openRecent = useCallback(
-    async (file: RecentFile) => {
-      try {
-        await openPath(file.path);
-      } catch (error) {
-        if (error instanceof NativeError && error.code === "NOT_FOUND") {
-          settingsService.forgetRecent(file.path);
-          showToast({
-            urgency: "action_required",
-            message: `${file.filename} が見つかりません。履歴から削除しました`,
-          });
-          return;
-        }
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "ファイルを開けません",
-        });
-      }
-    },
-    [openPath, showToast],
-  );
-
   /** ファイルを選んで開く。Workspace の外でもよい（U-001）。 */
   const openFile = useCallback(async () => {
     const path = await native.chooseMarkdownFile();
@@ -796,7 +817,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "ファイルを開けません",
+        message: errorMessage(error, OPEN_FILE_ERR),
       });
     }
   }, [openPath, showToast]);
@@ -821,7 +842,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "作成できません",
+        message: errorMessage(error, "作成できません"),
       });
     }
   }, [beginRename, openDocument, showToast, workspace.snapshot]);
@@ -837,16 +858,10 @@ export function App() {
         });
         return null;
       }
-      const filename = pastedImageFilename(new Date(), file.type);
-      if (!filename) return null;
       try {
-        const saved = await native.savePastedImage(path, filename, await fileToBase64(file));
-        return saved.relativePath;
-      } catch (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "画像を保存できません",
-        });
+        return await (await loadDeferredEditing()).savePastedImage(path, file, showToast);
+      } catch {
+        showToast({ urgency: "action_required", message: "画像を保存できません" });
         return null;
       }
     },
@@ -861,7 +876,7 @@ export function App() {
     } catch (error) {
       showToast({
         urgency: "action_required",
-        message: error instanceof NativeError ? error.message : "フォルダを開けません",
+        message: errorMessage(error, OPEN_FOLDER_ERR),
       });
     }
   }, [openWorkspacePath, showToast]);
@@ -879,42 +894,11 @@ export function App() {
         if (forgetMissingWorkspace(entry, error)) return;
         showToast({
           urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "フォルダを開けません",
+          message: errorMessage(error, OPEN_FOLDER_ERR),
         });
       }
     },
     [forgetMissingWorkspace, openWorkspacePath, showToast],
-  );
-
-  const onWorkspaceAction = useCallback(
-    async (action: string, entry: WorkspaceEntry) => {
-      try {
-        switch (action) {
-          case "open":
-            await openWorkspaceEntry(entry);
-            break;
-          case "open-new-window":
-            await native.openWorkspaceInNewWindow(entry.path);
-            break;
-          case "copy-path":
-            await navigator.clipboard.writeText(entry.path);
-            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
-            break;
-          case "reveal":
-            await native.revealPath(entry.path);
-            break;
-          case "forget":
-            settingsService.forgetWorkspace(entry.path);
-            break;
-        }
-      } catch (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
-        });
-      }
-    },
-    [openWorkspaceEntry, showToast],
   );
 
   const commitTitle = useCallback(async () => {
@@ -934,7 +918,7 @@ export function App() {
       setTitleError(null);
     } catch (error) {
       // 失敗したら元の名前へ戻す（AC-N）。
-      setTitleError(error instanceof NativeError ? error.message : "名前を変更できません");
+      setTitleError(errorMessage(error, "名前を変更できません"));
     }
   }, [session, titleDraft]);
 
@@ -963,30 +947,21 @@ export function App() {
    * Split の scroll 同期（ADR-012）
    * ---------------------------------------------------------------- */
 
-  useSyncScroll({
-    editorPane,
-    previewPane,
-    editorView,
-    // 片方しか見えていないときに同期しても意味がない。
-    enabled: settings.syncScroll && settings.viewMode === "split" && session != null,
-    // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
-    revision: documentKey,
-  });
+  // 片方しか見えていないときに同期しても意味がない。Split 以外では読み込みもしない（SyncScroll）。
+  const syncScroll = settings.syncScroll && settings.viewMode === "split" && session != null;
 
   /* ---------------------------------------------------------------- *
    * Search All からの移動（ADR-011）
    * ---------------------------------------------------------------- */
 
-  const openHit = useCallback(
-    async (hit: SearchHit) => {
-      const doc = workspace.snapshot?.documents.find((d) => d.path === hit.path);
-      if (!doc) return;
-      // Read では Editor が隠れている。行へ飛ぶ以上、書ける面を出す。
-      if (settingsService.get().viewMode === "read") setView("split");
-      if (await openDocument(doc)) setPendingHit(hit);
-    },
-    [openDocument, workspace.snapshot],
-  );
+  /** Search All の結果を開く。行の選択は Editor が立ち上がってから（pendingHit）。 */
+  const openHit = (hit: SearchHit) => {
+    const doc = workspace.snapshot?.documents.find((d) => d.path === hit.path);
+    if (!doc) return;
+    // Read では Editor が隠れている。行へ飛ぶ以上、書ける面を出す。
+    if (settingsService.get().viewMode === "read") setView("split");
+    void openDocument(doc).then((opened) => opened && setPendingHit(hit));
+  };
 
   // 文書が開かれ、その文書の Editor が立ち上がってから選択を移す。
   // Editor は documentKey（= path）が変わったときだけ作り直されるので、
@@ -995,205 +970,42 @@ export function App() {
     if (!pendingHit || !session || session.path !== pendingHit.path) return;
     const view = editorView.current;
     if (!view) return;
-
-    // 検索結果の行番号はファイル先頭からの通し番号。
-    // Editor が持つのは本文だけなので、Front Matter の行数を引く（ADR-002）。
-    const prefix = session.text.slice(0, detectFrontmatter(session.text).bodyOffset);
-    const frontmatterLines = prefix === "" ? 0 : prefix.split("\n").length - 1;
-    const target = Math.min(
-      Math.max(1, pendingHit.line - frontmatterLines),
-      view.state.doc.lines,
-    );
-
-    const line = view.state.doc.line(target);
-    const from = Math.min(line.from + pendingHit.column - 1, line.to);
-    const to = Math.min(from + pendingHit.length, line.to);
-
-    view.dispatch({
-      selection: EditorSelection.single(from, to),
-      effects: EditorView.scrollIntoView(from, { y: "center" }),
-    });
-    view.focus();
+    const text = session.text;
     setPendingHit(null);
+    loadDeferredEditing().then(
+      (m) => {
+        // 読み込みの間に文書が替わっていたら動かさない。
+        if (editorView.current === view) m.selectSearchHit(view, text, pendingHit);
+      },
+      () => {},
+    );
   }, [pendingHit, session]);
-
-  const onContextAction = useCallback(
-    async (action: string, doc: DocumentSummary) => {
-      try {
-        switch (action) {
-          case "open":
-            await openDocument(doc);
-            break;
-          case "open-new-window":
-            await native.openInNewWindow(doc.path);
-            break;
-          case "rename":
-            if (await openDocument(doc)) beginRename(doc.title);
-            break;
-          case "duplicate":
-            await native.duplicateDocument(doc.path);
-            await workspaceService.refresh();
-            showToast({ urgency: "legacy_info_only", message: `${doc.filename} を複製しました` });
-            break;
-          case "copy-path":
-            await navigator.clipboard.writeText(doc.path);
-            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
-            break;
-          case "reveal":
-            await native.revealInFileManager(doc.path);
-            break;
-          case "archive":
-            await workspaceService.setArchived([doc.relativePath], true);
-            showToast({
-              urgency: "action_required",
-              message: `${doc.filename} をアーカイブしました`,
-              actions: [
-                {
-                  label: "元に戻す",
-                  onClick: () => void workspaceService.setArchived([doc.relativePath], false),
-                },
-              ],
-            });
-            break;
-          case "restore":
-            await workspaceService.setArchived([doc.relativePath], false);
-            showToast({ urgency: "legacy_info_only", message: `${doc.filename} を戻しました` });
-            break;
-          case "pin":
-            await workspaceService.setPinned([doc.relativePath], true);
-            showToast({ urgency: "legacy_info_only", message: `${doc.filename} をピン止めしました` });
-            break;
-          case "unpin":
-            await workspaceService.setPinned([doc.relativePath], false);
-            showToast({
-              urgency: "legacy_info_only",
-              message: `${doc.filename} のピン止めを外しました`,
-            });
-            break;
-        }
-      } catch (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
-        });
-      }
-    },
-    [beginRename, openDocument, showToast],
-  );
-
-  /**
-   * まとめて選択した行への操作（ADR-024 §7）。
-   *
-   * 対象はその操作で実際に変わる行だけに絞る。アーカイブ済みと未アーカイブが混ざった
-   * 選択でも、Undo が触っていない行まで戻してしまうことがない。
-   */
-  const onMultiAction = useCallback(
-    async (action: string, paths: string[]) => {
-      try {
-        switch (action) {
-          case "archive": {
-            const targets = paths.filter((path) => !workspaceService.isArchived(path));
-            await workspaceService.setArchived(targets, true);
-            showToast({
-              urgency: "action_required",
-              message: `${targets.length} 件をアーカイブしました`,
-              actions: [
-                {
-                  label: "元に戻す",
-                  onClick: () => void workspaceService.setArchived(targets, false),
-                },
-              ],
-            });
-            break;
-          }
-          case "restore": {
-            const targets = paths.filter((path) => workspaceService.isArchived(path));
-            await workspaceService.setArchived(targets, false);
-            showToast({ urgency: "legacy_info_only", message: `${targets.length} 件を戻しました` });
-            break;
-          }
-          case "pin": {
-            const targets = paths.filter((path) => !workspaceService.isPinned(path));
-            await workspaceService.setPinned(targets, true);
-            showToast({
-              urgency: "legacy_info_only",
-              message: `${targets.length} 件をピン止めしました`,
-            });
-            break;
-          }
-          case "unpin": {
-            const targets = paths.filter((path) => workspaceService.isPinned(path));
-            await workspaceService.setPinned(targets, false);
-            showToast({
-              urgency: "legacy_info_only",
-              message: `${targets.length} 件のピン止めを外しました`,
-            });
-            break;
-          }
-          case "copy-path": {
-            const documents = workspaceService.store.get().snapshot?.documents ?? [];
-            const full = paths.flatMap((path) => {
-              const doc = documents.find((d) => d.relativePath === path);
-              return doc ? [doc.path] : [];
-            });
-            await navigator.clipboard.writeText(full.join("\n"));
-            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
-            break;
-          }
-        }
-        // どの操作でも選択は解除する（ADR-024 §4）。「選択を解除」はこれだけを行う。
-        setSelection(EMPTY_SELECTION);
-      } catch (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
-        });
-      }
-    },
-    [showToast],
-  );
 
   // Workspace を切り替えたら選択を捨てる（ADR-024 §4）。相対パスの指す先が変わる。
   useEffect(() => setSelection(EMPTY_SELECTION), [workspace.snapshot?.rootPath]);
 
-  const onRecentAction = useCallback(
-    async (action: string, file: RecentFile) => {
-      try {
-        switch (action) {
-          case "open":
-            await openRecent(file);
-            break;
-          case "open-new-window":
-            await native.openInNewWindow(file.path);
-            break;
-          case "open-folder": {
-            await openWorkspacePath(parentOf(file.path));
-            await openPath(file.path);
-            break;
-          }
-          case "copy-path":
-            await navigator.clipboard.writeText(file.path);
-            showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" });
-            break;
-          case "reveal":
-            // Reveal は Workspace 内か、明示的に開いたファイルにしか使えない。
-            // 行を操作した時点で明示的な選択なので、ここで許可を取る。
-            await native.allowSingleFile(file.path);
-            await native.revealInFileManager(file.path);
-            break;
-          case "forget":
-            settingsService.forgetRecent(file.path);
-            break;
-        }
-      } catch (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
-        });
-      }
-    },
-    [openPath, openRecent, openWorkspacePath, showToast],
-  );
+  /**
+   * サイドバーの右クリックメニューで選んだ操作（sidebar-actions.ts）。
+   * メニューを開くときに先読みしているので、選んだ時点ではほぼ読み込み済み。
+   */
+  const runSidebarAction = (
+    run: (actions: SidebarActions, deps: SidebarActionDeps) => Promise<void>,
+  ) => {
+    const deps: SidebarActionDeps = {
+      showToast,
+      notifyQuiet,
+      openDocument,
+      beginRename,
+      openPath,
+      openWorkspacePath,
+      openWorkspaceEntry,
+      clearSelection: () => setSelection(EMPTY_SELECTION),
+    };
+    loadSidebarActions()
+      .then((actions) => run(actions, deps))
+      // 読み込みの失敗。操作そのものの失敗は run の中で Toast にしている。
+      .catch(() => showToast({ urgency: "action_required", message: "操作に失敗しました" }));
+  };
 
   /* ---------------------------------------------------------------- *
    * TOC からの移動
@@ -1202,113 +1014,37 @@ export function App() {
   const goToHeading = useCallback(
     (heading: { offset: number; id: string }) => {
       const mode = settings.viewMode;
-      const behavior = mode === "read" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "smooth" : "instant";
-      if (mode !== "read") {
-        const view = editorView.current;
-        if (view) {
-          const line = view.state.doc.lineAt(Math.min(heading.offset, view.state.doc.length));
-          // 画面外の行は DOM がまだない。描画後の実測とスクロールを CodeMirror に任せる。
-          view.dispatch({
-            selection: { anchor: line.from },
-            effects: EditorView.scrollIntoView(line.from, { y: "start", yMargin: HEADING_MARGIN }),
-          });
-          view.focus();
-        }
-      }
-      if (mode !== "write") {
-        const target = document.getElementById(`${HEADING_ID_PREFIX}${heading.id}`);
-        const pane = previewPane.current;
-        if (target && pane) {
-          pane.scrollTo({ top: scrollTopFor(pane, target, HEADING_MARGIN), behavior });
-        }
-      }
+      loadDeferredEditing().then(
+        (m) => m.goToHeading(heading, mode, editorView.current, previewPane.current),
+        () => {},
+      );
       setTocOpen(false);
     },
     [settings.viewMode],
   );
 
-  /**
-   * Preview のチェックボックスから本文の `[ ]` を反転させる。
-   *
-   * Preview は Editor と同じ本文（Front Matter を除いた文字列）を描画しているので、
-   * 行番号はそのまま Editor の行に対応する。エディタの view に dispatch することで、
-   * 通常の入力と同じ経路（updateListener → documentService.edit）を通り、Undo も効く。
-   */
+  /** Preview のチェックボックスから本文の `[ ]` を反転させる（deferred-editing.ts）。 */
   const toggleTask = useCallback((line: number, expectedBody?: string) => {
     const view = editorView.current;
     if (!view) return;
-    const doc = view.state.doc;
-    // Preview が描画した本文と現在の Editor 本文の版が一致しない場合（デバウンス中・IME 未同期等）は
-    // 古い行番号で別のタスクを反転させないよう拒否する。
-    if (expectedBody !== undefined && doc.toString() !== expectedBody) return;
-    const target = doc.line(Math.min(Math.max(line, 1), doc.lines));
-    const toggled = toggleTaskLine(target.text);
-    if (toggled == null) return;
-    // 行ごと差し替えると、その行に置いてあるカーソルが行頭へ飛ぶ。
-    // 変わるのは `[ ]` の中の 1 文字だけなので、その 1 文字だけを書き換える。
-    let at = 0;
-    while (at < toggled.length && toggled[at] === target.text[at]) at++;
-    if (at === toggled.length) return;
-    view.dispatch({
-      changes: { from: target.from + at, to: target.from + at + 1, insert: toggled[at] },
-    });
+    loadDeferredEditing().then(
+      (m) => {
+        if (editorView.current === view) m.toggleTaskInEditor(view, line, expectedBody);
+      },
+      () => {},
+    );
   }, []);
 
-  /**
-   * Preview を PDF に書き出す（ADR-021）。
-   *
-   * 保存先を先に決め、紙面を mount してから Native に印刷させる。
-   * 完了と失敗は PrintSheet の onDone で受ける。
-   */
-  const exportPdf = useCallback(async () => {
-    const current = documentService.session;
-    if (!current) {
-      showToast({ urgency: "action_required", message: "先にノートを開いてください" });
-      return;
-    }
-    const target = await native.saveAsPdf(`${current.title}.pdf`);
-    if (!target) return;
-    // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
-    setPdfExport((job) => job ?? { path: target });
-  }, [showToast]);
-
+  /** PDF 書き出し（ADR-021）の完了と失敗。書き出しの開始はコマンドパレット（AppCommandPalette）。 */
   const onPdfDone = useCallback(
     (path: string, error: unknown) => {
       setPdfExport(null);
-      if (error) {
-        showToast({
-          urgency: "action_required",
-          message: error instanceof NativeError ? error.message : "PDF を書き出せませんでした",
-        });
-        return;
-      }
-      showToast({
-        urgency: "direct_response_exception",
-        message: "PDF を保存しました",
-        actions: [
-          {
-            label: "開く",
-            // OS の既定のアプリで PDF そのものを開く。
-            onClick: () =>
-              void native
-                .openPdf(path)
-                .catch(() =>
-                  showToast({ urgency: "action_required", message: "PDF を開けませんでした" }),
-                ),
-          },
-          {
-            label: "フォルダを開く",
-            // 保存先のフォルダを開き、書き出した PDF を選択状態にする。
-            onClick: () =>
-              void native
-                .revealPath(path)
-                .catch(() =>
-                  showToast({ urgency: "action_required", message: "保存先を開けませんでした" }),
-                ),
-          },
-        ],
-      });
+      // 結果の文言は PrintSheet のモジュールにある。ここに来る時点で読み込み済み。
+      loadPrintSheet()
+        .then((m) => m.notifyPdfDone(showToast, path, error))
+        .catch(() =>
+          showToast({ urgency: "action_required", message: "PDF の書き出しの結果を表示できませんでした" }),
+        );
     },
     [showToast],
   );
@@ -1317,17 +1053,17 @@ export function App() {
    * Commands / Shortcuts（U-029）
    * ---------------------------------------------------------------- */
 
-  /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034）。結果は Toast で短く返す。 */
+  /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034 / ADR-036）。Toast は使わない。 */
   const toggleFocusSetting = useCallback(
     (key: FocusToggle) => {
-      const next = !settingsService.get()[key];
+      const current = settingsService.get();
+      const next = !current[key];
       settingsService.update({ [key]: next });
-      showToast({
-        urgency: "legacy_info_only",
-        message: `${FOCUS_TOGGLES[key].label}を${next ? "オン" : "オフ"}にしました`,
-      });
+      notifyQuiet(
+        ...focusToggleFeedback(key, next, current.viewMode, documentService.session != null),
+      );
     },
-    [showToast],
+    [notifyQuiet],
   );
 
   /** Ctrl+B / サイドバーの表示切替。集中表示中なら、集中表示を解いてサイドバーを一覧まで開く（ADR-034）。 */
@@ -1335,77 +1071,23 @@ export function App() {
     settingsService.update(sidebarToggle(settingsService.get()));
   }, []);
 
-  /** コマンドパレットから現在の文書（または選択範囲）の文字数と読了目安を Toast で静かに表示する（AC-C-27）。 */
-  const showReadingTime = useCallback(async () => {
-    const current = documentService.session;
-    if (!current) {
-      showToast({ urgency: "action_required", message: "先にノートを開いてください" });
-      return;
-    }
-    // Read モードでは Editor が非表示なので、古い選択を誤参照せず本文全体を対象にする。
-    const view = settingsService.get().viewMode !== "read" ? editorView.current : null;
-    const selectedText = view
-      ? view.state.selection.ranges
-          .filter((range) => !range.empty)
-          .map((range) => view.state.sliceDoc(range.from, range.to))
-          .join("\n")
-      : "";
-    const { calculateReadingTime, formatReadingTime } = await import(
-      "@/domain/document/reading-time"
-    );
-    showToast({
-      urgency: "direct_response_exception",
-      message: formatReadingTime(calculateReadingTime(current.text, selectedText)),
-    });
-  }, [showToast]);
-
-  const commands: Command[] = useMemo(
-    () => [
-      { id: "new", label: "新規ノート", shortcut: "Ctrl+N", run: () => void newNote() },
-      { id: "save", label: "保存", shortcut: "Ctrl+S", run: () => void documentService.save() },
-      {
-        id: "open-workspace",
-        label: "フォルダを開く",
-        run: () => void openWorkspace(),
-      },
-      {
-        id: "open-file",
-        label: "ファイルを開く",
-        shortcut: "Ctrl+O",
-        run: () => void openFile(),
-      },
-      {
-        id: "toggle-sidebar",
-        label: "サイドバーの表示切替",
-        shortcut: "Ctrl+B",
-        run: toggleSidebar,
-      },
-      ...(Object.keys(FOCUS_TOGGLES) as FocusToggle[]).map((key) => ({
-        id: key,
-        label: `${FOCUS_TOGGLES[key].label}の切替`,
-        shortcut: FOCUS_TOGGLES[key].shortcut,
-        run: () => toggleFocusSetting(key),
-      })),
-      { id: "write", label: "編集画面", shortcut: "Ctrl+1", run: () => setView("write") },
-      { id: "live", label: "ライブ編集", run: () => settingsService.update({ viewMode: "write", editMode: "live" }) },
-      { id: "source", label: "ソース編集", run: () => settingsService.update({ viewMode: "write", editMode: "source" }) },
-      { id: "split", label: "Split", shortcut: "Ctrl+2", run: () => setView("split") },
-      { id: "read", label: "Read", shortcut: "Ctrl+3", run: () => setView("read") },
-      { id: "settings", label: "設定", shortcut: "Ctrl+,", run: () => setSettingsOpen(true) },
-      { id: "find", label: "この文書内を検索", shortcut: "Ctrl+F", run: () => openFind() },
-      {
-        id: "search-all",
-        label: "ワークスペース内を検索",
-        shortcut: "Ctrl+Shift+F",
-        run: () => setSearchAllOpen(true),
-      },
-      { id: "toc", label: "目次", run: () => setTocOpen(true) },
-      { id: "reading-time", label: "文字数と読了時間", run: () => void showReadingTime() },
-      { id: "export-pdf", label: "PDFを生成", run: () => void exportPdf() },
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [exportPdf, newNote, openFile, openWorkspace, showReadingTime, toggleSidebar, toggleFocusSetting],
-  );
+  /** コマンドパレットに渡す操作（AppCommandPalette）。一覧そのものはパレットと一緒に読み込む。 */
+  const commandActions: AppCommandActions = {
+    newNote: () => void newNote(),
+    openWorkspace: () => void openWorkspace(),
+    openFile: () => void openFile(),
+    toggleSidebar,
+    toggleFocusSetting,
+    setView: (mode) => setView(mode),
+    openSettings: () => setSettingsOpen(true),
+    openFind: () => openFind(),
+    openSearchAll: () => setSearchAllOpen(true),
+    openToc: () => setTocOpen(true),
+    // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
+    startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
+    showToast,
+    editorView: () => editorView.current,
+  };
 
   const setView = (mode: ViewMode) => {
     if (mode === "read") setFind(null);
@@ -1499,57 +1181,65 @@ export function App() {
       } catch (error) {
         showToast({
           urgency: "data_risk_supplement",
-          message: error instanceof NativeError ? error.message : "操作に失敗しました",
+          message: errorMessage(error),
         });
       }
     },
     [showToast],
   );
 
-  const retryExternalReload = useCallback(async (path: string) => {
+  const retryExternalReload = useCallback(async () => {
+    if (!externalChangeError) return;
+    // 同じパスでも次の失敗は別の警告。押した時点の警告だけを解消・更新する。
     try {
       // reloadFromDisk を直接呼ぶと、失敗後に打鍵した未保存の本文が確認なしに置き換わる。
       // 外部変更の通知として扱い直し、dirty なら競合バナーの明示的な選択に回す。
-      await documentService.retryExternalChange(path);
-      setExternalChangeError(null);
+      await documentService.retryExternalChange(externalChangeError.path);
+      setExternalChangeError((current) => (current === externalChangeError ? null : current));
     } catch (error) {
-      setExternalChangeError((current) => ({
-        path: documentService.session?.path ?? current?.path ?? "",
-        message:
-          error instanceof NativeError
-            ? `外部の変更を読み込めませんでした（${error.message}）。現在の表示は古い内容の可能性があります。`
-            : "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。",
-      }));
+      const message =
+        error instanceof NativeError
+          ? `外部の変更を読み込めませんでした（${error.message}）。現在の表示は古い内容の可能性があります。`
+          : "外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります。";
+      setExternalChangeError((current) =>
+        current === externalChangeError ? { ...current, message } : current,
+      );
     }
-  }, []);
+  }, [externalChangeError]);
 
   const problem = session?.problem ?? null;
+  const copySaved = quiet?.[4] === sessionPath && sessionPath != null;
   const problemActions = useMemo(() => {
     if (!problem || !sessionPath) return [];
     const copy = () =>
       void handleProblem(async () => {
         const current = documentService.session;
         if (current && (await saveCopy(current))) {
-          showToast({ urgency: "legacy_info_only", message: "コピーを保存しました" });
+          notifyQuiet(COPY_SAVED_MSG, undefined, undefined, current.path);
         }
       });
+    const copyAction = (label: string) => ({
+      label,
+      onClick: copy,
+      done: copySaved ? COPY_SAVED_MSG : undefined,
+    });
     const close = { label: "ノートを閉じる…", onClick: () => void closeDocument() };
     switch (problem.kind) {
       case "conflict":
         return [
           { label: "自分の変更を残す", onClick: () => void handleProblem(() => documentService.keepMine()) },
           { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
-          { label: "コピーを保存…", onClick: copy },
+          copyAction("コピーを保存…"),
         ];
       case "save_error":
         return [
           { label: "再試行", onClick: () => void documentService.retry() },
-          { label: "名前を付けて保存…", onClick: copy },
+          copyAction("名前を付けて保存…"),
           close,
         ];
       case "missing":
         return [
-          { label: "コピーを保存…", onClick: copy },
+          copyAction("コピーを保存…"),
           close,
         ];
       // Crash recovery（ADR-035）。どちらかを選ぶまでディスクへは書かない。
@@ -1577,7 +1267,7 @@ export function App() {
         ];
       }
     }
-  }, [problem, sessionPath, closeDocument, handleProblem, showToast]);
+  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast]);
 
   const closeGuardBanner = closeGuardError ? (
     <ProblemBanner
@@ -1604,11 +1294,13 @@ export function App() {
       <ProblemBanner
         problem={{ message: externalChangeError.message }}
         actions={[
-          { label: "再読み込み", onClick: () => void retryExternalReload(externalChangeError.path) },
+          { label: "再読み込み", onClick: () => void retryExternalReload() },
           { label: "閉じる", onClick: () => setExternalChangeError(null) },
         ]}
       />
     ) : null;
+
+  const statusCue: readonly [number, string] | null = quiet?.[2] ? [quiet[0], quiet[2]] : null;
 
   return (
     <>
@@ -1632,6 +1324,7 @@ export function App() {
           collapsed={settings.sidebarCollapsed}
           compact={settings.compactSidebar}
           showCreatedAt={settings.showCreatedAt}
+          flash={quiet?.[3]}
           onToggleCollapsed={() =>
             settingsService.update({ sidebarCollapsed: !settings.sidebarCollapsed })
           }
@@ -1643,7 +1336,7 @@ export function App() {
           onContextMenu={(document, position, paths) =>
             paths ? setMultiMenu({ paths, position }) : setContextMenu({ document, position })
           }
-          onSelectRecent={(file) => void openRecent(file)}
+          onSelectRecent={(file) => runSidebarAction((m, deps) => m.openRecent(deps, file))}
           onRecentContextMenu={(file, position) => setRecentMenu({ file, position })}
           onSelectWorkspace={(entry) => void openWorkspaceEntry(entry)}
           onOpenWorkspace={() => void openWorkspace()}
@@ -1658,6 +1351,7 @@ export function App() {
             onEditMode={editMode => settingsService.update({ viewMode: "write", editMode })}
             viewMode={settings.viewMode}
             tocOpen={tocOpen}
+            cue={settings.zenMode ? statusCue : null}
             onViewMode={setView}
             onToggleToc={() => setTocOpen((v) => !v)}
             onOpenPalette={() => setPaletteOpen(true)}
@@ -1892,6 +1586,7 @@ export function App() {
             countMode={settings.countMode}
             lineEnding={session?.lineEnding ?? "lf"}
             tabWidth={settings.tabWidth}
+            cue={settings.zenMode ? null : statusCue}
             onToggleCountMode={() =>
               settingsService.update({
                 countMode: settings.countMode === "characters" ? "words" : "characters",
@@ -1901,6 +1596,20 @@ export function App() {
         </div>
       </div>
 
+      {syncScroll ? (
+        <Suspense fallback={null}>
+          <SyncScroll
+            editorPane={editorPane}
+            previewPane={previewPane}
+            editorView={editorView}
+            enabled
+            // 文書や読込版が変わると Editor が作り直される。対応表も作り直す。
+            revision={documentKey}
+          />
+        </Suspense>
+      ) : null}
+
+      <QuietStatus message={quiet?.[1] ?? ""} seq={quiet?.[0] ?? 0} />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {closeDialog}
 
@@ -1910,7 +1619,9 @@ export function App() {
             file={recentMenu.file}
             position={recentMenu.position}
             onClose={() => setRecentMenu(null)}
-            onAction={(action, file) => void onRecentAction(action, file)}
+            onAction={(action, file) =>
+              runSidebarAction((m, deps) => m.runRecentAction(deps, action, file))
+            }
           />
         </Suspense>
       ) : null}
@@ -1921,7 +1632,9 @@ export function App() {
             entry={workspaceMenu.entry}
             position={workspaceMenu.position}
             onClose={() => setWorkspaceMenu(null)}
-            onAction={(action, entry) => void onWorkspaceAction(action, entry)}
+            onAction={(action, entry) =>
+              runSidebarAction((m, deps) => m.runWorkspaceAction(deps, action, entry))
+            }
           />
         </Suspense>
       ) : null}
@@ -1934,7 +1647,9 @@ export function App() {
             archived={workspaceService.isArchived(contextMenu.document.relativePath)}
             pinned={workspaceService.isPinned(contextMenu.document.relativePath)}
             onClose={() => setContextMenu(null)}
-            onAction={(action, doc) => void onContextAction(action, doc)}
+            onAction={(action, doc) =>
+              runSidebarAction((m, deps) => m.runFileAction(deps, action, doc))
+            }
           />
         </Suspense>
       ) : null}
@@ -1966,72 +1681,29 @@ export function App() {
             archived={workspace.metadata?.archived ?? []}
             pinned={workspace.metadata?.pinned ?? []}
             onClose={() => setMultiMenu(null)}
-            onAction={(action, paths) => void onMultiAction(action, paths)}
+            onAction={(action, paths) =>
+              runSidebarAction((m, deps) => m.runMultiAction(deps, action, paths))
+            }
           />
         </Suspense>
       ) : null}
 
       {moreMenu ? (
-        <div
-          className="context-menu"
-          role="menu"
-          style={{ left: moreMenu.x, top: moreMenu.y }}
-          onMouseLeave={() => setMoreMenu(null)}
-        >
-          {/* Front Matter がない文書にだけ出す導線（U-018）。常設ボタンは増やさない。 */}
-          {session && slice.raw == null ? (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                documentService.edit(addFrontmatter(session.text));
-                setMoreMenu(null);
-              }}
-            >
-              Metadata を追加
-            </button>
-          ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              openFind();
-              setMoreMenu(null);
+        <Suspense fallback={null}>
+          <MoreMenu
+            position={moreMenu}
+            canAddMetadata={session != null && slice.raw == null}
+            onAddMetadata={() => {
+              const current = documentService.session;
+              if (current) documentService.edit(addFrontmatter(current.text));
             }}
-          >
-            この文書内を検索
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setSearchAllOpen(true);
-              setMoreMenu(null);
-            }}
-          >
-            ワークスペース内を検索
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              void openWorkspace();
-              setMoreMenu(null);
-            }}
-          >
-            フォルダを開く…
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setSettingsOpen(true);
-              setMoreMenu(null);
-            }}
-          >
-            設定
-          </button>
-        </div>
+            onFind={() => openFind()}
+            onSearchAll={() => setSearchAllOpen(true)}
+            onOpenWorkspace={() => void openWorkspace()}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onClose={() => setMoreMenu(null)}
+          />
+        </Suspense>
       ) : null}
 
       {searchAllOpen ? (
@@ -2042,7 +1714,7 @@ export function App() {
             onIncludeArchivedChange={(value) =>
               settingsService.update({ searchIncludeArchived: value })
             }
-            onOpenHit={(hit) => void openHit(hit)}
+            onOpenHit={openHit}
             onClose={() => setSearchAllOpen(false)}
           />
         </Suspense>
@@ -2070,7 +1742,7 @@ export function App() {
       {paletteOpen ? (
         <Suspense fallback={null}>
           <CommandPalette
-            commands={commands}
+            actions={commandActions}
             documents={workspace.snapshot?.documents ?? []}
             onOpenDocument={(doc) => void openDocument(doc)}
             onClose={() => setPaletteOpen(false)}

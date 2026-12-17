@@ -7,18 +7,31 @@
  * - 右に TOC / Command palette / More
  */
 
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import type { EditMode, ViewMode } from "@/services/settings-service";
 import {
-  CheckIcon,
   ChevronDownIcon,
   ContentsIcon,
   FolderIcon,
   MoreIcon,
   SearchIcon,
 } from "@/ui/components/icons";
+import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
+import { ViewIcon } from "./ViewIcon";
 import { WindowControls } from "./WindowControls";
 import "./shell.css";
+
+/** 編集方式の選択（ADR-030）。押すまで要らないので遅延読み込みし、手が空いたら先読みする。 */
+const EditChoices = preloadable(() => import("./EditChoices").then((m) => m.EditChoices));
+
+type StatusCueTuple = readonly [seq: number, text: string];
+
+const renderCue = (cue?: StatusCueTuple | null) =>
+  cue ? (
+    <span key={cue[0]} className="status-cue" aria-hidden="true">
+      {cue[1]}
+    </span>
+  ) : null;
 
 interface TopBarProps {
   editMode: EditMode;
@@ -27,6 +40,7 @@ interface TopBarProps {
   breadcrumb: string[];
   viewMode: ViewMode;
   tocOpen: boolean;
+  cue?: StatusCueTuple | null;
   onViewMode: (mode: ViewMode) => void;
   onToggleToc: () => void;
   onOpenPalette: () => void;
@@ -36,30 +50,6 @@ interface TopBarProps {
   children?: React.ReactNode;
 }
 
-const EDIT_MODES = [
-  { value: "live", label: "ライブ編集", description: "編集中の箇所だけ記法を表示" },
-  { value: "source", label: "ソース編集", description: "すべての記法を表示" },
-] as const;
-
-function ViewIcon({ mode }: { mode: ViewMode | EditMode }) {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      {mode === "split" ? (
-        <>
-          <rect x="2" y="2" width="12" height="12" rx="2" />
-          <path d="M8 2v12" />
-        </>
-      ) : mode === "read" ? (
-        <path d="M8 4Q5 2 1 3v10q4-1 7 1 3-2 7-1V3q-4-1-7 1v10" />
-      ) : mode === "source" ? (
-        <path d="m5 4-4 4 4 4m6-8 4 4-4 4M9 2 7 14" />
-      ) : (
-        <path d="m2 11 9-9q1-1 2 0l1 1q1 1 0 2l-9 9-4 1zM9 4l3 3M9 14h6" />
-      )}
-    </svg>
-  );
-}
-
 export function TopBar({
   editMode,
   dirty,
@@ -67,6 +57,7 @@ export function TopBar({
   breadcrumb,
   viewMode,
   tocOpen,
+  cue,
   onViewMode,
   onToggleToc,
   onOpenPalette,
@@ -80,7 +71,7 @@ export function TopBar({
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
-    switcher.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    // 選択中の方式へのフォーカスは EditChoices が開いたときに置く（遅延読み込みのため）。
     const outside = (event: Event) => {
       if (!switcher.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -92,6 +83,7 @@ export function TopBar({
     };
   }, [open]);
   useEffect(() => setOpen(false), [viewMode, editMode]);
+  useEffect(() => preloadWhenIdle([EditChoices.preload]), []);
   const modes = [
     { value: "write", label: editMode === "live" ? "Live" : "Source", shortcut: "Ctrl+1" },
     { value: "split", label: "Split", shortcut: "Ctrl+2" },
@@ -104,18 +96,21 @@ export function TopBar({
      * Tauri 側のハンドラが自動で除外するので、個別の指定は要らない。
      */
     <header className="topbar" data-tauri-drag-region="deep">
-      <nav className="breadcrumb" aria-label="現在位置">
-        <FolderIcon />
-        {breadcrumb.map((segment, index) => (
-          <span key={`${segment}-${index}`}>
-            {index > 0 ? <span className="breadcrumb-sep">›</span> : null}
-            <span className={index === breadcrumb.length - 1 ? "breadcrumb-current" : ""}>
-              {segment}
+      <div className="topbar-left">
+        <nav className="breadcrumb" aria-label="現在位置">
+          <FolderIcon />
+          {breadcrumb.map((segment, index) => (
+            <span key={`${segment}-${index}`}>
+              {index > 0 ? <span className="breadcrumb-sep">›</span> : null}
+              <span className={index === breadcrumb.length - 1 ? "breadcrumb-current" : ""}>
+                {segment}
+              </span>
             </span>
-          </span>
-        ))}
-        {dirty && <span className="breadcrumb-dot" aria-label="未保存" />}
-      </nav>
+          ))}
+          {dirty && <span className="breadcrumb-dot" aria-label="未保存" />}
+        </nav>
+        {renderCue(cue)}
+      </div>
 
       <div
         className="view-control"
@@ -161,39 +156,16 @@ export function TopBar({
           ))}
         </div>
         {open && (
-          <div
-            className="edit-choices"
-            role="group"
-            aria-label="編集方式"
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                const choices = event.currentTarget.querySelectorAll("button");
-                const next = event.target === choices[0] ? choices[1] : choices[0];
-                next?.focus();
-              }
-            }}
-          >
-            {EDIT_MODES.map((mode) => (
-              <button
-                key={mode.value}
-                type="button"
-                aria-pressed={mode.value === editMode}
-                onClick={() => {
-                  onEditMode(mode.value);
-                  setOpen(false);
-                  trigger.current?.focus();
-                }}
-              >
-                <ViewIcon mode={mode.value} />
-                <span>
-                  {mode.label}
-                  <small>{mode.description}</small>
-                </span>
-                {mode.value === editMode && <CheckIcon />}
-              </button>
-            ))}
-          </div>
+          <Suspense fallback={null}>
+            <EditChoices
+              editMode={editMode}
+              onSelect={(mode) => {
+                onEditMode(mode);
+                setOpen(false);
+                trigger.current?.focus();
+              }}
+            />
+          </Suspense>
         )}
       </div>
 
@@ -260,6 +232,7 @@ export function StatusBar({
   countMode,
   lineEnding,
   tabWidth,
+  cue,
   onToggleCountMode,
 }: {
   line: number;
@@ -268,6 +241,7 @@ export function StatusBar({
   countMode: "characters" | "words";
   lineEnding: "lf" | "crlf";
   tabWidth: number;
+  cue?: StatusCueTuple | null;
   onToggleCountMode: () => void;
 }) {
   return (
@@ -284,6 +258,7 @@ export function StatusBar({
         >
           {countMode === "characters" ? `${count} 文字` : `${count} words`}
         </button>
+        {renderCue(cue)}
       </div>
       <div className="status-group">
         <span>UTF-8</span>

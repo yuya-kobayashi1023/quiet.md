@@ -12,8 +12,10 @@
 
 - `reloadFromDisk` は dirty でも本文を退避してから置き換える。退避があるので「データは消えない」ように見えるが、利用者は選んでいないのに画面の本文が替わる。競合バナーの明示的な選択を迂回している、と読む。
 - 単体テストで「再読み込みで最新本文に更新される」だけを確かめると、clean の経路しか通らない。失敗 → 打鍵 → 再試行の順のテストを置く。
+- 再試行中に別の文書を開くことも、同じ文書の次の読み込みに失敗することもある。パスや文言が同じでも警告は別なので、成功時も失敗時も、押したときの警告と現在の警告が同じオブジェクトのときだけ更新する。
 
 ## 根拠
 
 - PR #92（PR #87 のレビュー指摘）、`IMPLEMENTATION-DECISIONS.md` の AUTO-112、G-025
+- PR #97（PR #92 の独立レビュー）、AUTO-113、`src/app/App.test.tsx` の古い再試行と新しい警告のテスト
 - `src/services/document-service/index.ts::retryExternalChange`、`src/app/App.tsx::retryExternalReload`

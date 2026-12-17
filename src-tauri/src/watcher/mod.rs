@@ -33,35 +33,52 @@ pub enum FileWatchEvent {
     Created { path: String },
 }
 
-/// 自分が書いた内容の hash。これと一致する変更は外部変更として扱わない。
+struct SelfWrite {
+    hash: String,
+    suppress_notifications: bool,
+}
+
 #[derive(Default)]
 pub struct SelfWrites {
-    hashes: Mutex<HashMap<PathBuf, String>>,
+    writes: Mutex<HashMap<PathBuf, SelfWrite>>,
 }
 
 impl SelfWrites {
     pub fn record(&self, path: &Path, hash: &str) {
-        if let Ok(mut map) = self.hashes.lock() {
-            map.insert(path.to_path_buf(), hash.to_string());
+        if let Ok(mut map) = self.writes.lock() {
+            map.insert(
+                path.to_path_buf(),
+                SelfWrite {
+                    hash: hash.to_string(),
+                    suppress_notifications: true,
+                },
+            );
         }
     }
 
     pub fn forget(&self, path: &Path) {
-        if let Ok(mut map) = self.hashes.lock() {
+        if let Ok(mut map) = self.writes.lock() {
             map.remove(path);
         }
     }
 
+    /// Quiet がこのプロセスで最後に書いた内容の hash。変更履歴の「上書きの前」の判定に使う（ADR-037 §1）。
+    pub fn last_written(&self, path: &Path) -> Option<String> {
+        Some(self.writes.lock().ok()?.get(path)?.hash.clone())
+    }
+
     fn is_self_write(&self, path: &Path, hash: &str) -> bool {
-        let Ok(mut map) = self.hashes.lock() else {
+        let Ok(mut map) = self.writes.lock() else {
             return false;
         };
-        if map.get(path).is_some_and(|known| known == hash) {
-            return true;
+        let Some(last) = map.get_mut(path) else {
+            return false;
+        };
+        // 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
+        if last.hash != hash {
+            last.suppress_notifications = false;
         }
-        // 別の内容を観測した後で自己保存時の内容に戻っても、それは外部変更。
-        map.remove(path);
-        false
+        last.suppress_notifications
     }
 }
 
@@ -189,7 +206,11 @@ mod tests {
                 [FileWatchEvent::Changed { revision, .. }]
                 if revision.content_hash == filesystem::hash_bytes(bytes)
             ));
+            // 外部版を履歴で open と誤判定しないよう、Quiet が最後に書いた版は保持する。
+            assert_eq!(writes.last_written(&path).as_ref(), Some(&saved.content_hash));
         }
+        writes.record(&path, &saved.content_hash);
+        assert!(observe().is_empty());
         std::fs::remove_file(path).unwrap();
     }
 }

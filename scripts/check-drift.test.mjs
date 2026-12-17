@@ -19,7 +19,8 @@ beforeEach(() => {
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
     '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
     'scripts/check-drift.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md',
-    '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json', 'e2e-native/fixtures.ts']) {
+    '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json',
+    'e2e-native/fixtures.ts', 'e2e-native/global-setup.ts', 'e2e-native/runtime.ts']) {
     copyFileSync(file, join(root, file));
   }
   for (const dir of ['docs/knowledge', 'docs/playbooks']) cpSync(dir, join(root, dir), { recursive: true });
@@ -270,12 +271,12 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
     c.app.windows[0].focus = true;
     c.app.windows[0].additionalBrowserArgs += ' --disable-features=Other';
   });
-  write('e2e-native/fixtures.ts', read('e2e-native/fixtures.ts').replaceAll(/t\.type === "page"/g, 'true'));
+  write('e2e-native/runtime.ts', read('e2e-native/runtime.ts').replaceAll(/t\.type === "page"/g, 'true'));
   const stderr = expectErrors(/focus\.spec\.ts:3 bringToFront: .*focus-steal/, /focus\.spec\.ts:4 clipboard:/,
     /focus\.spec\.ts:5 SendKeys:/, /focus\.spec\.ts:6 bringToFront:/, /src\/window\.ts:1 setFocus:/,
     /sample\.rs:2 set_focus: .*bring_to_front/, /sample\.rs:2 unminimize:/, /sample\.rs:3 WebviewWindowBuilder: focused/,
     /tauri\.e2e\.conf\.json: 窓 main が focus: false でない/, /tauri\.e2e\.conf\.json: .*CalculateNativeWinOcclusion/,
-    /fixtures\.ts:\d+ connectOverCDP の前に/);
+    /runtime\.ts:\d+ connectOverCDP の前に/);
   expect(stderr).not.toMatch(/focus\.spec\.ts:1 /);
   expect(stderr).not.toMatch(/sample\.rs:1 /);
 
@@ -288,28 +289,106 @@ it('実アプリの E2E で画面のフォーカスを奪う API と、CDP の�
   expect(excepted).not.toMatch(/focus\.spec\.ts:\d+ bringToFront/);
 });
 
-it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す', () => {
+it('実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査・起動失敗時 EBWebView クリーンアップの欠落を検出し、正当な形は通す', () => {
+  // 正当な構成はそのまま通る。
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 1) globalSetup の設定欠落、別ファイルでの無防備な connectOverCDP、launch() / globalSetup の EBWebView クリーンアップ欠落を検出する。
+  const origConfig = read('playwright.native.config.ts');
+  const origFixtures = read('e2e-native/fixtures.ts');
+  const origGlobalSetup = read('e2e-native/global-setup.ts');
+  const origRuntime = read('e2e-native/runtime.ts');
+
+  write('playwright.native.config.ts', origConfig.replace(/\s*globalSetup:[^\n]*\n/, '\n'));
+  write('e2e-native/rogue-cdp.ts', 'export async function bad(chromium: any) { return chromium.connectOverCDP("http://127.0.0.1:9223"); }');
+  write('e2e-native/fixtures.ts', origFixtures.replace('await cleanupAfterStartupFailure(running, { port: CDP_PORT, log });', 'await forceKill(running, { port: CDP_PORT });'));
+  expectErrors(
+    /playwright\.native\.config\.ts: globalSetup が静的文字列で設定されていない/,
+    /rogue-cdp\.ts: \/json\/list で CDP の target を見ていない/,
+    /rogue-cdp\.ts:1 connectOverCDP の前に、type が page のアプリのページを待っていない/,
+    /e2e-native\/fixtures\.ts: launch\(\) の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+  );
+
+  // 2) globalSetup が存在しないファイルを指している場合を検出する。
+  write('playwright.native.config.ts', origConfig.replace('./e2e-native/global-setup.ts', './e2e-native/missing-setup.ts'));
+  write('e2e-native/fixtures.ts', origFixtures);
+  rmSync(join(root, 'e2e-native/rogue-cdp.ts'));
+  expectErrors(/playwright\.native\.config\.ts: globalSetup のファイル e2e-native\/missing-setup\.ts が存在しない/);
+
+  // 3) runtime.ts から EBWebView 削除を外した場合（コメントに書いても AST で検出）と global-setup.ts のフォーカス奪取を検出する。
+  write('playwright.native.config.ts', origConfig);
+  write('e2e-native/runtime.ts', origRuntime.replace('await removeDirWithRetry(ebDir);', '// EBWebView LOCALAPPDATA rm(ebDir)'));
+  write('e2e-native/global-setup.ts', origGlobalSetup + '\nexport const steal = (p: any) => p.bringToFront();\n');
+  expectErrors(
+    /e2e-native\/fixtures\.ts: launch\(\) の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+    /e2e-native\/global-setup\.ts: ウォームアップ失敗時の catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い/,
+    /e2e-native\/global-setup\.ts:\d+ bringToFront: .*focus-steal/,
+  );
+});
+
+it('実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す', () => {
+  // 入力 → 点が出た → ディスク → 点が無い の順は通る。for の本体も自分の順で見る。
+  write('e2e-native/save.spec.ts', [
+    'test("例", async ({ app }) => {',
+    '  await app.page.keyboard.type("x");',
+    '  await expect(app.dirtyDot).toBeVisible();',
+    '  await expect.poll(() => read(file)).toBe("x");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  for (const win of [app]) {',
+    '    await win.replaceBody("y");',
+    '    await expect(win.dirtyDot).toBeVisible();',
+    '    await expect(win.dirtyDot).toHaveCount(0);',
+    '  }',
+    '});',
+  ].join('\n'));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 入力の直後に点が無いことだけを待つ（keyboard.type・insertText・replaceBody）と止める。
+  write('e2e-native/save.spec.ts', [
+    'test("例", async ({ app }) => {',
+    '  await app.page.keyboard.type("x");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  for (const win of [app]) {',
+    '    await win.replaceBody("y");',
+    '    await expect(win.editor).toHaveText("y");',
+    '    await expect(win.dirtyDot).toHaveCount(0);',
+    '  }',
+    '  await app.page.keyboard.insertText("z");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '});',
+  ].join('\n'));
+  expectErrors(
+    /save\.spec\.ts:3 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:7 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:10 .*vacuous-save-wait、G-029/,
+  );
+});
+
+it('通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_info_only の禁止を検出し、正当な形は通す', () => {
   mkdirSync(join(root, 'src/app'), { recursive: true });
   mkdirSync(join(root, 'src/ui/components'), { recursive: true });
   mkdirSync(join(root, 'src/features/custom'), { recursive: true });
 
-  // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、許可済み legacy_info_only、catch/guard 内の action_required、許可済み通知基盤 UI
+  // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、catch/guard 内の action_required、許可済み通知基盤 UI、空の notification-exceptions.json
   write('src/app/App.tsx', [
     '// alert("コメント内の文字は検出しない") role="alert" showToast("コメント")',
-    'const onPdfDone = () => { showToast({ urgency: "direct_response_exception", message: "PDF を保存しました" }); };',
-    'const showReadingTime = () => { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); };',
-    'const copyPath = () => { showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" }); };',
     'const onSave = async () => {',
     '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
     '  try { await run(); } catch { showToast({ urgency: "action_required", message: "失敗しました" }); }',
     '};',
     'const archive = () => { showToast({ urgency: "action_required", message: "アーカイブしました", actions: [{ label: "元に戻す", onClick: () => {} }] }); };',
   ].join('\n'));
+  // direct_response_exception の固定 2 箇所（遅延読み込みのモジュールに置いている。#95）。
+  mkdirSync(join(root, 'src/features/preview'), { recursive: true });
+  write('src/features/preview/PrintSheet.tsx',
+    'export function notifyPdfDone() { showToast({ urgency: "direct_response_exception", message: "PDF を保存しました" }); }');
+  write('src/app/AppCommandPalette.tsx',
+    'async function showReadingTime() { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); }');
   write('src/ui/components/Banner.tsx', 'export const Banner = () => <div role="alert" aria-live="polite" />;');
   write('.specs/quality/guards.md', read('.specs/quality/guards.md') + '\n- `scripts/notification-exceptions.json` — fixture');
-  write('scripts/notification-exceptions.json', JSON.stringify([
-    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
-  ]));
+  write('scripts/notification-exceptions.json', '[]\n');
   const ok = check();
   expect(ok.status, ok.stderr).toBe(0);
 
@@ -323,18 +402,17 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     '  showToast({ urgency: dyn, message: "動的 urgency" });',
     '  showToast({ ...req });',
     '  showToast({ urgency: "direct_response_exception", message: "未許可の直接応答" });',
-    '  showToast({ urgency: "legacy_info_only", message: "未登録の移行例外" });',
+    '  showToast({ urgency: "legacy_info_only", message: "移行済み例外の再使用" });',
+    '  showToast({ urgency: "info_only", message: "知らせるだけの Toast" });',
     '  showToast({ urgency: "action_required", message: "通常完了に action_required" });',
     '  return <dialog><div role="status" aria-live="polite"><span role="alert">x</span></div></dialog>;',
     '}',
   ].join('\n'));
   write('scripts/notification-exceptions.json', JSON.stringify([
-    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '移行中の既存過剰通知' },
-    { file: 'src/app/App.tsx', message: 'もう消された通知', why: '未使用例外' },
-    { file: 'src/app/App.tsx', message: '理由なしの例外', why: '' },
+    { file: 'src/app/App.tsx', message: 'パスをコピーしました', why: '再追加の試み' },
   ]));
-  // 許可ファイル（App.tsx）内でも未許可関数での direct_response_exception を検出する。
-  write('src/app/App.tsx', read('src/app/App.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
+  // 許可ファイル（AppCommandPalette.tsx）内でも未許可関数での direct_response_exception を検出する。
+  write('src/app/AppCommandPalette.tsx', read('src/app/AppCommandPalette.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
 
   const stderr = expectErrors(
     /Bad\.tsx:2 window\.alert\(\)/,
@@ -344,15 +422,15 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     /Bad\.tsx:6 showToast: urgency は許可された静的文字列リテラル/,
     /Bad\.tsx:7 showToast: スプレッドで urgency/,
     /Bad\.tsx:8 showToast: direct_response_exception は許可された固定 2 箇所のみ/,
-    /Bad\.tsx:9 showToast: legacy_info_only「未登録の移行例外」は/,
-    /Bad\.tsx:10 showToast: actions の無い action_required を通常完了経路に置けない/,
-    /Bad\.tsx:11 <dialog>: 許可一覧外のファイルで/,
-    /Bad\.tsx:11 role="status": 許可一覧外のファイルで/,
-    /Bad\.tsx:11 aria-live: 許可一覧外のファイルで/,
-    /Bad\.tsx:11 role="alert": 許可一覧外のファイルで/,
-    /App\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
-    /notification-exceptions\.json: src\/app\/App\.tsx「もう消された通知」はもう使われていない/,
-    /notification-exceptions\.json: index 2 に file \/ message \/ why の欠けがある/,
+    /Bad\.tsx:9 showToast: 知らせるだけ（legacy_info_only）の Toast は禁止/,
+    /Bad\.tsx:10 showToast: 知らせるだけ（info_only）の Toast は禁止/,
+    /Bad\.tsx:11 showToast: actions の無い action_required を通常完了経路に置けない/,
+    /Bad\.tsx:12 <dialog>: 許可一覧外のファイルで/,
+    /Bad\.tsx:12 role="status": 許可一覧外のファイルで/,
+    /Bad\.tsx:12 aria-live: 許可一覧外のファイルで/,
+    /Bad\.tsx:12 role="alert": 許可一覧外のファイルで/,
+    /AppCommandPalette\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
+    /notification-exceptions\.json: 移行完了済みのため空配列 \[\] でなければならない/,
   );
   expect(stderr).not.toMatch(/Banner\.tsx/);
   expect(stderr).not.toMatch(/App\.tsx:1 /);
@@ -373,6 +451,7 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     'export const onPdf = (error: unknown) => { if (error) { showToast({ urgency: "action_required", message: "失敗" }); return; } };',
     'export const later = () => run().catch(() => showToast({ urgency: "action_required", message: "失敗" }));',
     'export const fromCtx = ({ showToast }: Ctx) => showToast({ urgency: "data_risk_supplement", message: "x" });',
+    'export const hookDep = (showToast: ShowToast) => useCallback(() => { showToast({ urgency: "data_risk_supplement", message: "x" }); }, [showToast]);',
     'export const Img = () => <i {...{ role: "img" }} />;',
   ].join('\n'));
   const ok = check();
@@ -394,6 +473,11 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     'export const passSetter = () => register(setToast);',
     'export const typed = (notify: ShowToast) => notify({ message: "型付きの別名" });',
     'export const box = { notify: showToast };',
+    'export const nonNull = (v: unknown) => showToast!(v);',
+    'export const parens = (v: unknown) => ((showToast))(v);',
+    'export const nonNullCall = (v: unknown) => showToast!.call(null, v);',
+    'export const arrAlias = () => { const [send] = [showToast]; send({ message: "配列別名" }); };',
+    'export const defaultAlias = () => { const [send = showToast] = []; send({ message: "デフォルト別名" }); };',
     'export const Spread = () => <div {...{ role: "alert" }} />;',
     'export const Spread2 = () => <div {...{ "aria-live": "polite" }} />;',
     'const attrs = { role: "status" }; export const Spread3 = () => <div {...attrs} />;',
@@ -413,9 +497,14 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     /Loop\.tsx:13 setToast: 別名や引数で持ち出せない/,
     /Loop\.tsx:14 notify: ShowToast 型の変数・引数は showToast と名付ける/,
     /Loop\.tsx:15 showToast: 別のキー名のプロパティに入れて別名にできない/,
-    /Loop\.tsx:16 role="alert": 許可一覧外のファイルで通知ロールを新設できない/,
-    /Loop\.tsx:17 aria-live: 許可一覧外のファイルでライブリージョンを新設できない/,
-    /Loop\.tsx:18 role="status": 許可一覧外のファイルで通知ロールを新設できない/,
+    /Loop\.tsx:16 showToast: 静的オブジェクトリテラル/,
+    /Loop\.tsx:17 showToast: 静的オブジェクトリテラル/,
+    /Loop\.tsx:18 showToast\.call: 別名で呼ばず/,
+    /Loop\.tsx:19 showToast: 配列へ入れて別名や間接呼び出しにできない/,
+    /Loop\.tsx:20 showToast: デフォルト値で別名にできない/,
+    /Loop\.tsx:21 role="alert": 許可一覧外のファイルで通知ロールを新設できない/,
+    /Loop\.tsx:22 aria-live: 許可一覧外のファイルでライブリージョンを新設できない/,
+    /Loop\.tsx:23 role="status": 許可一覧外のファイルで通知ロールを新設できない/,
   );
   expect(stderr).not.toMatch(/Good\.tsx/);
 });
@@ -442,4 +531,60 @@ it('インラインエラーの role="alert" は要素単位の許可一覧（�
     /Metadata\.tsx:1 role="alert": 許可一覧外/,
   );
   expect(stderr).not.toMatch(/App\.tsx:1 /);
+});
+
+it('ブラウザ E2E の壁時計・固定タイマー依存と、メインスレッドからの重い差分関数の直接呼び出しを検出する（G-005）', () => {
+  mkdirSync(join(root, 'src/features/compare'), { recursive: true });
+  mkdirSync(join(root, 'src/domain/document'), { recursive: true });
+
+  // 正当な構成: Worker 起動 + 定義元・compare-worker.ts 内での利用 + type-only import
+  write('src/domain/document/conflict-diff.ts', 'export function computeConflictDiff(a: string, b: string) { return a + b; }');
+  write('src/domain/document/compare-view.ts', 'export function buildCompareModel(d: unknown) { return d; }');
+  write('src/features/compare/compare-worker.ts', [
+    'import { computeConflictDiff } from "@/domain/document/conflict-diff";',
+    'import { buildCompareModel } from "@/domain/document/compare-view";',
+    'export const run = (a: string, b: string) => buildCompareModel(computeConflictDiff(a, b));',
+  ].join('\n'));
+  write('src/features/compare/compute-compare.ts', [
+    'export const w = () => new Worker(new URL("./compare-worker.ts", import.meta.url), { type: "module" });',
+    'export const fallback = async (job: unknown) => (await import("./compare-worker")).runCompareJob(job);',
+  ].join('\n'));
+  write('src/features/compare/CompareView.tsx', 'import type { CompareModel } from "@/domain/document/compare-view"; export type M = CompareModel;');
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 違反ケース: e2e/ に壁時計・固定タイマー、src/ のメインスレッドから直接 import/呼び出し、Worker 起動の欠落
+  write('e2e/sample.spec.ts', [
+    'test("AC-A-1: 保存", async ({ page }) => {',
+    '  const t = performance.now();',
+    '  const d = Date.now();',
+    '  const id = setInterval(() => {}, 16);',
+    '  setTimeout(() => {}, 10);',
+    '  await page.waitForTimeout(100);',
+    '  return [t, d, id];',
+    '});',
+  ].join('\n'));
+  write('src/features/compare/CompareView.tsx', [
+    'import { computeConflictDiff } from "@/domain/document/conflict-diff";',
+    'import { buildCompareModel } from "@/domain/document/compare-view";',
+    'export const bad = (a: string, b: string) => buildCompareModel(computeConflictDiff(a, b));',
+    'import { runCompareJob } from "./compare-worker"; export const bad2 = () => runCompareJob({});',
+  ].join('\n'));
+  write('src/features/compare/compute-compare.ts', 'export const w = () => null;');
+
+  const stderr = expectErrors(
+    /sample\.spec\.ts:2 performance\.now\(\): ブラウザ E2E で壁時計や固定タイマーに依存しない/,
+    /sample\.spec\.ts:3 Date\.now\(\): ブラウザ E2E で壁時計や固定タイマーに依存しない/,
+    /sample\.spec\.ts:4 setInterval\(\): ブラウザ E2E で壁時計や固定タイマーに依存しない/,
+    /sample\.spec\.ts:5 setTimeout\(\): ブラウザ E2E で壁時計や固定タイマーに依存しない/,
+    /sample\.spec\.ts:6 waitForTimeout\(\): ブラウザ E2E で壁時計や固定タイマーに依存しない/,
+    /CompareView\.tsx:1 computeConflictDiff: 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:2 buildCompareModel: 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:3 buildCompareModel\(\): 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:3 computeConflictDiff\(\): 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:4 runCompareJob: 重い差分計算は compare-worker\.ts 経由/,
+    /CompareView\.tsx:4 runCompareJob\(\): 重い差分計算は compare-worker\.ts 経由/,
+    /compute-compare\.ts: compare-worker\.ts を type: "module" の Worker で起動していない/,
+  );
+  expect(stderr).not.toMatch(/^- src\/features\/compare\/compare-worker\.ts/m);
 });

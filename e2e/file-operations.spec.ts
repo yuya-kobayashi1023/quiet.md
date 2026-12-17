@@ -64,7 +64,7 @@ test("AC-L-6: ノート・Recent・Workspace 履歴の右クリック「エク�
   ]);
 });
 
-test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パスをコピー」でフルパスがクリップボードに入り、完了の通知が出る", async ({
+test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パスをコピー」でフルパスがクリップボードに入り、Toast を出さず静かに伝わる", async ({
   app,
   page,
   context,
@@ -76,7 +76,9 @@ test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パス�
   await app.noteRow("scratch.md").click({ button: "right" });
   await page.locator(".context-menu").getByRole("menuitem", { name: "パスをコピー" }).click();
   await expect.poll(readClipboard).toBe("/notes/scratch.md");
-  await expect(page.locator(".toast")).toContainText("パスをコピーしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toContainText("パスをコピーしました");
+  await expect(app.srStatus).toContainText("パスをコピーしました");
 
   // Recent 行
   await page.getByRole("button", { name: "最近のファイル" }).click();
@@ -86,7 +88,9 @@ test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パス�
   await recentRow.click({ button: "right" });
   await page.locator(".context-menu").getByRole("menuitem", { name: "パスをコピー" }).click();
   await expect.poll(readClipboard).toBe("/downloads/meeting-notes.md");
-  await expect(page.locator(".toast")).toContainText("パスをコピーしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toContainText("パスをコピーしました");
+  await expect(app.srStatus).toContainText("パスをコピーしました");
 
   // Workspace 履歴の行
   await app.tree.getByRole("button", { name: "Workspace を切り替える" }).click();
@@ -94,7 +98,9 @@ test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パス�
   await wsPicker.getByRole("menuitem", { name: /work-notes/ }).click({ button: "right" });
   await page.locator(".context-menu").getByRole("menuitem", { name: "パスをコピー" }).click();
   await expect.poll(readClipboard).toBe("/work-notes");
-  await expect(page.locator(".toast")).toContainText("パスをコピーしました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toContainText("パスをコピーしました");
+  await expect(app.srStatus).toContainText("パスをコピーしました");
 });
 
 test("AC-N-6: 右クリック「複製」で同じフォルダに新しい行ができ、Archive・Recent・複数選択のメニューには出ない", async ({
@@ -106,7 +112,8 @@ test("AC-N-6: 右クリック「複製」で同じフォルダに新しい行が
   await page.locator(".context-menu").getByRole("menuitem", { name: "複製", exact: true }).click();
   await expect(app.noteRow("scratch copy.md")).toBeVisible();
   await expect(app.noteRow("scratch.md")).toBeVisible();
-  await expect(page.locator(".toast")).toContainText("scratch.md を複製しました");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("scratch.md を複製しました");
 
   // サブフォルダ内の複製も同じフォルダに作られる
   await app.noteRow("design.md").click({ button: "right" });
