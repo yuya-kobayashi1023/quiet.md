@@ -129,6 +129,15 @@ pub fn set_archived(
     let mut metadata = settings::load_workspace_metadata(&root);
     metadata.archived.retain(|p| !relative_paths.contains(p));
     if archived {
+        // Archive は論理的でファイルを動かさない（U-005）ので、履歴の鍵は変わらない。
+        // 離れる前に最後に保存した内容だけ残す（ADR-037 §1 の 3）。
+        for relative in &relative_paths {
+            if let Ok(path) = paths::canonicalize(&root.join(relative)) {
+                if paths::is_inside(&root, &path) {
+                    state.history.on_leave(&path, &state.self_writes);
+                }
+            }
+        }
         metadata.archived.extend(relative_paths);
     }
     settings::save_workspace_metadata(&root, &metadata)?;

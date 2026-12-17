@@ -16,5 +16,17 @@
     "rule": "rust-cfg",
     "target": "installs_and_removes_every_target",
     "why": "Windows のレジストリ（エクスプローラーの右クリック）を使うテスト。CI の Rust ジョブ（windows-latest）では実行される"
+  },
+  {
+    "file": "src-tauri/src/history/mod.rs",
+    "rule": "rust-cfg",
+    "target": "total_size_cap_skips_a_locked_version_and_keeps_going",
+    "why": "共有なしで開いて版を消せなくするのは Windows の共有モード。CI の Rust ジョブ（windows-latest）では実行される"
+  },
+  {
+    "file": "src-tauri/src/history/mod.rs",
+    "rule": "rust-cfg",
+    "target": "pruning_does_not_follow_a_junction_with_a_key_name",
+    "why": "ジャンクション（mklink /J）は Windows だけ。CI の Rust ジョブ（windows-latest）では実行される"
   }
 ]

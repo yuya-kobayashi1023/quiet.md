@@ -52,12 +52,65 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
     }
 
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
+    let kept = keep_before_overwrite(state, &path, input.expected_revision.as_ref());
+    // 版を書いている間に外部の版が届いていたら、照合し直さずに上書きしない（U-028）。
+    if kept {
+        if let Some(expected) = &input.expected_revision {
+            if !filesystem::matches_revision(&path, expected)? {
+                return Err(NativeError::Conflict {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+    }
     let revision = atomic::write_atomic(&path, &bytes)?;
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
     state.self_writes.record(&path, &revision.content_hash);
+    // 履歴の失敗は保存の結果に影響させない（ADR-037 §6）。
+    state.history.after_save(&path, &bytes);
 
     Ok(revision)
+}
+
+/// 上書きの直前に、ディスクの内容が Quiet 自身の書いたものでなければ版として残す（ADR-037 §1 の 1）。
+///
+/// どの経路（autosave・Ctrl+S・競合の解消・終了時の保存）の保存もここを通る。
+/// 照合済みの版が Quiet の最後に書いた内容なら、ディスクを読み直さない（autosave の大半）。
+///
+/// ディスクを読んだ（版を書いた・書こうとした）なら true。呼び出し元はそのあとで照合し直す。
+/// 読んだ内容が照合済みの版と違えば（照合のあとに外部の版が届いた）、版にせず照合し直しに任せる。
+fn keep_before_overwrite(
+    state: &WindowState,
+    path: &Path,
+    expected: Option<&DiskRevision>,
+) -> bool {
+    let last = state.self_writes.last_written(path);
+    if let (Some(expected), Some(last)) = (expected, last.as_deref()) {
+        if expected.content_hash == last {
+            return false;
+        }
+    }
+    match std::fs::read(path) {
+        Ok(current) => {
+            let as_checked = match expected {
+                Some(e) => filesystem::hash_bytes(&current) == e.content_hash,
+                None => true,
+            };
+            if as_checked {
+                state
+                    .history
+                    .before_overwrite(path, &current, &state.self_writes);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!(
+            "上書きの前の内容を読めないので変更履歴に残せません（原本の保存は続けます）: {}: {}",
+            path.display(),
+            e.kind()
+        ),
+    }
+    true
 }
 
 /// 退避用。通常の保存スコープは広げず、OS で選んだ保存先にだけ書く。
@@ -158,6 +211,261 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "外部版2\r\n");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    mod history_on_save {
+        use super::*;
+        use crate::history::{self, History, Limits, Trigger};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+
+        const T0: u64 = 1_800_000_000_000;
+
+        struct Fixture {
+            base: PathBuf,
+            workspace: PathBuf,
+            history_root: PathBuf,
+            now: Arc<AtomicU64>,
+            state: WindowState,
+        }
+
+        impl Fixture {
+            fn new(name: &str) -> Self {
+                let base = std::env::temp_dir().join(format!(
+                    "quiet-history-save-{name}-{}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&base);
+                let workspace = base.join("workspace");
+                std::fs::create_dir_all(&workspace).unwrap();
+                let history_root = base.join("appdata").join(history::HISTORY_DIR);
+                let now = Arc::new(AtomicU64::new(T0));
+                let read = Arc::clone(&now);
+                let state = WindowState {
+                    history: Arc::new(History::new(
+                        history_root.clone(),
+                        Arc::new(move || read.load(Ordering::SeqCst)),
+                        Limits::DEFAULT,
+                    )),
+                    ..WindowState::default()
+                };
+                Self {
+                    workspace: paths::canonicalize(&workspace).unwrap(),
+                    base,
+                    history_root,
+                    now,
+                    state,
+                }
+            }
+
+            fn note(&self, name: &str, bytes: &[u8]) -> PathBuf {
+                let path = self.workspace.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                let path = paths::canonicalize(&path).unwrap();
+                self.state.allow_file(&path);
+                path
+            }
+
+            fn save(&self, path: &Path, content: &str) -> DiskRevision {
+                let input = SaveInput {
+                    path: path.display().to_string(),
+                    content: content.into(),
+                    has_bom: true,
+                    line_ending: LineEnding::Crlf,
+                    expected_revision: Some(filesystem::current_revision(path).unwrap()),
+                };
+                save_checked(&self.state, input).unwrap()
+            }
+
+            fn versions(&self, path: &Path) -> Vec<(Trigger, Vec<u8>)> {
+                history::list_versions(&history::document_dir(&self.history_root, path))
+                    .iter()
+                    .map(|v| (v.trigger, std::fs::read(&v.file).unwrap()))
+                    .collect()
+            }
+
+            fn tick(&self, ms: u64) {
+                self.now.fetch_add(ms, Ordering::SeqCst);
+            }
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.base);
+            }
+        }
+
+        /// AC-S-2 / AC-S-4 / AC-S-5 / AC-S-14: 開いたときの内容と外部の版は、上書きの直前にバイト列のまま残る。
+        /// 版は App Data にだけ置き、recovery snapshot は版にならない。
+        #[test]
+        fn ac_s_2_overwriting_opened_and_external_content_keeps_it_first() {
+            let fx = Fixture::new("before-overwrite");
+            let opened: &[u8] = b"\xef\xbb\xbf# opened\r\n";
+            let note = fx.note("note.md", opened);
+            let app_data = fx.history_root.parent().unwrap().to_path_buf();
+            settings::write_recovery(
+                &app_data,
+                &settings::RecoverySnapshot {
+                    path: note.display().to_string(),
+                    content: "未保存の snapshot".into(),
+                    saved_at: T0,
+                    base: None,
+                },
+            )
+            .unwrap();
+
+            fx.save(&note, "# mine");
+            fx.tick(1000);
+            // autosave が続いても、Quiet の書いた内容を上書きするだけなので版は増えない。
+            fx.save(&note, "# mine 2");
+            fx.tick(1000);
+            let external: &[u8] = b"# external\n";
+            std::fs::write(&note, external).unwrap();
+            fx.save(&note, "# mine 3");
+
+            assert_eq!(
+                fx.versions(&note),
+                vec![
+                    (Trigger::Open, opened.to_vec()),
+                    (Trigger::External, external.to_vec())
+                ]
+            );
+            assert_eq!(std::fs::read(&note).unwrap(), b"\xef\xbb\xbf# mine 3");
+            // Workspace には原本しかない（AC-S-4）。recovery は触らない（AC-S-14）。
+            let names: Vec<_> = std::fs::read_dir(&fx.workspace)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, vec!["note.md"]);
+            assert_eq!(
+                settings::read_recovery(&app_data, &note).unwrap().content,
+                "未保存の snapshot"
+            );
+        }
+
+        /// U-028: 照合のあと、上書きの前の版を履歴に書いている間に外部の版が届いたら、
+        /// 照合し直して競合にし、届いた外部の版を上書きしない。
+        #[test]
+        fn external_change_during_history_write_is_not_overwritten() {
+            let fx = Fixture::new("race");
+            let note = fx.note("note.md", b"opened");
+            let expected = filesystem::current_revision(&note).unwrap();
+            // 履歴が版の時刻を読む瞬間（照合のあと・版を書く前）に、外部の版を書く。
+            let racing = note.clone();
+            let state = WindowState {
+                history: Arc::new(History::new(
+                    fx.history_root.clone(),
+                    Arc::new(move || {
+                        std::fs::write(&racing, "外部版C").unwrap();
+                        T0
+                    }),
+                    Limits::DEFAULT,
+                )),
+                ..fx.state.clone()
+            };
+            let input = SaveInput {
+                path: note.display().to_string(),
+                content: "mine".into(),
+                has_bom: false,
+                line_ending: LineEnding::Lf,
+                expected_revision: Some(expected),
+            };
+
+            assert!(matches!(
+                save_checked(&state, input),
+                Err(NativeError::Conflict { .. })
+            ));
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), "外部版C");
+            // 照合した版（開いたときの内容）は履歴に残っている。
+            assert_eq!(fx.versions(&note), vec![(Trigger::Open, b"opened".to_vec())]);
+        }
+
+        /// AC-S-1: 保存の成功のあと、最新の版から 10 分以上たっていれば保存した内容を残す。
+        #[test]
+        fn ac_s_1_saved_content_is_kept_every_ten_minutes() {
+            let fx = Fixture::new("after-save");
+            let note = fx.note("note.md", b"");
+            // 空のファイルを開いて最初に保存すると、開いたときの内容（空）が open として残る。
+            fx.save(&note, "a");
+            fx.tick(9 * 60 * 1000);
+            fx.save(&note, "b");
+            fx.tick(60 * 1000);
+            fx.save(&note, "c");
+
+            let triggers = fx.versions(&note);
+            assert_eq!(
+                triggers,
+                vec![
+                    (Trigger::Open, b"".to_vec()),
+                    (Trigger::Save, b"\xef\xbb\xbfc".to_vec())
+                ]
+            );
+        }
+
+        /// AC-S-12: 版を書けなくても原本の保存は止まらない。
+        #[test]
+        fn ac_s_12_history_failure_does_not_stop_saving() {
+            let fx = Fixture::new("failure");
+            std::fs::create_dir_all(fx.history_root.parent().unwrap()).unwrap();
+            std::fs::write(&fx.history_root, "blocker").unwrap();
+            let note = fx.note("note.md", b"opened");
+
+            fx.save(&note, "saved");
+
+            assert_eq!(std::fs::read(&note).unwrap(), b"\xef\xbb\xbfsaved");
+            assert_eq!(fx.state.history.last_failure(&note), Some(T0));
+        }
+
+        /// AC-S-3 / AC-S-13: Rename の前に最後に保存した内容を残し、履歴を新しいパスへ付け替える。
+        #[test]
+        fn ac_s_13_rename_keeps_last_save_and_moves_history() {
+            let fx = Fixture::new("rename");
+            let note = fx.note("old.md", b"opened");
+            fx.save(&note, "saved");
+            fx.tick(1000);
+
+            let renamed = rename_document(
+                fx.state.clone(),
+                note.display().to_string(),
+                "new.md".into(),
+            )
+            .unwrap();
+            let to = PathBuf::from(renamed.path);
+
+            assert!(!history::document_dir(&fx.history_root, &note).exists());
+            assert_eq!(
+                fx.versions(&to),
+                vec![
+                    (Trigger::Open, b"opened".to_vec()),
+                    (Trigger::Leave, b"\xef\xbb\xbfsaved".to_vec())
+                ]
+            );
+            assert_eq!(
+                history::owner_of(&history::document_dir(&fx.history_root, &to)).unwrap(),
+                to
+            );
+        }
+
+        /// AC-S-3: Archive の前に最後に保存した内容を残す。Archive はファイルを動かさないので鍵は変わらない。
+        #[test]
+        fn ac_s_3_archive_keeps_last_save_under_the_same_key() {
+            let fx = Fixture::new("archive");
+            fx.state.set_workspace(fx.workspace.clone(), None).unwrap();
+            let note = fx.note("a.md", b"opened");
+            fx.save(&note, "saved");
+            fx.tick(1000);
+
+            crate::commands::workspace::set_archived(fx.state.clone(), vec!["a.md".into()], true)
+                .unwrap();
+
+            assert_eq!(
+                fx.versions(&note),
+                vec![
+                    (Trigger::Open, b"opened".to_vec()),
+                    (Trigger::Leave, b"\xef\xbb\xbfsaved".to_vec())
+                ]
+            );
+        }
     }
 
     #[test]
@@ -350,8 +658,11 @@ pub fn rename_document(
         });
     }
 
+    // 離れる前に最後に保存した内容を残し、Rename のあとで新しいパスの鍵へ付け替える（ADR-037 §1 / §2）。
+    state.history.on_leave(&from, &state.self_writes);
     std::fs::rename(&from, &to).map_err(|e| NativeError::from_io(&e, &to))?;
     state.self_writes.forget(&from);
+    state.history.relocate(&from, &to);
 
     let root = state.root();
     let relative_path = match &root {
