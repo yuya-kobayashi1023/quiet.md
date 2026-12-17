@@ -220,9 +220,21 @@ export function setFallbackDelay(ms: number): void {
 
 /** テスト用。保存の書き込み失敗を模す。 */
 let saveError: NativeErrorCode | null = null;
+/** テスト用。読み込み失敗を模す。 */
+let readError: NativeErrorCode | null = null;
+/** テスト用。復元スナップショット書き込み失敗を模す。 */
+let recoveryWriteError: NativeErrorCode | null = null;
 
 export function setFallbackSaveError(code: NativeErrorCode | null): void {
   saveError = code;
+}
+
+export function setFallbackReadError(code: NativeErrorCode | null): void {
+  readError = code;
+}
+
+export function setFallbackRecoveryWriteError(code: NativeErrorCode | null): void {
+  recoveryWriteError = code;
 }
 
 /** テスト用。ブラウザ版で reveal 系コマンドが呼ばれた履歴。 */
@@ -381,6 +393,7 @@ export async function browserFallback<T>(
 
     case "read_document": {
       const path = arg("path") as string;
+      if (readError) throw new NativeError(readError, { path });
       const file = files.get(path);
       if (!file) throw new NativeError("NOT_FOUND", { path });
       const filename = path.slice(path.lastIndexOf("/") + 1);
@@ -499,6 +512,7 @@ export async function browserFallback<T>(
 
     case "write_recovery_snapshot": {
       const path = arg("path") as string;
+      if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
       recovery.set(path, { path, content: arg("content") as string, savedAt: Date.now() });
       return undefined as T;
     }
@@ -568,6 +582,8 @@ export function resetFallback(): void {
   recovery.clear();
   discardedRecovery.length = 0;
   saveError = null;
+  readError = null;
+  recoveryWriteError = null;
   revealedCalls.length = 0;
 }
 
@@ -606,6 +622,8 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
     seedRecovery,
     recoveryState,
     setSaveError: setFallbackSaveError,
+    setReadError: setFallbackReadError,
+    setRecoveryWriteError: setFallbackRecoveryWriteError,
     revealed: () => [...revealedCalls],
     clearRevealed: () => {
       revealedCalls.length = 0;

@@ -3,11 +3,27 @@ import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import { documentService } from "@/services/document-service";
+import { documentService, RECOVERY_WARNING } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
-import { resetFallback } from "@/services/native-bridge/browser-fallback";
+import {
+  externalWrite,
+  resetFallback,
+  seedRecovery,
+} from "@/services/native-bridge/browser-fallback";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
+
+// jsdom の Range には getClientRects が無く、CodeMirror の計測 rAF が未処理例外になる。
+if (!("getClientRects" in Range.prototype)) {
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    value: () => [] as unknown as DOMRectList,
+  });
+}
+if (!("getBoundingClientRect" in Range.prototype)) {
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+    value: () => new DOMRect(),
+  });
+}
 
 interface DeferredUnsubscribe<T> {
   handler: T;
@@ -264,5 +280,232 @@ describe("App 起動時の復元（AC-O-3 / AC-H-11）", () => {
       palette: "iris",
     });
     expect(openDoc).toHaveBeenCalledWith("/notes/b.md");
+  });
+});
+
+describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2(B)）", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    resetFallback();
+    settingsService.update({ openLastNoteOnLaunch: false, lastWorkspace: null });
+    vi.spyOn(settingsService, "load").mockResolvedValue();
+    vi.spyOn(native, "takeLaunchTarget").mockResolvedValue(null);
+    vi.spyOn(native, "registerDocumentWindow").mockResolvedValue();
+    vi.spyOn(native, "onOpenTarget").mockResolvedValue(() => {});
+    vi.spyOn(native, "onDropRejected").mockResolvedValue(() => {});
+    vi.spyOn(workspaceService, "open").mockResolvedValue({
+      rootPath: "/notes",
+      name: "notes",
+      documents: [],
+      truncated: false,
+    });
+    vi.spyOn(workspaceService, "refresh").mockResolvedValue();
+
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    await documentService.close();
+  });
+
+  it("復元スナップショット更新失敗（recoveryWarning）は role=alert の持続バナーで表示し、3秒後も消えず原本保存を止めず閉じるで解消する", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    seedRecovery("/notes/a.md", "# A\n古い復元候補");
+    await documentService.open("/notes/a.md");
+    documentService.acceptRecovered();
+    documentService.edit("# A\n最新の本文");
+    vi.spyOn(native, "writeRecoverySnapshot").mockRejectedValue(
+      new native.NativeError("IO_ERROR"),
+    );
+
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    await act(async () => {
+      await documentService.save();
+    });
+
+    // 原本への保存自体は止めず、saveState は clean / problem は null（G-025 維持）。
+    expect((await native.readDocument("/notes/a.md")).content).toBe("# A\n最新の本文");
+    expect(documentService.session?.saveState).toBe("clean");
+    expect(documentService.session?.problem).toBeNull();
+
+    // Toast ではなく role="alert" + アイコン付きの Inline banner で出る。
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
+    expect(banner?.textContent).toContain(RECOVERY_WARNING);
+    expect(banner?.querySelector("svg")).not.toBeNull();
+
+    // 3 秒以上（10 秒）経過しても自動消滅しない。
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(host.querySelector('.banner[role="alert"]')?.textContent).toContain(RECOVERY_WARNING);
+
+    // 「閉じる」で明示的に解消できる。
+    const closeBtn = [...banner!.querySelectorAll("button")].find(
+      (b) => b.textContent === "閉じる",
+    )!;
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(host.querySelector('.banner[role="alert"]')).toBeNull();
+  });
+
+  it("外部変更の読み込み失敗（externalChangeError）は role=alert の持続バナーで表示し、3秒後も消えず再読み込みで最新本文へ更新し閉じるでも解消できる", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    let emitFileChange!: (event: native.FileWatchEvent) => void;
+    vi.spyOn(native, "onFileChange").mockImplementation(async (handler) => {
+      emitFileChange = handler;
+      return () => {};
+    });
+
+    await documentService.open("/notes/a.md");
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    const readSpy = vi
+      .spyOn(native, "readDocument")
+      .mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    externalWrite("/notes/a.md", "# A\n外で更新された本文");
+
+    await act(async () => {
+      emitFileChange({
+        type: "changed",
+        path: "/notes/a.md",
+        revision: { modifiedAt: 2000, size: 30, contentHash: "ext-1" },
+      });
+      await flushMicrotasks();
+    });
+
+    // 既存セッションの内容は壊さず、Toast ではなく持続する Inline banner を出す。
+    expect(documentService.session?.text).toBe("# A\n");
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    const banner = host.querySelector<HTMLElement>('.banner[role="alert"]');
+    expect(banner?.textContent).toContain("外部の変更を読み込めませんでした");
+    expect(banner?.querySelector("svg")).not.toBeNull();
+
+    // 3 秒以上（10 秒）経過しても消えない。
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(host.querySelector('.banner[role="alert"]')?.textContent).toContain(
+      "外部の変更を読み込めませんでした",
+    );
+
+    // 「再読み込み」で最新本文へ更新され、バナーが解消する。
+    readSpy.mockRestore();
+    const reloadBtn = [...banner!.querySelectorAll("button")].find(
+      (b) => b.textContent === "再読み込み",
+    )!;
+    await act(async () => {
+      reloadBtn.click();
+      await flushMicrotasks();
+    });
+    expect(documentService.session?.text).toBe("# A\n外で更新された本文");
+    expect(host.querySelector('.banner[role="alert"]')).toBeNull();
+
+    // 再度失敗したときは「閉じる」でバナーを閉じられる（本文は保持）。
+    vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    await act(async () => {
+      emitFileChange({
+        type: "changed",
+        path: "/notes/a.md",
+        revision: { modifiedAt: 3000, size: 32, contentHash: "ext-2" },
+      });
+      await flushMicrotasks();
+    });
+    const banner2 = host.querySelector<HTMLElement>('.banner[role="alert"]');
+    expect(banner2?.textContent).toContain("外部の変更を読み込めませんでした");
+    const closeBtn = [...banner2!.querySelectorAll("button")].find(
+      (b) => b.textContent === "閉じる",
+    )!;
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(host.querySelector('.banner[role="alert"]')).toBeNull();
+    expect(documentService.session?.text).toBe("# A\n外で更新された本文");
+  });
+
+  it("終了時の保存確認登録失敗（closeGuardError）はノート未選択の空状態でも role=alert の持続バナーで表示し、3秒後も消えず再試行と閉じるで解消する", async () => {
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    let attempts = 0;
+    vi.spyOn(native, "onWindowClose").mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new native.NativeError("IO_ERROR");
+      return () => {};
+    });
+
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    // ノート未選択（.empty-state）でも持続する Inline banner が描画される。
+    expect(documentService.session).toBeNull();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    const banner = host.querySelector<HTMLElement>('.empty-state .banner[role="alert"]');
+    expect(banner?.textContent).toContain("終了時の保存確認を開始できませんでした");
+    expect(banner?.querySelector("svg")).not.toBeNull();
+
+    // 3 秒以上（10 秒）経過しても自動消滅しない。
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(
+      host.querySelector('.empty-state .banner[role="alert"]')?.textContent,
+    ).toContain("終了時の保存確認を開始できませんでした");
+
+    // 「再試行」で購読登録に成功するとバナーが消える。
+    const retryBtn = [...banner!.querySelectorAll("button")].find(
+      (b) => b.textContent === "再試行",
+    )!;
+    await act(async () => {
+      retryBtn.click();
+      await flushMicrotasks();
+    });
+    expect(attempts).toBe(2);
+    expect(host.querySelector('.banner[role="alert"]')).toBeNull();
+
+    // 常に失敗する状態で再マウントしたときは「閉じる」で手動解除できる。
+    await act(async () => {
+      root.unmount();
+    });
+    vi.spyOn(native, "onWindowClose").mockRejectedValue(new native.NativeError("IO_ERROR"));
+    root = createRoot(host);
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+    const banner2 = host.querySelector<HTMLElement>('.empty-state .banner[role="alert"]');
+    expect(banner2?.textContent).toContain("終了時の保存確認を開始できませんでした");
+    const closeBtn = [...banner2!.querySelectorAll("button")].find(
+      (b) => b.textContent === "閉じる",
+    )!;
+    await act(async () => {
+      closeBtn.click();
+    });
+    expect(host.querySelector('.banner[role="alert"]')).toBeNull();
   });
 });

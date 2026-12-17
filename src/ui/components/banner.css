@@ -16,7 +16,8 @@
   background: color-mix(in srgb, var(--error) 7%, var(--canvas));
 }
 
-.preview-pane > .banner {
+.preview-pane > .banner,
+.empty-state > .banner {
   width: min(var(--read-column), calc(100% - 72px));
   margin: 12px auto;
 }

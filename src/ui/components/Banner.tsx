@@ -18,11 +18,37 @@ export interface BannerAction {
   onClick: () => void;
 }
 
+/**
+ * Toast の緊急度区分（ADR-036 §3.1）。
+ *
+ * 一般的な "info_only"（知らせるだけ）や単独の "data_risk" は型として存在させず、
+ * Toast へ渡せないようにする。
+ */
+export type ToastUrgency =
+  | "action_required"
+  | "data_risk_supplement"
+  | "direct_response_exception";
+
+/**
+ * 段階移行中の既存過剰通知 13 件だけを通す一時型（ADR-036 §2.2(A) / §3.2）。
+ * `scripts/notification-exceptions.json` に登録された箇所のみ `check-drift` が許可する。
+ * 13 件の是正が完了し台帳が 0 件になったら、この一時型ごと削除する。
+ */
+export type LegacyToastUrgency = "legacy_info_only";
+
+export interface ToastRequest {
+  urgency: ToastUrgency | LegacyToastUrgency;
+  message: string;
+  actions?: BannerAction[];
+}
+
+export type ShowToast = (request: ToastRequest) => void;
+
 export function ProblemBanner({
   problem,
   actions,
 }: {
-  problem: DocumentProblem;
+  problem: Pick<DocumentProblem, "message">;
   actions: BannerAction[];
 }) {
   return (
