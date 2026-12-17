@@ -214,7 +214,8 @@ describe("どんな入力でも、すべて自分 / すべて外部で元に戻�
     for (let i = 0; i < 500; i += 1) {
       const base = Array.from({ length: Math.floor(rand() * 30) }, pick).join("");
       const edit = (text: string) => {
-        const chars = [...text];
+        // UTF-16 の単位で切って足し引きする。絵文字の途中を壊した入力でも組み立てが元に戻ることを確かめる。
+        const chars = text.split("");
         for (let j = 0; j < 3; j += 1) {
           const at = Math.floor(rand() * (chars.length + 1));
           if (rand() < 0.5) chars.splice(at, 1);
