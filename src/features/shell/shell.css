@@ -34,6 +34,13 @@
 }
 
 /* Breadcrumb は現在位置を示すだけ。Tab ではない（ADR-001）。 */
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
 .breadcrumb {
   min-width: 0;
   overflow: hidden;
@@ -292,11 +299,15 @@
   color: var(--text-muted);
 }
 
-/* Status bar 端の静かな一時インジケータ（約 2 秒・明度/不透明度遷移。ADR-036 §2.1 / §2.3）。 */
+/* Status bar 端（集中表示時は Top bar 端）の静かな一時インジケータ（約 2 秒・明度/不透明度遷移。ADR-036 §2.1 / §2.3）。 */
 .status-cue {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--size-micro);
+  white-space: nowrap;
   color: var(--text-primary);
   animation: status-cue-fade 2000ms var(--ease) both;
 }

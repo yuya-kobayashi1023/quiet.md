@@ -107,9 +107,9 @@ export class QuietApp {
     return this.page.locator('.sr-only[role="status"]');
   }
 
-  /** Status bar 端の約 2 秒一時インジケータ（ADR-036 §2.1）。 */
+  /** Status bar 端（集中表示時は Top bar 端）の約 2 秒一時インジケータ（ADR-036 §2.1）。 */
   get statusCue(): Locator {
-    return this.page.locator(".statusbar .status-cue");
+    return this.page.locator(".status-cue");
   }
 
   get palette(): Locator {

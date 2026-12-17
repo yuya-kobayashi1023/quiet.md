@@ -824,8 +824,14 @@ exceptions.forEach((e, i) => {
 
   const unwrapExpr = (node) => {
     let n = node;
-    while (n && ['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression'].includes(n.type)) {
-      n = n.expression;
+    while (n) {
+      if (['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion'].includes(n.type)) {
+        n = n.expression;
+      } else if (n.type === 'SequenceExpression' && n.expressions?.length > 0) {
+        n = n.expressions[n.expressions.length - 1];
+      } else {
+        break;
+      }
     }
     return n;
   };
@@ -887,6 +893,22 @@ exceptions.forEach((e, i) => {
     const u = unwrapExpr(node);
     return (u?.type === 'Identifier' && u.name === 'showToast') ||
       (u?.type === 'MemberExpression' && memberName(u) === 'showToast');
+  };
+  const REACT_HOOK_DEP_NAMES = new Set([
+    'useCallback',
+    'useEffect',
+    'useMemo',
+    'useLayoutEffect',
+    'useInsertionEffect',
+    'useImperativeHandle',
+  ]);
+  const isReactDepsArray = (arrayNode, arrayParent) => {
+    if (arrayParent?.type !== 'CallExpression') return false;
+    const c = unwrapExpr(arrayParent.callee);
+    const name = c?.type === 'Identifier' ? c.name : c?.type === 'MemberExpression' ? memberName(c) : null;
+    if (!name || !REACT_HOOK_DEP_NAMES.has(name)) return false;
+    const depIdx = name === 'useImperativeHandle' ? 2 : 1;
+    return arrayParent.arguments[depIdx] === arrayNode;
   };
 
   const branchTerminates = (node) => {
@@ -994,11 +1016,8 @@ exceptions.forEach((e, i) => {
           errors.push(`${file}:${lineOf(node)} ${bannedApi}(): ブラウザ標準ダイアログは禁止（ADR-036 §3.2、G-003）`);
         }
 
-        // 2) showToast(...) 呼び出しの静的検証
-        const isShowToast =
-          (node.callee.type === 'Identifier' && node.callee.name === 'showToast') ||
-          (node.callee.type === 'MemberExpression' &&
-            (node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name) === 'showToast');
+        // 2) showToast(...) 呼び出しの静的検証（非 null 表明・括弧・型アサーション等も剥がして検査する）
+        const isShowToast = isShowToastRef(node.callee);
 
         if (isShowToast) {
           const [arg, ...rest] = node.arguments;
@@ -1057,14 +1076,15 @@ exceptions.forEach((e, i) => {
       // 4) showToast の別名・setToast の直呼びで 2) の静的検証をすり抜けない
       const parent = ancestors[ancestors.length - 1];
       if (node.type === 'CallExpression') {
+        const callee = unwrapExpr(node.callee);
         if (
-          node.callee.type === 'MemberExpression' &&
-          isShowToastRef(node.callee.object) &&
-          ['call', 'apply', 'bind'].includes(memberName(node.callee))
+          callee?.type === 'MemberExpression' &&
+          isShowToastRef(callee.object) &&
+          ['call', 'apply', 'bind'].includes(memberName(callee))
         ) {
-          errors.push(`${file}:${lineOf(node)} showToast.${memberName(node.callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
+          errors.push(`${file}:${lineOf(node)} showToast.${memberName(callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
         }
-        if (node.callee.type === 'Identifier' && node.callee.name === 'setToast') {
+        if (callee?.type === 'Identifier' && callee.name === 'setToast') {
           const [arg] = node.arguments;
           const closes = node.arguments.length === 1 && unwrapExpr(arg)?.type === 'Literal' && unwrapExpr(arg).value === null;
           const inShowToast = file === 'src/app/App.tsx' && enclosingOwnerName(ancestors) === 'showToast';
@@ -1109,6 +1129,14 @@ exceptions.forEach((e, i) => {
       if (node.type === 'Property' && parent?.type === 'ObjectExpression' && isShowToastRef(node.value) &&
         keyName(node.key) !== 'showToast') {
         errors.push(`${file}:${lineOf(node)} showToast: 別のキー名のプロパティに入れて別名にできない（ADR-036 §3.2、G-003）`);
+      }
+      if (node.type === 'ArrayExpression' && !isReactDepsArray(node, parent) &&
+        (node.elements ?? []).some((el) => el && isShowToastRef(el.type === 'SpreadElement' ? el.argument : el))) {
+        errors.push(`${file}:${lineOf(node)} showToast: 配列へ入れて別名や間接呼び出しにできない（React Hook の依存配列のみ許可。ADR-036 §3.2、G-003）`);
+      }
+      if (node.type === 'AssignmentPattern' && isShowToastRef(node.right) &&
+        !(node.left?.type === 'Identifier' && node.left.name === 'showToast')) {
+        errors.push(`${file}:${lineOf(node)} showToast: デフォルト値で別名にできない（ADR-036 §3.2、G-003）`);
       }
 
       // 5) スプレッド属性（{...{ role: "alert" }}）や変数経由のオブジェクトで 3) をすり抜けない

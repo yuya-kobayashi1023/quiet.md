@@ -127,8 +127,25 @@ test("AC-Q-3: F8 / F9 / Ctrl+Shift+. で切り替え、Toast を出さず静か�
   await expect(app.preview).toBeVisible();
   await page.keyboard.press("F8");
   await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toBeVisible();
   await expect(app.statusCue).toContainText("フォーカスモード オン");
   await expect(app.srStatus).toContainText("フォーカスモードをオンにしました");
+  await expect(app.statusCue).toHaveCount(0, { timeout: 4000 });
+
+  // Read + 集中表示（Status bar 非表示）でも Top bar 端へ表示され、F8 / F9 の切替が見える。
+  await page.keyboard.press("Control+Shift+Period");
+  await expect(page.locator(".app")).toHaveAttribute("data-zen", "true");
+  await expect(page.locator(".statusbar")).toBeHidden();
+  await page.keyboard.press("F8");
+  await expect(app.toast).toHaveCount(0);
+  await expect(page.locator(".topbar .status-cue")).toBeVisible();
+  await expect(app.statusCue).toContainText("フォーカスモード オフ");
+  await expect(app.srStatus).toContainText("フォーカスモードをオフにしました");
+  await page.keyboard.press("F9");
+  await expect(app.toast).toHaveCount(0);
+  await expect(page.locator(".topbar .status-cue")).toBeVisible();
+  await expect(app.statusCue).toContainText("タイプライターモード オン");
+  await expect(app.srStatus).toContainText("タイプライターモードをオンにしました");
   await expect(app.statusCue).toHaveCount(0, { timeout: 4000 });
 });
 

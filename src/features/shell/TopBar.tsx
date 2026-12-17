@@ -24,6 +24,15 @@ import "./shell.css";
 /** 編集方式の選択（ADR-030）。押すまで要らないので遅延読み込みし、手が空いたら先読みする。 */
 const EditChoices = preloadable(() => import("./EditChoices").then((m) => m.EditChoices));
 
+type StatusCueTuple = readonly [seq: number, text: string];
+
+const renderCue = (cue?: StatusCueTuple | null) =>
+  cue ? (
+    <span key={cue[0]} className="status-cue" aria-hidden="true">
+      {cue[1]}
+    </span>
+  ) : null;
+
 interface TopBarProps {
   editMode: EditMode;
   dirty: boolean;
@@ -31,6 +40,7 @@ interface TopBarProps {
   breadcrumb: string[];
   viewMode: ViewMode;
   tocOpen: boolean;
+  cue?: StatusCueTuple | null;
   onViewMode: (mode: ViewMode) => void;
   onToggleToc: () => void;
   onOpenPalette: () => void;
@@ -47,6 +57,7 @@ export function TopBar({
   breadcrumb,
   viewMode,
   tocOpen,
+  cue,
   onViewMode,
   onToggleToc,
   onOpenPalette,
@@ -85,18 +96,21 @@ export function TopBar({
      * Tauri 側のハンドラが自動で除外するので、個別の指定は要らない。
      */
     <header className="topbar" data-tauri-drag-region="deep">
-      <nav className="breadcrumb" aria-label="現在位置">
-        <FolderIcon />
-        {breadcrumb.map((segment, index) => (
-          <span key={`${segment}-${index}`}>
-            {index > 0 ? <span className="breadcrumb-sep">›</span> : null}
-            <span className={index === breadcrumb.length - 1 ? "breadcrumb-current" : ""}>
-              {segment}
+      <div className="topbar-left">
+        <nav className="breadcrumb" aria-label="現在位置">
+          <FolderIcon />
+          {breadcrumb.map((segment, index) => (
+            <span key={`${segment}-${index}`}>
+              {index > 0 ? <span className="breadcrumb-sep">›</span> : null}
+              <span className={index === breadcrumb.length - 1 ? "breadcrumb-current" : ""}>
+                {segment}
+              </span>
             </span>
-          </span>
-        ))}
-        {dirty && <span className="breadcrumb-dot" aria-label="未保存" />}
-      </nav>
+          ))}
+          {dirty && <span className="breadcrumb-dot" aria-label="未保存" />}
+        </nav>
+        {renderCue(cue)}
+      </div>
 
       <div
         className="view-control"
@@ -227,7 +241,7 @@ export function StatusBar({
   countMode: "characters" | "words";
   lineEnding: "lf" | "crlf";
   tabWidth: number;
-  cue?: readonly [seq: number, text: string] | null;
+  cue?: StatusCueTuple | null;
   onToggleCountMode: () => void;
 }) {
   return (
@@ -244,11 +258,7 @@ export function StatusBar({
         >
           {countMode === "characters" ? `${count} 文字` : `${count} words`}
         </button>
-        {cue ? (
-          <span key={cue[0]} className="status-cue" aria-hidden="true">
-            {cue[1]}
-          </span>
-        ) : null}
+        {renderCue(cue)}
       </div>
       <div className="status-group">
         <span>UTF-8</span>

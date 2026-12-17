@@ -720,12 +720,39 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
     });
     expect(host.querySelector(".toast")).toBeNull();
-    expect(host.querySelector(".status-cue")?.textContent).toBe("フォーカスモード オフ");
+    expect(host.querySelector(".statusbar .status-cue")?.textContent).toBe("フォーカスモード オフ");
+    expect(host.querySelector(".topbar .status-cue")).toBeNull();
     expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
       "フォーカスモードをオフにしました",
     );
 
     // 2 秒後に自動消去される
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(host.querySelector(".status-cue")).toBeNull();
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
+
+    // Read + 集中表示（Status bar が display: none で隠れる）: TopBar 端に表示して見失わない
+    await act(async () => {
+      settingsService.update({ zenMode: true });
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    });
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector(".statusbar .status-cue")).toBeNull();
+    expect(host.querySelector(".topbar .status-cue")?.textContent).toBe("フォーカスモード オン");
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "フォーカスモードをオンにしました",
+    );
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    });
+    expect(host.querySelector(".topbar .status-cue")?.textContent).toBe("タイプライターモード オン");
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
+      "タイプライターモードをオンにしました",
+    );
     await act(async () => {
       vi.advanceTimersByTime(2000);
     });
@@ -757,20 +784,23 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
       await flushMicrotasks();
     });
 
-    // Toast は出ず、バナー内ボタンが Check + 完了文言へ切り替わり .sr-only で通知される
+    // Toast は出ず、バナー内ボタンが Check + 完了文言へ切り替わり、読み上げは .sr-only のみに一本化する
     expect(host.querySelector(".toast")).toBeNull();
+    expect(banner?.querySelector(".banner-actions")?.getAttribute("aria-live")).toBe("off");
     expect(copyBtn.classList.contains("is-done")).toBe(true);
-    expect(copyBtn.textContent).toContain("コピーを保存しました");
+    expect(copyBtn.getAttribute("aria-label")).toBe("コピーを保存…");
+    expect(copyBtn.querySelector('[aria-hidden="true"]')?.textContent).toBe("コピーを保存しました");
     expect(copyBtn.querySelector("svg")).not.toBeNull();
     expect(host.querySelector('.sr-only[role="status"]')?.textContent).toBe(
       "コピーを保存しました",
     );
 
-    // 2 秒後にボタン文言が元に戻る
+    // 2 秒後にボタン文言が元に戻る（accessible name は終始変わらない）
     await act(async () => {
       vi.advanceTimersByTime(2000);
     });
     expect(copyBtn.classList.contains("is-done")).toBe(false);
+    expect(copyBtn.getAttribute("aria-label")).toBeNull();
     expect(copyBtn.textContent).toBe("コピーを保存…");
   });
 });

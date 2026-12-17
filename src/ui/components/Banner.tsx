@@ -52,19 +52,20 @@ export function ProblemBanner({
       <WarningIcon className="banner-icon" />
       <div className="banner-body">
         <p className="banner-message">{problem.message}</p>
-        <div className="banner-actions">
+        <div className="banner-actions" aria-live="off">
           {actions.map((action) => (
             <button
               key={action.label}
               type="button"
               className={action.done ? "is-done" : undefined}
+              aria-label={action.done ? action.label : undefined}
               onClick={action.onClick}
             >
               {action.done ? (
-                <>
+                <span aria-hidden="true">
                   <CheckIcon className="banner-action-check" />
                   {action.done}
-                </>
+                </span>
               ) : (
                 action.label
               )}

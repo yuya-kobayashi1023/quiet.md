@@ -102,6 +102,28 @@ it("StatusBar は一時インジケータが渡されたときだけ端に静か
     const cue = parent.querySelector<HTMLElement>(".status-cue");
     expect(cue?.textContent).toBe("フォーカスモード オン");
     expect(cue?.getAttribute("aria-hidden")).toBe("true");
+
+    // 集中表示で Status bar が隠れるときは TopBar 側に同じ一時インジケータを出せる。
+    act(() =>
+      root.render(
+        <TopBar
+          breadcrumb={["notes", "文書.md"]}
+          dirty={false}
+          editMode="live"
+          viewMode="read"
+          tocOpen={false}
+          cue={[2, "タイプライターモード オン"]}
+          onEditMode={vi.fn()}
+          onViewMode={vi.fn()}
+          onToggleToc={vi.fn()}
+          onOpenPalette={vi.fn()}
+          onMore={vi.fn()}
+        />,
+      ),
+    );
+    const topCue = parent.querySelector<HTMLElement>(".topbar .status-cue");
+    expect(topCue?.textContent).toBe("タイプライターモード オン");
+    expect(topCue?.getAttribute("aria-hidden")).toBe("true");
   } finally {
     act(() => root.unmount());
     parent.remove();

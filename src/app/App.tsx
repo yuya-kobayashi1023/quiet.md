@@ -1298,6 +1298,8 @@ export function App() {
       />
     ) : null;
 
+  const statusCue: readonly [number, string] | null = quiet?.[2] ? [quiet[0], quiet[2]] : null;
+
   return (
     <>
       <div
@@ -1347,6 +1349,7 @@ export function App() {
             onEditMode={editMode => settingsService.update({ viewMode: "write", editMode })}
             viewMode={settings.viewMode}
             tocOpen={tocOpen}
+            cue={settings.zenMode ? statusCue : null}
             onViewMode={setView}
             onToggleToc={() => setTocOpen((v) => !v)}
             onOpenPalette={() => setPaletteOpen(true)}
@@ -1581,7 +1584,7 @@ export function App() {
             countMode={settings.countMode}
             lineEnding={session?.lineEnding ?? "lf"}
             tabWidth={settings.tabWidth}
-            cue={quiet?.[2] ? [quiet[0], quiet[2]] : null}
+            cue={settings.zenMode ? null : statusCue}
             onToggleCountMode={() =>
               settingsService.update({
                 countMode: settings.countMode === "characters" ? "words" : "characters",
