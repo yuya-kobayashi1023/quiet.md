@@ -293,3 +293,58 @@ describe("AC-T-13: 大きな文書でも固まらない", () => {
     expect(assembleResult(diff, selectAll(diff, "theirs"))).toBe(theirs);
   });
 });
+
+describe("AC-T-13: 長い行（1 段落 1 行）のかたまりでも固まらない（PR #90 の性能指摘）", () => {
+  // 決定論的な長い段落。seed ごとに文字の並びが変わる。
+  function paragraph(seed: number, length: number): string {
+    const chars = "静かなマークダウンの編集を続けるための長い段落、文字が並ぶ。abcdefghij";
+    let s = seed;
+    let out = "";
+    while (out.length < length) {
+      s = (s * 1103515245 + 12345) >>> 0;
+      out += chars[s % chars.length];
+    }
+    return out;
+  }
+  function timed(mine: string, theirs: string) {
+    const start = performance.now();
+    const diff = computeConflictDiff(mine, theirs);
+    return { diff, ms: performance.now() - start };
+  }
+
+  it("5 KB の段落が 100 か所まるごと違っても 1 秒以内に出し、組み立ては正しい", () => {
+    const mine: string[] = [];
+    const theirs: string[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      mine.push(`## 節 ${i}`, paragraph(i, 5000), "");
+      theirs.push(`## 節 ${i}`, paragraph(i + 1000, 5000), "");
+    }
+    const { diff, ms } = timed(mine.join("\n"), theirs.join("\n"));
+    expect(ms).toBeLessThan(1000);
+    expect(diff.hunks).toHaveLength(100);
+    expect(assembleResult(diff, selectAll(diff, "theirs"))).toBe(theirs.join("\n"));
+  });
+
+  it("75 KB の行のかたまりが続いても 1 秒以内に出し、文字単位は出さない", () => {
+    const mine: string[] = [];
+    const theirs: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      mine.push(`見出し ${i}`, paragraph(i, 75_000));
+      theirs.push(`見出し ${i}`, paragraph(i + 500, 75_000));
+    }
+    const { diff, ms } = timed(mine.join("\n"), theirs.join("\n"));
+    expect(ms).toBeLessThan(1000);
+    expect(diff.precise).toBe(false);
+    expect(diff.hunks.every((h) => h.mineMarks === null && h.theirsMarks === null)).toBe(true);
+    expect(assembleResult(diff, selectAll(diff, "theirs"))).toBe(theirs.join("\n"));
+  });
+
+  it("片側が空のかたまりは、書記素に分けずに全体を違いとして示す", () => {
+    const long = paragraph(1, 200_000);
+    const { diff, ms } = timed("前\n後", `前\n${long}\n後`);
+    expect(ms).toBeLessThan(200);
+    expect(diff.hunks[0]!.mineMarks).toEqual([]);
+    expect(diff.hunks[0]!.theirsMarks).toEqual([{ from: 0, to: long.length }]);
+    expect(diff.precise).toBe(true);
+  });
+});
