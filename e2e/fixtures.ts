@@ -99,7 +99,17 @@ export class QuietApp {
   }
 
   get toast(): Locator {
-    return this.page.getByRole("status").filter({ hasText: /\S/ });
+    return this.page.locator('.toast[role="status"]');
+  }
+
+  /** 視覚ノイズを出さずに支援技術へ伝える単一ライブリージョン（ADR-036 §2.3）。 */
+  get srStatus(): Locator {
+    return this.page.locator('.sr-only[role="status"]');
+  }
+
+  /** Status bar 端（集中表示時は Top bar 端）の約 2 秒一時インジケータ（ADR-036 §2.1）。 */
+  get statusCue(): Locator {
+    return this.page.locator(".status-cue");
   }
 
   get palette(): Locator {

@@ -202,6 +202,28 @@
   color: var(--text-primary);
 }
 
+/* 静かな操作完了（複製・復帰・ピン・コピー）の微細な明度遷移（ADR-036）。 */
+.tree-row.is-quiet-flash:not(.is-active) {
+  animation: quiet-row-tone 1200ms var(--ease);
+}
+
+@keyframes quiet-row-tone {
+  0%, 25% {
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--selected) 70%, transparent);
+  }
+  100% {
+    color: var(--text-secondary);
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree-row.is-quiet-flash:not(.is-active) {
+    animation: none;
+  }
+}
+
 .tree-label {
   flex: 1;
   min-width: 0;

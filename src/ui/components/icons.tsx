@@ -140,7 +140,13 @@ export const CloseIcon = ({ className }: IconProps) => (
 /*
  * Copy / Check。Preview のコードブロックのコピーボタンは、React ではなく
  * markdown.ts が同じ形を HTML として出す。形を変えるときは両方を揃えること。
+ * CheckIcon は ProblemBanner（Entry JS）でも使うため icons.tsx に置く。
  */
+export const CheckIcon = ({ className }: IconProps) => (
+  <svg {...box} className={className}>
+    <path d="m3.5 8.5 3 3 6-7" />
+  </svg>
+);
 
 /*
  * Window controls（ADR-010）。

@@ -122,3 +122,38 @@ test("AC-B-32: Escape キーと Workspace の切り替えで選択が解除さ�
   await expect(app.noteRow("editor-principles.md")).toBeVisible();
   await expect(app.notesSection.locator(".tree-row.is-selected")).toHaveCount(0);
 });
+
+test("ADR-036: 複数選択のピン止め・解除・パスコピーは Toast を出さず静かに伝わる", async ({
+  app,
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+  await app.noteRow("scratch.md").click({ modifiers: ["Control"] });
+  await app.noteRow("editor-principles.md").click({ modifiers: ["Control"] });
+  await app.noteRow("scratch.md").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ピン止め", exact: true }).click();
+  await expect(app.noteRow("scratch.md").locator(".tree-pin")).toBeVisible();
+  await expect(app.noteRow("editor-principles.md").locator(".tree-pin")).toBeVisible();
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("2 件をピン止めしました");
+
+  await app.noteRow("scratch.md").click({ modifiers: ["Control"] });
+  await app.noteRow("editor-principles.md").click({ modifiers: ["Control"] });
+  await app.noteRow("scratch.md").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "パスをコピー", exact: true }).click();
+  await expect.poll(readClipboard).toContain("/notes/scratch.md");
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.statusCue).toContainText("パスをコピーしました");
+  await expect(app.srStatus).toContainText("パスをコピーしました");
+
+  await app.noteRow("scratch.md").click({ modifiers: ["Control"] });
+  await app.noteRow("editor-principles.md").click({ modifiers: ["Control"] });
+  await app.noteRow("scratch.md").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "ピン止めを外す", exact: true }).click();
+  await expect(app.noteRow("scratch.md").locator(".tree-pin")).toHaveCount(0);
+  await expect(app.toast).toHaveCount(0);
+  await expect(app.srStatus).toContainText("2 件のピン止めを外しました");
+});
