@@ -32,9 +32,11 @@ function afterNextPaint(): Promise<void> {
   });
 }
 
-async function computeOnMainThread(job: CompareJob): Promise<CompareModel> {
+async function computeOnMainThread(job: CompareJob, signal: AbortSignal): Promise<CompareModel> {
   await afterNextPaint();
+  if (signal.aborted) throw new DOMException("aborted", "AbortError");
   const { runCompareJob } = await import("./compare-worker");
+  if (signal.aborted) throw new DOMException("aborted", "AbortError");
   return runCompareJob(job).model;
 }
 
@@ -57,6 +59,11 @@ function computeInWorker(target: Worker, job: CompareJob, signal: AbortSignal): 
     };
     const onAbort = () => {
       cleanup();
+      // 計算中の 5 MB ジョブが Worker のキューを塞ぎ続けないよう中断し、次回は新しい Worker を起こす。
+      if (worker === target) {
+        target.terminate();
+        worker = undefined;
+      }
       reject(new DOMException("aborted", "AbortError"));
     };
     target.addEventListener("message", onMessage);
@@ -67,6 +74,12 @@ function computeInWorker(target: Worker, job: CompareJob, signal: AbortSignal): 
 }
 
 export async function computeCompare(mine: string, theirs: string, signal: AbortSignal): Promise<CompareModel> {
+  if (signal.aborted) throw new DOMException("aborted", "AbortError");
+  // React の StrictMode（開発時）の「付ける → 外す → 付け直す」で 5 MB × 2 の postMessage と
+  // 差分計算が二重に走らないよう、同一ターン内の同期 abort を 1 マイクロタスクだけ待ってから送る。
+  await Promise.resolve();
+  if (signal.aborted) throw new DOMException("aborted", "AbortError");
+
   const job: CompareJob = { id: nextId++, mine, theirs };
   const target = getWorker();
   if (target) {
@@ -75,11 +88,9 @@ export async function computeCompare(mine: string, theirs: string, signal: Abort
     } catch (error) {
       if (signal.aborted) throw error;
       // Worker が読めない・落ちたときは、以後は UI thread で計算する。
+      if (worker === target) worker = null;
       target.terminate();
-      worker = null;
     }
   }
-  const model = await computeOnMainThread(job);
-  if (signal.aborted) throw new DOMException("aborted", "AbortError");
-  return model;
+  return await computeOnMainThread(job, signal);
 }
