@@ -295,7 +295,14 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     resetFallback();
-    settingsService.update({ openLastNoteOnLaunch: false, lastWorkspace: null });
+    settingsService.update({
+      openLastNoteOnLaunch: false,
+      lastWorkspace: null,
+      viewMode: "write",
+      focusMode: false,
+      typewriterMode: false,
+      zenMode: false,
+    });
     vi.spyOn(settingsService, "load").mockResolvedValue();
     vi.spyOn(native, "takeLaunchTarget").mockResolvedValue(null);
     vi.spyOn(native, "registerDocumentWindow").mockResolvedValue();
