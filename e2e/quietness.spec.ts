@@ -17,11 +17,29 @@ import {
   diffStringSequence,
   expectedNormalControls,
   expectedSettingsSection,
+  installClickListenerProbe,
   scanQuietness,
   type ControlDescriptor,
   type SettingsModalSnapshot,
 } from "../src/domain/quietness/allowlist";
-import { expect, QuietApp, test } from "./fixtures";
+import { expect, QuietApp, test as base } from "./fixtures";
+
+/**
+ * addEventListener で付けたクリック系のリスナーを数えるため、アプリより先に記録の仕組みを入れる（G-062）。
+ * `app` フィクスチャも上書きした `page` を使うので、goto の前に入る。
+ */
+const test = base.extend({
+  page: async ({ page }, use) => {
+    await page.addInitScript(installClickListenerProbe);
+    await use(page);
+  },
+});
+
+/**
+ * 「ノート」区分でノート一覧にまとめてよいフォルダ（ブラウザ用フォールバックの `/notes` にある実フォルダ。
+ * `src/services/native-bridge/browser-fallback.ts` の `/notes/docs/design.md`）。サンプルが変われば照合が落ちて気づく。
+ */
+const NOTE_FOLDER_NAMES = ["docs"];
 
 /**
  * ブラウザ DOM から、見えている全操作要素を DOM 順に収集する。
@@ -31,13 +49,21 @@ import { expect, QuietApp, test } from "./fixtures";
 async function collectVisibleNormalControls(page: Page): Promise<ControlDescriptor[]> {
   const result = await page
     .locator("body")
-    .evaluate(scanQuietness, { mode: "normal" as const, checkLayout: true, selector: INTERACTIVE_SELECTOR });
+    .evaluate(scanQuietness, {
+      mode: "normal" as const,
+      checkLayout: true,
+      selector: INTERACTIVE_SELECTOR,
+      noteFolderNames: NOTE_FOLDER_NAMES,
+    });
   if (result.mode !== "normal") throw new Error("unreachable");
   return result.controls;
 }
 
+/** 設定の照合は背景（`.settings-backdrop`）から集める。dialog の外で背景の中にある部品も数える。 */
 async function collectVisibleSettingsModal(dialog: Locator): Promise<SettingsModalSnapshot> {
-  const result = await dialog.evaluate(scanQuietness, {
+  const backdrop = dialog.page().locator(".settings-backdrop");
+  await expect(backdrop, "設定の背景（.settings-backdrop）が見つかりません").toHaveCount(1);
+  const result = await backdrop.evaluate(scanQuietness, {
     mode: "settings" as const,
     checkLayout: true,
     selector: INTERACTIVE_SELECTOR,
@@ -221,6 +247,67 @@ test("AC-R-1 AC-R-2: aria-hidden の中のボタン・クリックのハンド�
   expect(clickDiff.unexpected).toContain("statusbar:clickable:履歴 3");
   await page.locator("#quietness-probe-click").evaluate((el) => el.remove());
 
+  // PR #115 の独立レビュー指摘 1・4: 捕捉フェーズや addEventListener で付けたリスナー、ハンドラを持つ label、
+  // 祖先の visibility: hidden を子で visible に戻したボタン。React の props の経路は単体テストで、ここは実ブラウザの経路を見る。
+  await page.locator("footer.statusbar").evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.id = "quietness-probe-listeners";
+    const label = document.createElement("label");
+    label.textContent = "履歴 3";
+    label.onclick = () => {};
+    const capture = document.createElement("span");
+    capture.textContent = "履歴 4";
+    capture.addEventListener("click", () => {}, { capture: true });
+    const listener = document.createElement("span");
+    listener.textContent = "履歴 5";
+    listener.addEventListener("pointerdown", () => {});
+    const hidden = document.createElement("span");
+    hidden.hidden = true;
+    hidden.style.display = "inline";
+    hidden.style.visibility = "hidden";
+    hidden.innerHTML = '<button type="button" style="visibility: visible">履歴 6</button>';
+    probe.append(label, capture, listener, hidden);
+    el.appendChild(probe);
+  });
+  const listenerDiff = diffControlSequence(await collectVisibleNormalControls(page), expanded);
+  expect(listenerDiff.ok).toBe(false);
+  expect(listenerDiff.unexpected).toEqual(
+    expect.arrayContaining([
+      "statusbar:label:履歴 3",
+      "statusbar:clickable:履歴 4",
+      "statusbar:clickable:履歴 5",
+      "statusbar:button:履歴 6",
+    ]),
+  );
+  await page.locator("#quietness-probe-listeners").evaluate((el) => el.remove());
+
+  // PR #115 の独立レビュー指摘 2・3: Live のウィジェットの中に足したボタンと、aria-expanded まで借りたフォルダ行。
+  // CodeMirror は .cm-content の直下に足した DOM を戻すので、サンプル文書の表（Live のウィジェット）の中に足す。
+  await page.locator(".cm-content .live-widget").first().evaluate((el) => {
+    const button = document.createElement("button");
+    button.id = "quietness-probe-widget";
+    button.type = "button";
+    button.textContent = "コピー";
+    el.appendChild(button);
+  });
+  const notesSection = page
+    .locator("nav.tree > section.tree-section")
+    .filter({ has: page.locator(":scope > .section-head > h2.section-label", { hasText: /^ノート$/ }) });
+  await notesSection.locator(".tree-row--file").first().evaluate((el) => {
+    const row = document.createElement("button");
+    row.id = "quietness-probe-folder";
+    row.type = "button";
+    row.className = "tree-row tree-row--folder";
+    row.setAttribute("aria-expanded", "false");
+    row.innerHTML = '<span class="tree-label">履歴</span>';
+    el.insertAdjacentElement("afterend", row);
+  });
+  const borrowedDiff = diffControlSequence(await collectVisibleNormalControls(page), expanded);
+  expect(borrowedDiff.ok).toBe(false);
+  expect(borrowedDiff.unexpected).toEqual(expect.arrayContaining(["workspace:button:コピー", "sidebar:button:履歴"]));
+  await page.locator("#quietness-probe-widget").evaluate((el) => el.remove());
+  await page.locator("#quietness-probe-folder").evaluate((el) => el.remove());
+
   // 指摘 1: 設定画面の 3 区画の外（コンテンツの手前）に置いたボタン。
   await page.locator(".sidebar-bottom").getByRole("button", { name: "設定" }).click();
   const dialog = page.getByRole("dialog", { name: "設定" });
@@ -237,4 +324,20 @@ test("AC-R-1 AC-R-2: aria-hidden の中のボタン・クリックのハンド�
   });
   const snap = await collectVisibleSettingsModal(dialog);
   expect(snap.strayControls).toEqual([{ kind: "button", label: "履歴をすべて消す" }]);
+
+  // PR #115 の独立レビュー指摘 1: 設定の背景の中で、dialog の外に置いたボタン。
+  await dialog.evaluate((el) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "settings-reset";
+    button.style.position = "fixed";
+    button.style.left = "8px";
+    button.style.bottom = "8px";
+    button.textContent = "初期設定に戻す";
+    el.insertAdjacentElement("afterend", button);
+  });
+  const backdropSnap = await collectVisibleSettingsModal(dialog);
+  expect(backdropSnap.strayControls).toEqual(
+    expect.arrayContaining([{ kind: "button", label: "初期設定に戻す（dialog の外）" }]),
+  );
 });
