@@ -4,11 +4,125 @@
  * ブラウザ版の E2E ではメモリ上のフォールバックしか触れないため、
  * ディスク上の結果が仕様どおりかはここで確かめる。
  */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "./fixtures";
 
 const read = (file: string) => readFile(file, "utf8");
+
+/** Windows の共有モードで読書きは許し、原子的な置換だけを拒む。標準入力を閉じて解除する。 */
+async function withReplacementLocked(file: string, run: () => Promise<void>) {
+  const lock = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+    $ErrorActionPreference = 'Stop'
+    $stream = [IO.File]::Open($env:QUIET_LOCK_FILE, 'Open', 'Read', 'ReadWrite')
+    try {
+      [Console]::WriteLine('locked')
+      [Console]::ReadLine() | Out-Null
+    } finally { $stream.Dispose() }
+  `], { env: { ...process.env, QUIET_LOCK_FILE: file }, windowsHide: true });
+  const closed = once(lock, "close");
+  try {
+    const ready = await Promise.race([once(lock.stdout, "data"), closed]);
+    expect(String(ready[0]).trim()).toBe("locked");
+    await run();
+  } finally {
+    lock.stdin.end();
+    await closed;
+  }
+}
+
+test("AC-J-4: 自動保存オフでも Ctrl+S で実ファイルを更新する", async ({ app, workspace }) => {
+  const file = path.join(workspace, "note.md");
+  const original = await read(file);
+  await app.openNote("note.md");
+  await app.setAutosave(false);
+  await app.focusEditorEnd();
+  await app.page.keyboard.type("manual");
+  await expect(app.dirtyDot).toBeVisible();
+  expect(await read(file)).toBe(original);
+  await app.page.keyboard.press("Control+s");
+  await expect(app.dirtyDot).toHaveCount(0);
+  await expect(app.page.getByRole("alert")).toHaveCount(0);
+  expect(await read(file)).toBe(original + "manual");
+});
+
+test.describe("保存失敗時の終了", () => {
+  test.use({ workspaceFiles: { "note.md": "original" } });
+
+  test("AC-J-6 AC-J-7 AC-J-8: 保存失敗で終了を取り消し、ロック解除後に再試行して通常終了する", async ({ app, workspace, restart }) => {
+    const file = path.join(workspace, "note.md");
+    const close = app.page.getByRole("button", { name: "閉じる", exact: true });
+    const banner = app.page.getByRole("alert");
+    await app.openNote("note.md");
+    await app.setAutosave(false);
+    await withReplacementLocked(file, async () => {
+      await app.replaceBody("未保存の本文");
+      await expect(app.dirtyDot).toBeVisible();
+      await close.click();
+      const dialog = app.page.getByRole("dialog", { name: "「note.md」を保存できません" });
+      await dialog.getByRole("button", { name: "キャンセル" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(banner.getByRole("button", { name: "再試行" })).toBeVisible();
+      await expect(app.editor).toHaveText("未保存の本文");
+      await expect(app.noteRow("note.md").getByRole("img", { name: "保存に問題があります" })).toBeVisible();
+      expect(await read(file)).toBe("original");
+    });
+    await banner.getByRole("button", { name: "再試行" }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(app.breadcrumb.locator(".breadcrumb-dot")).toHaveCount(0);
+    expect(await read(file)).toBe("未保存の本文");
+    const reopened = await restart("close", async () => {
+      expect(await read(file)).toBe("未保存の本文");
+    });
+    await expect(reopened.editor).toHaveText("未保存の本文");
+    await expect(reopened.page.getByRole("alert")).toHaveCount(0);
+  });
+});
+
+// WebView2 に CDP で合成した変換を渡す。Microsoft IME の実キー操作は test-strategy.md §5 で別途確認する。
+for (const action of ["確定", "取消"] as const) {
+  test(`AC-C-2 AC-J-3: 合成 IME の変換中は未確定文字を保存せず、${action}後の本文だけを残す`, async ({ app, workspace }) => {
+    const file = path.join(workspace, "note.md");
+    const original = await read(file);
+    await app.openNote("note.md");
+    await app.focusEditorEnd();
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await app.page.clock.install({ time: new Date("2026-12-01T09:00:00") });
+    await app.page.clock.pauseAt(new Date("2026-12-01T10:00:00"));
+    // 先行入力がディスクに届いても、保存応答はまだ WebView2 に届いていないことがある。
+    await app.page.keyboard.type("!");
+    await cdp.send("Input.imeSetComposition", { text: "にほん", selectionStart: 3, selectionEnd: 3 });
+    await expect(app.editor).toContainText("!にほん");
+    await app.page.clock.runFor(1_000);
+    await expect.poll(() => read(file)).toBe(original + "!");
+    await expect(app.editor).toContainText("!にほん");
+    await expect(app.dirtyDot).toBeVisible();
+
+    if (action === "確定") {
+      await cdp.send("Input.insertText", { text: "日本" });
+    } else {
+      await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    }
+    // 未保存印は saving 中も出る。確定後に先行保存の応答が届くと、その時点から
+    // 700ms 後に再予約されるため、完了を待つ間も仮想時計を進める。
+    const expectSaved = async (text: string) => {
+      await expect.poll(async () => {
+        await app.page.clock.runFor(1_000);
+        return app.dirtyDot.count();
+      }, { timeout: 5_000 }).toBe(0);
+      await expect(app.page.getByRole("alert")).toHaveCount(0);
+      expect(await read(file)).toBe(text);
+    };
+    const suffix = action === "確定" ? "!日本" : "!";
+    await expectSaved(original + suffix);
+    await expect(app.editor.locator(".cm-line").last()).toHaveText(suffix);
+    // 取消でも次の入力が保存され、変換途中の文字が復活しない。
+    await app.page.keyboard.type("?");
+    await expectSaved(original + suffix + "?");
+  });
+}
 
 test.describe("CRLF + BOM の文書", () => {
   test.use({
@@ -76,7 +190,7 @@ test.describe("LF の文書", () => {
     await expect(app.dirtyDot).toHaveCount(0);
   });
 
-  test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す", async ({ app, workspace }) => {
+  test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、外部で B から保存時の A に戻しても読み直す", async ({ app, workspace }) => {
     const file = path.join(workspace, "note.md");
     await app.openNote("note.md");
     await app.focusEditorEnd();
@@ -87,11 +201,23 @@ test.describe("LF の文書", () => {
     await expect(app.dirtyDot).toBeVisible();
     await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine");
     await expect(app.dirtyDot).toHaveCount(0);
+    const saved = await readFile(file);
     // 自分の保存で Banner（外部変更・競合）を出さない。
     await expect(app.page.getByRole("alert")).toHaveCount(0);
 
     await writeFile(file, "# Note\n\nchanged outside\n");
     await expect(app.editor).toContainText("changed outside");
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    // B が画面に届いてから、自己保存時と同じバイト列 A を同じパスに戻す。
+    await writeFile(file, saved);
+    await expect(app.editor).toContainText("mine");
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+    await app.focusEditorEnd();
+    await app.page.keyboard.type("!");
+    await expect(app.dirtyDot).toBeVisible();
+    await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine!");
     await expect(app.dirtyDot).toHaveCount(0);
   });
 

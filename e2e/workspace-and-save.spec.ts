@@ -5,19 +5,7 @@
  * 別の文書へ移って戻り、本文が残っていることと全文検索に掛かることで確かめる。
  */
 import type { Page } from "@playwright/test";
-import { expect, QuietApp, test } from "./fixtures";
-
-async function setSaveError(page: Page, code: string | null): Promise<void> {
-  await page.evaluate(
-    (errCode) =>
-      (
-        window as unknown as {
-          __quietFallback: { setSaveError: (code: string | null) => void };
-        }
-      ).__quietFallback.setSaveError(errCode),
-    code,
-  );
-}
+import { expect, QuietApp, setSaveError, test } from "./fixtures";
 
 async function seedFile(page: Page, path: string, content: string): Promise<void> {
   await page.evaluate(
@@ -78,10 +66,23 @@ test("AC-J-1 AC-J-2 AC-J-3 AC-B-9 AC-B-10 AC-C-1: 編集すると Dirty dot が�
 
 test("AC-J-4 AC-B-11: Ctrl+S で即時保存され、Status bar に Saved を出さない", async ({ app, page }) => {
   await app.openNote("scratch.md");
+  await app.setAutosave(false);
   await app.focusEditorEnd();
-  await page.keyboard.type("x");
+  await page.clock.install({ time: new Date("2026-12-01T09:00:00") });
+  await page.clock.pauseAt(new Date("2026-12-01T10:00:00"));
+
+  // 文書切替や検索による副作用を避け、時計を止めたまま保存先を直接読み返す。
+  const savedText = () => page.evaluate(async (url) => {
+    const bridge: typeof import("../src/services/native-bridge") = await import(url);
+    return (await bridge.readDocument("/notes/scratch.md")).content;
+  }, "/src/services/native-bridge/index.ts");
+  const before = await savedText();
+  await page.keyboard.type("manual-save");
+  await expect(app.dirtyDot).toBeVisible();
+  expect(await savedText()).toBe(before);
   await page.keyboard.press("Control+S");
   await expect(app.dirtyDot).toHaveCount(0);
+  expect(await savedText()).toBe(before + "manual-save");
   await expect(page.getByRole("contentinfo")).not.toContainText(/Saved|保存しました/);
 });
 
@@ -144,10 +145,12 @@ test("AC-J-7: 保存に失敗すると色だけに頼らない明示通知が出
   page,
 }) => {
   await app.openNote("scratch.md");
+  await app.setAutosave(false);
   await setSaveError(page, "PERMISSION_DENIED");
 
   await app.focusEditorEnd();
   await page.keyboard.type("unsaved-on-error");
+  await expect(app.dirtyDot).toBeVisible();
   await page.keyboard.press("Control+S");
 
   // 色だけに頼らず、アイコン・文言・操作ボタンつきのバナー（role="alert"）で知らせる。
