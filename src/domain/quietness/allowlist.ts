@@ -21,8 +21,21 @@ export type ControlKind =
   | "checkbox"
   | "radio"
   | "slider"
+  | "searchbox"
+  | "menuitemcheckbox"
+  | "menuitemradio"
+  | "option"
+  | "treeitem"
+  | "gridcell"
+  | "spinbutton"
+  | "scrollbar"
   | "input"
+  | "label"
+  | "embed"
+  | "media"
   | "focusable"
+  /** セレクタに当たらず、クリック系のハンドラだけを持つ要素。 */
+  | "clickable"
   | "data-rows";
 
 export interface ControlDescriptor {
@@ -49,8 +62,10 @@ export interface NormalScreenOptions {
 }
 
 /**
- * 画面上の操作要素（ボタン・入力・リンク・フォーカス可能部品）を漏れなく拾うセレクタ。
- * E2E（Playwright）と単体テスト（jsdom）の両方で同じセレクタを使う。
+ * 画面上の操作要素（ボタン・入力・リンク・埋め込み・編集できる領域）を拾うセレクタ。
+ * ARIA の widget role（葉になるもの）を全部含める。タブ移動できる要素（tabindex >= 0）、
+ * クリック系のハンドラだけを持つ要素、対応するコントロールが見えていない label、summary の無い details は
+ * `scanQuietness` がセレクタとは別に拾う。
  */
 export const INTERACTIVE_SELECTOR = [
   "button",
@@ -58,20 +73,34 @@ export const INTERACTIVE_SELECTOR = [
   "textarea",
   "select",
   "a[href]",
+  "area[href]",
   "summary",
-  "[role='button']",
-  "[role='tab']",
-  "[role='switch']",
-  "[role='textbox']",
-  "[role='combobox']",
-  "[role='menuitem']",
-  "[role='link']",
-  "[role='checkbox']",
-  "[role='radio']",
-  "[role='slider']",
-  "[contenteditable='true']",
-  "[contenteditable='']",
-  "[tabindex]:not([tabindex='-1'])",
+  "iframe",
+  "embed",
+  "object",
+  "video[controls]",
+  "audio[controls]",
+  "[contenteditable]:not([contenteditable='false'])",
+  ...[
+    "button",
+    "tab",
+    "switch",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "option",
+    "treeitem",
+    "gridcell",
+    "link",
+    "checkbox",
+    "radio",
+    "slider",
+    "spinbutton",
+    "scrollbar",
+  ].map((role) => `[role='${role}']`),
 ].join(", ");
 
 /* ---------------------------------------------------------------- *
@@ -553,201 +582,307 @@ export function diffSettingKeys(
 }
 
 /* ---------------------------------------------------------------- *
- * DOM 収集ヘルパー（jsdom 用。Playwright E2E でも同じ分類規則を使う）
+ * DOM 収集（単体テストの jsdom と Playwright の実ブラウザで、同じ関数をそのまま使う）
  * ---------------------------------------------------------------- */
 
-function isVisibleInDom(el: Element, checkLayout: boolean): boolean {
-  if (el.closest("[hidden], [inert], [aria-hidden='true']")) return false;
-  // Write モードの preview-pane は CSS で display: none になる（jsdom では CSS が読まれないため明示除外）。
-  const workspace = el.closest("main.workspace");
-  if (workspace?.getAttribute("data-mode") === "write" && el.closest(".preview-pane")) {
-    return false;
-  }
-  if (!checkLayout) return true;
-  let cur: Element | null = el;
-  while (cur && cur !== document.documentElement) {
-    const style = getComputedStyle(cur);
-    if (style.display === "none" || style.visibility === "hidden") return false;
-    const opacity = parseFloat(style.opacity);
-    if (opacity === 0 && (cur !== el || style.pointerEvents === "none")) return false;
-    cur = cur.parentElement;
-  }
-  const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+export interface QuietnessScanArgs {
+  mode: "normal" | "settings";
+  /** 計算済みスタイルと配置で可視を判定するか（jsdom は CSS を読まないので false）。 */
+  checkLayout: boolean;
+  selector: string;
 }
 
-export function controlKindOf(el: Element): ControlKind {
-  const role = el.getAttribute("role");
-  switch (role) {
-    case "button":
-    case "tab":
-    case "switch":
-    case "textbox":
-    case "combobox":
-    case "menuitem":
-    case "link":
-    case "checkbox":
-    case "radio":
-    case "slider":
-      return role;
-  }
-  const tag = el.tagName.toLowerCase();
-  if (tag === "button" || tag === "summary") return "button";
-  if (tag === "a") return "link";
-  if (tag === "textarea") return "textbox";
-  if (tag === "select") return "combobox";
-  if (tag === "input") {
-    const type = (el.getAttribute("type") ?? "text").toLowerCase();
-    if (type === "radio") return "radio";
-    if (type === "checkbox") return "checkbox";
-    return "input";
-  }
-  const ce = el.getAttribute("contenteditable");
-  if (ce === "" || ce === "true") return "textbox";
-  return "focusable";
+export interface SettingsModalSnapshot {
+  headerControls: AllowedSettingsControl[];
+  navTabs: string[];
+  section: SettingsSectionSnapshot;
+  /** タイトルバー・ナビ・コンテンツの 3 区画の外にある操作部品。常に空でなければならない。 */
+  strayControls: AllowedSettingsControl[];
 }
 
-function controlLabelOf(el: Element): string {
-  if (el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "radio") {
-    const name = el.getAttribute("name") ?? "";
-    const value = el.getAttribute("value") ?? "";
-    if (name && value) return `${name}=${value}`;
-  }
-  const aria = el.getAttribute("aria-label")?.trim();
-  if (aria) return aria;
-  const text = el.textContent?.replace(/\s+/g, " ").trim();
-  if (text) return text;
-  const title = el.getAttribute("title")?.trim();
-  if (title) return title;
-  return el.tagName.toLowerCase();
-}
-
-function regionOf(el: Element): ScreenRegion {
-  if (el.closest("aside.sidebar")) return "sidebar";
-  if (el.closest("header.topbar")) return "topbar";
-  if (el.closest("main.workspace")) return "workspace";
-  if (el.closest("footer.statusbar")) return "statusbar";
-  return "outside";
-}
+export type QuietnessScanResult =
+  | { mode: "normal"; controls: ControlDescriptor[] }
+  | { mode: "settings"; snapshot: SettingsModalSnapshot };
 
 /**
- * ふだんの画面で見えている全操作要素を DOM 順に収集する。
+ * `root` の中で見えている操作要素を DOM 順に集める。
  *
- * - `.cm-content` 内の子孫（ユーザーが Markdown 本文に書いたリンクやチェックボックス）は文書データであり常設 UI ではないため除く。
- * - 展開サイドバーの「ノート」区分内のファイル行・フォルダ行は連続する 1 スロット（`data-rows:ノート一覧`）として畳み、
- *   途中に未許可ボタンが割り込んだ場合は分割されて検出されるようにする。
+ * Playwright の `locator.evaluate(scanQuietness, args)` でブラウザへ渡すため、
+ * この関数は外側の識別子を一切参照しない（関数の中だけで完結させる。定数も `args` で受け取る）。
+ *
+ * 数え方の規則（PR #111 の独立レビュー指摘 1〜4 を受けて決めた）:
+ * - 除外するのは `hidden`（jsdom のみ。実ブラウザは計算済みスタイルで判定）・`inert`・CSS の不可視だけ。
+ *   `aria-hidden="true"` の中の操作要素は表示もクリックもできるので数え、ラベルに印を付けて必ず違反にする。
+ * - セレクタに当たらない要素でも、クリック系のハンドラ（React の onClick 等・`onclick` 属性・プロパティ）を持てば数える。
+ * - 対応するコントロールが見えていない `<label>`、summary の無い `<details>` も数える。
+ * - 開いた Shadow DOM の中も、ホストの位置で数える。
+ * - `.cm-content` の中は、本文由来の目印（`.live-widget` の中、`input.live-task`）だけを除く。
+ * - 「ノート」区分の行は、ラベルが Markdown のファイル名のファイル行と、`aria-expanded` を持つフォルダ行だけを 1 項目にまとめる。
  */
-export function collectNormalScreenControls(
-  root: ParentNode,
-  options: { checkLayout: boolean },
-): ControlDescriptor[] {
-  const result: ControlDescriptor[] = [];
-  for (const el of root.querySelectorAll(INTERACTIVE_SELECTOR)) {
-    if (!isVisibleInDom(el, options.checkLayout)) continue;
-    // 本文内の Markdown ウィジェット（タスク・リンク等）はユーザー文書由来のため除く。Editor 本体は残す。
-    if (el.closest(".cm-content") && !el.matches(".cm-content")) continue;
+export function scanQuietness(root: Element, args: QuietnessScanArgs): QuietnessScanResult {
+  const { selector, checkLayout } = args;
+  const CLICK_PROPS = [
+    "onClick",
+    "onDoubleClick",
+    "onAuxClick",
+    "onMouseDown",
+    "onMouseUp",
+    "onPointerDown",
+    "onPointerUp",
+  ];
+  const ROLE_KINDS = [
+    "button",
+    "tab",
+    "switch",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "option",
+    "treeitem",
+    "gridcell",
+    "link",
+    "checkbox",
+    "radio",
+    "slider",
+    "spinbutton",
+    "scrollbar",
+  ];
+
+  const parentOf = (el: Element): Element | null => {
+    if (el.parentElement) return el.parentElement;
+    const rootNode = el.getRootNode() as Node & { host?: Element };
+    return rootNode.host ?? null;
+  };
+  const closest = (el: Element, sel: string, stop?: Element): Element | null => {
+    for (let cur: Element | null = el; cur; cur = parentOf(cur)) {
+      if (cur.matches(sel)) return cur;
+      if (cur === stop) return null;
+    }
+    return null;
+  };
+  const within = (el: Element, container: Element | null): boolean => {
+    for (let cur: Element | null = el; cur; cur = parentOf(cur)) if (cur === container) return true;
+    return false;
+  };
+
+  const isVisible = (el: Element): boolean => {
+    if (closest(el, "[inert]")) return false;
+    if (!checkLayout) {
+      if (closest(el, "[hidden]")) return false;
+      // Write モードの preview-pane は CSS で display: none になる（jsdom では CSS が読まれないため明示除外）。
+      const workspace = closest(el, "main.workspace");
+      if (workspace?.getAttribute("data-mode") === "write" && closest(el, ".preview-pane")) return false;
+      return true;
+    }
+    for (let cur: Element | null = el; cur && cur !== document.documentElement; cur = parentOf(cur)) {
+      const style = getComputedStyle(cur);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      const opacity = parseFloat(style.opacity);
+      if (opacity === 0 && (cur !== el || style.pointerEvents === "none")) return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const hasClickHandler = (el: Element): boolean => {
+    if (el.hasAttribute("onclick")) return true;
+    const keys = Object.keys(el);
+    // React は描画先のルート要素に空の onclick を付ける（iOS Safari でクリックを拾うため）。ルートは操作要素ではない。
+    const isReactRoot = keys.some((key) => key.startsWith("__reactContainer$"));
+    if (!isReactRoot && typeof (el as HTMLElement).onclick === "function") return true;
+    for (const key of keys) {
+      if (!key.startsWith("__reactProps$")) continue;
+      const props = (el as unknown as Record<string, Record<string, unknown> | null>)[key];
+      if (props && CLICK_PROPS.some((name) => typeof props[name] === "function")) return true;
+    }
+    return false;
+  };
+
+  const isTabbable = (el: Element): boolean => {
+    const raw = el.getAttribute("tabindex");
+    return raw !== null && Number(raw) >= 0;
+  };
+
+  /** 数える対象か。`label` は対応するコントロールが見えていないときだけ（見えていればそちらを数える）。 */
+  const isControl = (el: Element): boolean => {
+    const tag = el.tagName.toLowerCase();
+    if (el.matches(selector) || isTabbable(el)) return true;
+    if (tag === "label") {
+      const control = (el as HTMLLabelElement).control;
+      return control !== null && !isVisible(control);
+    }
+    if (tag === "details") return !Array.from(el.children).some((c) => c.tagName.toLowerCase() === "summary");
+    return hasClickHandler(el);
+  };
+
+  const kindOf = (el: Element): ControlKind => {
+    const role = el.getAttribute("role");
+    if (role && ROLE_KINDS.includes(role)) return role as ControlKind;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "button" || tag === "summary" || tag === "details") return "button";
+    if (tag === "a" || tag === "area") return el.hasAttribute("href") ? "link" : "clickable";
+    if (tag === "textarea") return "textbox";
+    if (tag === "select") return "combobox";
+    if (tag === "input") {
+      const type = (el.getAttribute("type") ?? "text").toLowerCase();
+      if (type === "radio") return "radio";
+      if (type === "checkbox") return "checkbox";
+      return "input";
+    }
+    if (tag === "label") return "label";
+    if (tag === "iframe" || tag === "embed" || tag === "object") return "embed";
+    if (tag === "video" || tag === "audio") return "media";
+    const ce = el.getAttribute("contenteditable");
+    if (ce !== null && ce.toLowerCase() !== "false") return "textbox";
+    if (isTabbable(el)) return "focusable";
+    return "clickable";
+  };
+
+  const labelOf = (el: Element): string => {
+    let label = "";
+    if (el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "radio") {
+      const name = el.getAttribute("name") ?? "";
+      const value = el.getAttribute("value") ?? "";
+      if (name && value) label = `${name}=${value}`;
+    }
+    if (!label) label = el.getAttribute("aria-label")?.trim() ?? "";
+    if (!label) label = el.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    if (!label) label = el.getAttribute("title")?.trim() ?? "";
+    if (!label) label = el.tagName.toLowerCase();
+    // aria-hidden の中の操作要素は、見えて押せるのに支援技術から隠れる。許可一覧に載せられない印を付ける。
+    if (closest(el, "[aria-hidden='true']")) label = `${label}（aria-hidden の中）`;
+    return label;
+  };
+
+  const regionOf = (el: Element): ScreenRegion => {
+    if (closest(el, "aside.sidebar")) return "sidebar";
+    if (closest(el, "header.topbar")) return "topbar";
+    if (closest(el, "main.workspace")) return "workspace";
+    if (closest(el, "footer.statusbar")) return "statusbar";
+    return "outside";
+  };
+
+  // DOM 順（開いた Shadow DOM はホストの直後）に要素を並べる。
+  const ordered: Element[] = [];
+  const walk = (node: ParentNode): void => {
+    for (const child of Array.from(node.children)) {
+      ordered.push(child);
+      if (child.shadowRoot) walk(child.shadowRoot);
+      walk(child);
+    }
+  };
+  walk(root);
+  const controls = ordered.filter((el) => isVisible(el) && isControl(el));
+
+  if (args.mode === "settings") {
+    const titlebar = root.querySelector(".settings-titlebar");
+    const nav = root.querySelector(".settings-nav");
+    const content = root.querySelector(".settings-content");
+    const snapshot: SettingsModalSnapshot = {
+      headerControls: [],
+      navTabs: [],
+      section: { labels: [], controls: [] },
+      strayControls: [],
+    };
+    if (content) {
+      for (const el of Array.from(content.querySelectorAll(".setting-label"))) {
+        if (!isVisible(el)) continue;
+        const text = el.textContent?.replace(/\s+/g, " ").trim();
+        if (text) snapshot.section.labels.push(text);
+      }
+    }
+    for (const el of controls) {
+      const control = { kind: kindOf(el), label: labelOf(el) };
+      if (within(el, titlebar)) snapshot.headerControls.push(control);
+      else if (within(el, nav)) snapshot.navTabs.push(control.label);
+      else if (within(el, content)) snapshot.section.controls.push(control);
+      else snapshot.strayControls.push(control);
+    }
+    return { mode: "settings", snapshot };
+  }
+
+  const out: ControlDescriptor[] = [];
+  for (const el of controls) {
+    // 本文由来の部品（Markdown を描いたウィジェットの中・タスクのチェックボックス）だけを除く。Editor 本体と、
+    // アプリがウィジェットとして足した部品は数える。
+    const cmContent = closest(el, ".cm-content");
+    if (cmContent && cmContent !== el) {
+      if (closest(el, ".live-widget", cmContent)) continue;
+      if (el.matches("input.live-task[type='checkbox']") && el.getAttribute("aria-label") === "タスクの完了を切り替える") {
+        continue;
+      }
+    }
 
     const region = regionOf(el);
+    const tag = el.tagName.toLowerCase();
 
-    // 展開サイドバーのノート一覧（動的データ行）。ボタン本体のみをデータ行として扱い、行内にボタンが増えたら通常要素として検出する。
-    const treeSection = region === "sidebar" ? el.closest("nav.tree > section.tree-section") : null;
+    const treeSection = region === "sidebar" ? closest(el, "nav.tree > section.tree-section") : null;
     const sectionHeading = treeSection
       ?.querySelector(":scope > .section-head > h2.section-label")
       ?.textContent?.trim();
+    const treeLabel = el.querySelector(":scope > .tree-label")?.textContent?.trim() ?? "";
 
-    const inNotesSection =
+    // 展開サイドバーのノート一覧（動的データ行）。Markdown のファイル行と、開閉できるフォルダ行だけを 1 項目にまとめる。
+    const isNoteRow =
       sectionHeading === "ノート" &&
-      el.tagName.toLowerCase() === "button" &&
-      el.matches(".tree-row--file, .tree-row--folder") &&
-      !el.hasAttribute("aria-haspopup");
-
-    if (inNotesSection) {
-      const prev = result[result.length - 1];
+      tag === "button" &&
+      !el.hasAttribute("aria-haspopup") &&
+      !closest(el, "[aria-hidden='true']") &&
+      ((el.matches(".tree-row--file") && /\.(md|markdown)$/i.test(treeLabel)) ||
+        (el.matches(".tree-row--folder[aria-expanded]") && treeLabel !== ""));
+    if (isNoteRow) {
+      const prev = out[out.length - 1];
       if (!(prev && prev.region === "sidebar" && prev.kind === "data-rows" && prev.label === "ノート一覧")) {
-        result.push({ region: "sidebar", kind: "data-rows", label: "ノート一覧" });
+        out.push({ region: "sidebar", kind: "data-rows", label: "ノート一覧" });
       }
       continue;
     }
 
     // 展開サイドバーの現在ワークスペース行（フォルダ名が動的）。
-    const isWorkspaceCurrentRow =
+    if (
       sectionHeading === "ワークスペース" &&
-      el.tagName.toLowerCase() === "button" &&
-      el.matches(".tree-row--file[aria-haspopup='menu']");
-    if (isWorkspaceCurrentRow) {
-      result.push({ region: "sidebar", kind: "button", label: "現在のワークスペース" });
+      tag === "button" &&
+      el.matches(".tree-row--file[aria-haspopup='menu']") &&
+      !closest(el, "[aria-hidden='true']")
+    ) {
+      out.push({ region: "sidebar", kind: "button", label: "現在のワークスペース" });
       continue;
     }
 
     // ステータスバーの文字数／語数トグル（数値が文書長で動的）。
-    const isCountToggle =
+    if (
       region === "statusbar" &&
       el.matches("button.status-button") &&
-      el.getAttribute("title") === "文字数と語数を切り替える";
-    if (isCountToggle) {
-      result.push({ region: "statusbar", kind: "button", label: "文字数・語数切替" });
+      el.getAttribute("title") === "文字数と語数を切り替える" &&
+      !closest(el, "[aria-hidden='true']")
+    ) {
+      out.push({ region: "statusbar", kind: "button", label: "文字数・語数切替" });
       continue;
     }
 
-    result.push({
-      region,
-      kind: controlKindOf(el),
-      label: controlLabelOf(el),
-    });
+    out.push({ region, kind: kindOf(el), label: labelOf(el) });
   }
-  return result;
+  return { mode: "normal", controls: out };
 }
 
-/** 設定モーダル内のタイトルバー・ナビ・現在表示中セクションの項目と操作部品を収集する。 */
+/** ふだんの画面で見えている全操作要素を DOM 順に収集する（jsdom 用の入口。規則は `scanQuietness`）。 */
+export function collectNormalScreenControls(
+  root: Element,
+  options: { checkLayout: boolean },
+): ControlDescriptor[] {
+  const result = scanQuietness(root, { mode: "normal", checkLayout: options.checkLayout, selector: INTERACTIVE_SELECTOR });
+  return result.mode === "normal" ? result.controls : [];
+}
+
+/** 設定モーダルの 3 区画（タイトルバー・ナビ・コンテンツ）と、その外の操作部品を収集する。 */
 export function collectSettingsModalSnapshot(
   dialog: Element,
   options: { checkLayout: boolean },
-): {
-  headerControls: AllowedSettingsControl[];
-  navTabs: string[];
-  section: SettingsSectionSnapshot;
-  strayControls: AllowedSettingsControl[];
-} {
-  const headerControls: AllowedSettingsControl[] = [];
-  const titlebar = dialog.querySelector(".settings-titlebar");
-  if (titlebar) {
-    for (const el of titlebar.querySelectorAll(INTERACTIVE_SELECTOR)) {
-      if (!isVisibleInDom(el, options.checkLayout)) continue;
-      headerControls.push({ kind: controlKindOf(el), label: controlLabelOf(el) });
-    }
-  }
-
-  const navTabs: string[] = [];
-  const nav = dialog.querySelector(".settings-nav");
-  if (nav) {
-    for (const el of nav.querySelectorAll(INTERACTIVE_SELECTOR)) {
-      if (!isVisibleInDom(el, options.checkLayout)) continue;
-      navTabs.push(controlLabelOf(el));
-    }
-  }
-
-  const labels: string[] = [];
-  const controls: AllowedSettingsControl[] = [];
-  const content = dialog.querySelector(".settings-content");
-  if (content) {
-    for (const el of content.querySelectorAll(".setting-label")) {
-      if (!isVisibleInDom(el, options.checkLayout)) continue;
-      const text = el.textContent?.replace(/\s+/g, " ").trim();
-      if (text) labels.push(text);
-    }
-    for (const el of content.querySelectorAll(INTERACTIVE_SELECTOR)) {
-      if (!isVisibleInDom(el, options.checkLayout)) continue;
-      controls.push({ kind: controlKindOf(el), label: controlLabelOf(el) });
-    }
-  }
-
-  // タイトルバー・ナビ・コンテンツの外（例: 新設フッター等）に置かれた操作部品も見逃さない。
-  const strayControls: AllowedSettingsControl[] = [];
-  for (const el of dialog.querySelectorAll(INTERACTIVE_SELECTOR)) {
-    if (!isVisibleInDom(el, options.checkLayout)) continue;
-    if (titlebar?.contains(el) || nav?.contains(el) || content?.contains(el)) continue;
-    strayControls.push({ kind: controlKindOf(el), label: controlLabelOf(el) });
-  }
-
-  return { headerControls, navTabs, section: { labels, controls }, strayControls };
+): SettingsModalSnapshot {
+  const result = scanQuietness(dialog, { mode: "settings", checkLayout: options.checkLayout, selector: INTERACTIVE_SELECTOR });
+  if (result.mode !== "settings") throw new Error("unreachable");
+  return result.snapshot;
 }

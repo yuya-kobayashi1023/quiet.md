@@ -1,5 +1,5 @@
 /**
- * 静かさのガード（G-029 / AC-R-1 / AC-R-2 / IDEA-005）のブラウザ E2E。
+ * 静かさのガード（G-062 / AC-R-1 / AC-R-2 / IDEA-005）のブラウザ E2E。
  *
  * 実ブラウザ（Chromium）で計算済みスタイルと配置を含めて、
  * - AC-R-1: ふだんの画面（Write・clean・問題なし・Popover / Palette / Find bar 閉）に
@@ -17,235 +17,38 @@ import {
   diffStringSequence,
   expectedNormalControls,
   expectedSettingsSection,
-  type AllowedSettingsControl,
+  scanQuietness,
   type ControlDescriptor,
-  type ControlKind,
-  type ScreenRegion,
-  type SettingsSectionSnapshot,
+  type SettingsModalSnapshot,
 } from "../src/domain/quietness/allowlist";
 import { expect, QuietApp, test } from "./fixtures";
 
 /**
- * ブラウザ DOM から、視覚的に表示されている全操作要素を DOM 順に収集する。
- * `src/domain/quietness/allowlist.ts` の分類規則と同じ基準を使う。
+ * ブラウザ DOM から、見えている全操作要素を DOM 順に収集する。
+ * 単体テストと同じ `scanQuietness`（src/domain/quietness/allowlist.ts）をそのままブラウザへ渡す。
+ * 規則を複製しないので、片方だけ直して食い違うことが無い。
  */
 async function collectVisibleNormalControls(page: Page): Promise<ControlDescriptor[]> {
-  return page.evaluate((selector: string): ControlDescriptor[] => {
-    const isVisible = (el: Element): boolean => {
-      if (el.closest("[hidden], [inert], [aria-hidden='true']")) return false;
-      let cur: Element | null = el;
-      while (cur && cur !== document.documentElement) {
-        const style = getComputedStyle(cur);
-        if (style.display === "none" || style.visibility === "hidden") return false;
-        const opacity = parseFloat(style.opacity);
-        if (opacity === 0 && (cur !== el || style.pointerEvents === "none")) return false;
-        cur = cur.parentElement;
-      }
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
-
-    const kindOf = (el: Element): ControlKind => {
-      const role = el.getAttribute("role");
-      switch (role) {
-        case "button":
-        case "tab":
-        case "switch":
-        case "textbox":
-        case "combobox":
-        case "menuitem":
-        case "link":
-        case "checkbox":
-        case "radio":
-        case "slider":
-          return role;
-      }
-      const tag = el.tagName.toLowerCase();
-      if (tag === "button" || tag === "summary") return "button";
-      if (tag === "a") return "link";
-      if (tag === "textarea") return "textbox";
-      if (tag === "select") return "combobox";
-      if (tag === "input") {
-        const type = (el.getAttribute("type") ?? "text").toLowerCase();
-        if (type === "radio") return "radio";
-        if (type === "checkbox") return "checkbox";
-        return "input";
-      }
-      const ce = el.getAttribute("contenteditable");
-      if (ce === "" || ce === "true") return "textbox";
-      return "focusable";
-    };
-
-    const labelOf = (el: Element): string => {
-      if (el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "radio") {
-        const name = el.getAttribute("name") ?? "";
-        const value = el.getAttribute("value") ?? "";
-        if (name && value) return `${name}=${value}`;
-      }
-      const aria = el.getAttribute("aria-label")?.trim();
-      if (aria) return aria;
-      const text = el.textContent?.replace(/\s+/g, " ").trim();
-      if (text) return text;
-      const title = el.getAttribute("title")?.trim();
-      if (title) return title;
-      return el.tagName.toLowerCase();
-    };
-
-    const regionOf = (el: Element): ScreenRegion => {
-      if (el.closest("aside.sidebar")) return "sidebar";
-      if (el.closest("header.topbar")) return "topbar";
-      if (el.closest("main.workspace")) return "workspace";
-      if (el.closest("footer.statusbar")) return "statusbar";
-      return "outside";
-    };
-
-    const out: ControlDescriptor[] = [];
-    for (const el of document.querySelectorAll(selector)) {
-      if (!isVisible(el)) continue;
-      if (el.closest(".cm-content") && !el.matches(".cm-content")) continue;
-
-      const region = regionOf(el);
-
-      const inNotesSection =
-        region === "sidebar" &&
-        el.tagName.toLowerCase() === "button" &&
-        el.matches(".tree-row--file, .tree-row--folder") &&
-        !el.hasAttribute("aria-haspopup") &&
-        el.closest("nav.tree > section.tree-section:nth-of-type(2)") !== null;
-      if (inNotesSection) {
-        const prev = out[out.length - 1];
-        if (!(prev && prev.region === "sidebar" && prev.kind === "data-rows" && prev.label === "ノート一覧")) {
-          out.push({ region: "sidebar", kind: "data-rows", label: "ノート一覧" });
-        }
-        continue;
-      }
-
-      const isWorkspaceCurrentRow =
-        region === "sidebar" &&
-        el.tagName.toLowerCase() === "button" &&
-        el.matches(".tree-row--file[aria-haspopup='menu']") &&
-        el.closest("nav.tree > section.tree-section:first-of-type") !== null;
-      if (isWorkspaceCurrentRow) {
-        out.push({ region: "sidebar", kind: "button", label: "現在のワークスペース" });
-        continue;
-      }
-
-      const isCountToggle =
-        region === "statusbar" &&
-        el.matches("button.status-button") &&
-        el.getAttribute("title") === "文字数と語数を切り替える";
-      if (isCountToggle) {
-        out.push({ region: "statusbar", kind: "button", label: "文字数・語数切替" });
-        continue;
-      }
-
-      out.push({ region, kind: kindOf(el), label: labelOf(el) });
-    }
-    return out;
-  }, INTERACTIVE_SELECTOR);
+  const result = await page
+    .locator("body")
+    .evaluate(scanQuietness, { mode: "normal" as const, checkLayout: true, selector: INTERACTIVE_SELECTOR });
+  if (result.mode !== "normal") throw new Error("unreachable");
+  return result.controls;
 }
 
-async function collectVisibleSettingsModal(dialog: Locator): Promise<{
-  headerControls: AllowedSettingsControl[];
-  navTabs: string[];
-  section: SettingsSectionSnapshot;
-}> {
-  return dialog.evaluate((root, selector: string) => {
-    const isVisible = (el: Element): boolean => {
-      if (el.closest("[hidden], [inert], [aria-hidden='true']")) return false;
-      let cur: Element | null = el;
-      while (cur && cur !== document.documentElement) {
-        const style = getComputedStyle(cur);
-        if (style.display === "none" || style.visibility === "hidden") return false;
-        const opacity = parseFloat(style.opacity);
-        if (opacity === 0 && (cur !== el || style.pointerEvents === "none")) return false;
-        cur = cur.parentElement;
-      }
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
+async function collectVisibleSettingsModal(dialog: Locator): Promise<SettingsModalSnapshot> {
+  const result = await dialog.evaluate(scanQuietness, {
+    mode: "settings" as const,
+    checkLayout: true,
+    selector: INTERACTIVE_SELECTOR,
+  });
+  if (result.mode !== "settings") throw new Error("unreachable");
+  return result.snapshot;
+}
 
-    const kindOf = (el: Element): ControlKind => {
-      const role = el.getAttribute("role");
-      switch (role) {
-        case "button":
-        case "tab":
-        case "switch":
-        case "textbox":
-        case "combobox":
-        case "menuitem":
-        case "link":
-        case "checkbox":
-        case "radio":
-        case "slider":
-          return role;
-      }
-      const tag = el.tagName.toLowerCase();
-      if (tag === "button" || tag === "summary") return "button";
-      if (tag === "a") return "link";
-      if (tag === "textarea") return "textbox";
-      if (tag === "select") return "combobox";
-      if (tag === "input") {
-        const type = (el.getAttribute("type") ?? "text").toLowerCase();
-        if (type === "radio") return "radio";
-        if (type === "checkbox") return "checkbox";
-        return "input";
-      }
-      const ce = el.getAttribute("contenteditable");
-      if (ce === "" || ce === "true") return "textbox";
-      return "focusable";
-    };
-
-    const labelOf = (el: Element): string => {
-      if (el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "radio") {
-        const name = el.getAttribute("name") ?? "";
-        const value = el.getAttribute("value") ?? "";
-        if (name && value) return `${name}=${value}`;
-      }
-      const aria = el.getAttribute("aria-label")?.trim();
-      if (aria) return aria;
-      const text = el.textContent?.replace(/\s+/g, " ").trim();
-      if (text) return text;
-      const title = el.getAttribute("title")?.trim();
-      if (title) return title;
-      return el.tagName.toLowerCase();
-    };
-
-    const headerControls: AllowedSettingsControl[] = [];
-    const titlebar = root.querySelector(".settings-titlebar");
-    if (titlebar) {
-      for (const el of titlebar.querySelectorAll(selector)) {
-        if (!isVisible(el)) continue;
-        headerControls.push({ kind: kindOf(el), label: labelOf(el) });
-      }
-    }
-
-    const navTabs: string[] = [];
-    const nav = root.querySelector(".settings-nav");
-    if (nav) {
-      for (const el of nav.querySelectorAll(selector)) {
-        if (!isVisible(el)) continue;
-        navTabs.push(labelOf(el));
-      }
-    }
-
-    const labels: string[] = [];
-    const controls: AllowedSettingsControl[] = [];
-    const content = root.querySelector(".settings-content");
-    if (content) {
-      for (const el of content.querySelectorAll(".setting-label")) {
-        if (!isVisible(el)) continue;
-        const text = el.textContent?.replace(/\s+/g, " ").trim();
-        if (text) labels.push(text);
-      }
-      for (const el of content.querySelectorAll(selector)) {
-        if (!isVisible(el)) continue;
-        controls.push({ kind: kindOf(el), label: labelOf(el) });
-      }
-    }
-
-    return { headerControls, navTabs, section: { labels, controls } };
-  }, INTERACTIVE_SELECTOR);
+/** 出入りのアニメーション（サイドバーの開閉・編集方式の切替・設定パネル）が終わってから可視要素を測る。 */
+async function settleAnimations(page: Page): Promise<void> {
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
 }
 
 test("AC-R-1: ふだんの画面（折りたたみ・展開・Front Matter なし・Source）で常に見えている操作要素とその並びが許可一覧と一致する", async ({
@@ -268,6 +71,7 @@ test("AC-R-1: ふだんの画面（折りたたみ・展開・Front Matter な�
   await expect(page.locator(".compare")).toHaveCount(0);
 
   // 1) 初期表示（Sidebar 折りたたみ Rail・Live・Front Matter あり）
+  await settleAnimations(page);
   const collapsedControls = await collectVisibleNormalControls(page);
   const collapsedDiff = diffControlSequence(
     collapsedControls,
@@ -281,6 +85,7 @@ test("AC-R-1: ふだんの画面（折りたたみ・展開・Front Matter な�
 
   // 2) Sidebar 展開（Archive・Recent あり、いずれも既定で閉じた見出しだけ）
   await app.expandSidebar();
+  await settleAnimations(page);
   const expandedControls = await collectVisibleNormalControls(page);
   const expandedDiff = diffControlSequence(
     expandedControls,
@@ -297,6 +102,7 @@ test("AC-R-1: ふだんの画面（折りたたみ・展開・Front Matter な�
   // 3) Front Matter のない文書（scratch.md）
   await app.openNote("scratch.md");
   await expect(app.metadataSummary).toHaveCount(0);
+  await settleAnimations(page);
   const noFmControls = await collectVisibleNormalControls(page);
   const noFmDiff = diffControlSequence(
     noFmControls,
@@ -312,6 +118,7 @@ test("AC-R-1: ふだんの画面（折りたたみ・展開・Front Matter な�
 
   // 4) Source 編集方式
   await app.useSourceEditing();
+  await settleAnimations(page);
   const sourceControls = await collectVisibleNormalControls(page);
   const sourceDiff = diffControlSequence(
     sourceControls,
@@ -334,7 +141,7 @@ test("AC-R-2: 設定画面のセクションと全設定項目・操作部品が
   const dialog = page.getByRole("dialog", { name: "設定" });
   await expect(dialog).toBeVisible();
   // 設定パネルの出入りアニメーション（opacity 0 -> 1）が終わってから可視要素を測る。
-  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+  await settleAnimations(page);
 
   const expectedHeader = ALLOWED_SETTINGS_HEADER_CONTROLS.map((c) => `${c.kind}:${c.label}`);
   const expectedNav = ALLOWED_SETTINGS_SECTIONS.map((s) => s.navLabel);
@@ -365,5 +172,69 @@ test("AC-R-2: 設定画面のセクションと全設定項目・操作部品が
       expectedSettingsSection(section.id, { contextMenuSupported: false }),
     );
     expect(secDiff.ok, secDiff.summary).toBe(true);
+
+    // 3 区画（タイトルバー・ナビ・コンテンツ）の外に操作部品は置かない。
+    expect(snap.strayControls, "設定画面の 3 区画の外に操作部品があります（AC-R-2）").toEqual([]);
   }
+});
+
+// PR #111 の独立レビューで、実ブラウザでも照合をすり抜けた書き方（陽性対照）。計算済みスタイルの経路でも落ちることを確かめる。
+test("AC-R-1 AC-R-2: aria-hidden の中のボタン・クリックのハンドラだけの要素・設定画面の 3 区画の外のボタンを検出して失敗する", async ({
+  app,
+  page,
+}) => {
+  await expect(app.editor).toBeVisible();
+  await settleAnimations(page);
+  const expanded = expectedNormalControls({
+    sidebar: "expanded",
+    editMode: "live",
+    hasFrontmatter: true,
+    hasArchived: true,
+    hasRecents: true,
+  });
+  const baseline = diffControlSequence(await collectVisibleNormalControls(page), expanded);
+  expect(baseline.ok, baseline.summary).toBe(true);
+
+  // 指摘 2: aria-hidden の祖先があっても、見えて押せるボタンは数える。
+  await page.locator(".top-actions").evaluate((el) => {
+    const wrapper = document.createElement("span");
+    wrapper.id = "quietness-probe-hidden";
+    wrapper.setAttribute("aria-hidden", "true");
+    wrapper.innerHTML = '<button type="button" class="icon-btn">履歴</button>';
+    el.appendChild(wrapper);
+  });
+  const hiddenDiff = diffControlSequence(await collectVisibleNormalControls(page), expanded);
+  expect(hiddenDiff.ok).toBe(false);
+  expect(hiddenDiff.unexpected).toContain("topbar:button:履歴（aria-hidden の中）");
+  await page.locator("#quietness-probe-hidden").evaluate((el) => el.remove());
+
+  // 指摘 3: role も tabindex も無く、クリックのハンドラだけを持つ要素。
+  await page.locator("footer.statusbar").evaluate((el) => {
+    const span = document.createElement("span");
+    span.id = "quietness-probe-click";
+    span.textContent = "履歴 3";
+    span.onclick = () => {};
+    el.appendChild(span);
+  });
+  const clickDiff = diffControlSequence(await collectVisibleNormalControls(page), expanded);
+  expect(clickDiff.ok).toBe(false);
+  expect(clickDiff.unexpected).toContain("statusbar:clickable:履歴 3");
+  await page.locator("#quietness-probe-click").evaluate((el) => el.remove());
+
+  // 指摘 1: 設定画面の 3 区画の外（コンテンツの手前）に置いたボタン。
+  await page.locator(".sidebar-bottom").getByRole("button", { name: "設定" }).click();
+  const dialog = page.getByRole("dialog", { name: "設定" });
+  await expect(dialog).toBeVisible();
+  await settleAnimations(page);
+  await dialog.locator(".settings-content").evaluate((el) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.style.position = "absolute";
+    button.style.right = "8px";
+    button.style.bottom = "8px";
+    button.textContent = "履歴をすべて消す";
+    el.insertAdjacentElement("beforebegin", button);
+  });
+  const snap = await collectVisibleSettingsModal(dialog);
+  expect(snap.strayControls).toEqual([{ kind: "button", label: "履歴をすべて消す" }]);
 });

@@ -29,5 +29,6 @@
 | `lazy-loading-entry-budget.md` | 起動時の Entry JS（G-010）を増やさない遅延読み込みの規則（何を残し何を遅らせるか、`preloadable` と IME、Rolldown の共有チャンク、並行 PR での予算の取り合い。#84 / #87 / #89 / #95） |
 | `quiet-notifications.md` | 静かな通知の作り方（ADR-036 の緊急度・バナーへの昇格・check-drift が止める抜け道。#86 / #87 / #92 / #94） |
 | `review-order-post-merge.md` | 独立レビューはマージの前に終える（#88・#89 のマージ後レビューで見つかった穴） |
+| `dom-control-scan.md` | 画面の操作要素を DOM から漏れなく数える（aria-hidden・onClick だけの要素・Shadow DOM、React のルートの空 onclick、E2E へ同じ関数を渡す。#111 / #115） |
 | `e2e-deterministic-worker-checks.md` | E2E で壁時計タイマー閾値を使わず、Worker 退避を決定論的に確かめる（UI が固まらないことは検査できない。StrictMode 二重 `postMessage` 抑止、G-005 静的ガード） |
 | `quiet-feedback-selection.md` | `QuietStatus` / `.status-cue` / `.is-quiet-flash` の使い分けと、通知を足すときの判断フロー（#94） |
