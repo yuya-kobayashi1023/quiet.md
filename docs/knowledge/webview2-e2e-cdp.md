@@ -1,6 +1,6 @@
 # Windows の WebView2 E2E と CDP ポート
 
-- 最終確認日: 2026-12-17
+- 最終確認日: 2026-12-18
 
 ## 要点
 
@@ -27,6 +27,9 @@
 - **起動タイムアウト時に `quiet.log` が空・`exit: code=1` に見える**:
   - Tauri は config の `main` 窓（WebView2）生成を `.setup()` より先に行うため、WebView2 初期化中のタイムアウトではアプリログが 1 バイトも書かれない。`quiet.log` の `exit: code=1` はタイムアウト後の `taskkill /F` によるものでクラッシュではない。
   - 原因段階（Environment / Controller / Navigate / 早期終了）を 1 回の CI ログで即断できるよう、`connect()` 失敗時は `taskkill` 前に `/json/version` の応答有無・`/json/list` 最終値と状態遷移の経過 ms・`exited()`・`EBWebView` 存在有無・残存 `quiet-md.exe` / `msedgewebview2.exe` をエラーへ出力する。
+- **再起動後にテストの時間切れとポート待ち超過が続く場合**（[PR #108 のトレース](https://github.com/yuya-kobayashi1023/quiet.md/actions/runs/50076384612/artifacts/17127028060)、#110）
+  - まず `quiet.log` の終了と再起動の順序、`test.trace` の最後に完了しなかった操作、ブラウザ側の `*-trace.trace` の前後の DOM を照合する。今回は開くボタンの可視判定中に設定が復元され、クリック対象が消えていた。設定を読み込んで起動先が現在位置に出るのを待ってから開閉を判断する（#74）。
+  - `launch()` の完了前でも fixture の終了処理は始まる。子プロセスは生成直後に登録する。終了済みの旧プロセスを渡すと、`gracefulClose` は新しい窓を閉じずにポートの停止だけを待つ（G-028）。
 - CDP の口を持つのは子プロセスの `msedgewebview2.exe`。Quiet の親プロセスを止めても口はすぐには閉じない。
   次のテストを始める前に **口が閉じるまで poll して待つ**（`waitForPortClosed`）。待たないと前のテストのアプリにつながる。
 - 起動が失敗したとき、CDP を待ち続けてタイムアウトするだけだと原因がわからない。プロセスの終了を見て、終了していたら即座にその理由で失敗させる。

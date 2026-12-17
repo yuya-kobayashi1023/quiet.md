@@ -302,7 +302,7 @@ it('実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査�
 
   write('playwright.native.config.ts', origConfig.replace(/\s*globalSetup:[^\n]*\n/, '\n'));
   write('e2e-native/rogue-cdp.ts', 'export async function bad(chromium: any) { return chromium.connectOverCDP("http://127.0.0.1:9223"); }');
-  write('e2e-native/fixtures.ts', origFixtures.replace('await cleanupAfterStartupFailure(running, { port: CDP_PORT, log });', 'await forceKill(running, { port: CDP_PORT });'));
+  write('e2e-native/fixtures.ts', origFixtures.replace('cleanupAfterStartupFailure(running, { port: CDP_PORT, log });', 'forceKill(running, { port: CDP_PORT });'));
   expectErrors(
     /playwright\.native\.config\.ts: globalSetup が静的文字列で設定されていない/,
     /rogue-cdp\.ts: \/json\/list で CDP の target を見ていない/,

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { test as fixtures } from '../e2e-native/fixtures';
 import { appPage, cleanupAfterStartupFailure, gracefulClose } from '../e2e-native/runtime';
 
@@ -21,13 +21,13 @@ vi.mock('../e2e/fixtures', () => ({
   }),
 }));
 
+beforeEach(() => vi.stubEnv('APPDATA', undefined));
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
 
 it('再起動で設定復元を待ち、起動中の中断でも新しいプロセスを終了する', async () => {
-  vi.stubEnv('APPDATA', undefined);
   const first = Object.assign(new EventEmitter(), { pid: 1 });
   const next = Object.assign(new EventEmitter(), { pid: 2 });
   spawn.mockReturnValueOnce(first).mockReturnValueOnce(next);
@@ -36,6 +36,7 @@ it('再起動で設定復元を待ち、起動中の中断でも新しいプロ�
   const makePage = (restore) => {
     let restored = false;
     return {
+      screenshot: vi.fn(async () => Buffer.alloc(0)),
       locator: () => ({ click: () => first.emit('exit', 0, null) }),
       getByRole: () => ({
         or: () => ({ toBeVisible() {} }),
@@ -45,16 +46,27 @@ it('再起動で設定復元を待ち、起動中の中断でも新しいプロ�
       notesSection: { toBeVisible() {} },
     };
   };
-  appPage.mockResolvedValueOnce(makePage(async () => {}))
-    .mockResolvedValueOnce(makePage(() => { entered.resolve(); return pending.promise; }));
+  const nextPage = makePage(() => { entered.resolve(); return pending.promise; });
+  appPage.mockResolvedValueOnce(makePage(async () => {})).mockResolvedValueOnce(nextPage);
   let restartResult;
   await fixtures._session({ workspace: 'test', extraWorkspacePaths: {} }, async ({ restart }) => {
     restartResult = restart('close');
     await Promise.race([entered.promise, restartResult]);
-  }, { attach: vi.fn() });
+  }, { status: 'timedOut', expectedStatus: 'passed', attach: vi.fn() });
   pending.reject(new Error('page closed'));
   await expect(restartResult).rejects.toThrow('page closed');
   expect(gracefulClose).toHaveBeenCalledOnce();
   expect(gracefulClose.mock.calls[0][0].child.pid).toBe(next.pid);
+  expect(nextPage.screenshot).toHaveBeenCalledOnce();
   expect(cleanupAfterStartupFailure).not.toHaveBeenCalled();
+});
+
+it('起動失敗の掃除に失敗しても元の例外を保ち、終了処理を重ねない', async () => {
+  spawn.mockReturnValueOnce(new EventEmitter());
+  appPage.mockRejectedValueOnce(new Error('no page'));
+  cleanupAfterStartupFailure.mockRejectedValueOnce(new Error('cleanup error'));
+  await expect(fixtures._session({ workspace: 'test', extraWorkspacePaths: {} }, vi.fn(), { attach: vi.fn() }))
+    .rejects.toThrow(/no page\n\[cleanup failed\] cleanup error/);
+  expect(cleanupAfterStartupFailure).toHaveBeenCalledOnce();
+  expect(gracefulClose).not.toHaveBeenCalled();
 });
