@@ -70,6 +70,7 @@ test("AC-C-27: コマンドパレットから「文字数と読了時間」を�
 
   await page.keyboard.press("Control+K");
   await app.palette.getByRole("textbox").fill("文字数と読了時間");
+  await expect(app.palette.getByRole("option").first()).toContainText("文字数と読了時間");
   await page.keyboard.press("Enter");
 
   await expect(app.toast).toContainText("選択範囲: 7 文字 · 読了目安 1 分未満");

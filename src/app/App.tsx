@@ -75,6 +75,7 @@ import {
   type FocusToggle,
 } from "@/features/shell/focus-toggles";
 import "@/ui/global.css";
+import type { CompareViewProps } from "@/features/compare/CompareView";
 import "@/ui/components/context-menu.css";
 
 const loadPreview = () => import("@/features/preview/Preview");
@@ -125,6 +126,8 @@ const FindBar = preloadable(() => import("@/features/search/FindBar").then((m) =
 const SearchAllPanel = preloadable(() =>
   import("@/features/search/SearchAllPanel").then((m) => m.SearchAllPanel),
 );
+// 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
+const CompareView = lazy(() => import("@/features/compare/CompareView"));
 const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
 const SyncScroll = lazy(() =>
   import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
@@ -188,6 +191,9 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
+  // 比べる画面。入口（競合の banner・Palette）は PR5 / PR6。開発時だけ E2E から直接開ける。
+  const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
+  if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
   const [searchAllOpen, setSearchAllOpen] = useState(false);
   /** Search All から飛んできた行き先。文書を開いた後に消費する。 */
   const [pendingHit, setPendingHit] = useState<SearchHit | null>(null);
@@ -1155,9 +1161,11 @@ export function App() {
     [showToast],
   );
 
-  const retryExternalReload = useCallback(async () => {
+  const retryExternalReload = useCallback(async (path: string) => {
     try {
-      await documentService.reloadFromDisk();
+      // reloadFromDisk を直接呼ぶと、失敗後に打鍵した未保存の本文が確認なしに置き換わる。
+      // 外部変更の通知として扱い直し、dirty なら競合バナーの明示的な選択に回す。
+      await documentService.retryExternalChange(path);
       setExternalChangeError(null);
     } catch (error) {
       setExternalChangeError((current) => ({
@@ -1251,7 +1259,7 @@ export function App() {
       <ProblemBanner
         problem={{ message: externalChangeError.message }}
         actions={[
-          { label: "再読み込み", onClick: () => void retryExternalReload() },
+          { label: "再読み込み", onClick: () => void retryExternalReload(externalChangeError.path) },
           { label: "閉じる", onClick: () => setExternalChangeError(null) },
         ]}
       />
@@ -1394,7 +1402,7 @@ export function App() {
                         })}
                         ref={titleInput}
                       />
-                      {titleError ? <p className="title-error">{titleError}</p> : null}
+                      {titleError ? <p className="title-error" role="alert">{titleError}</p> : null}
                       {slice.raw != null ? (
                         <Suspense
                           fallback={
@@ -1500,6 +1508,11 @@ export function App() {
                     </Suspense>
                   ) : null}
                 </section>
+                {compare && (
+                  <Suspense>
+                    <CompareView {...compare} onClose={() => setCompare(null)} />
+                  </Suspense>
+                )}
               </>
             ) : (
               <div className="empty-state">
