@@ -180,11 +180,12 @@ test("AC-O-1 AC-O-2: クラッシュ後に開くと未保存の本文を復元�
   await expect(banner).toContainText("前回保存されなかった変更を復元しました");
   await expect(next.editor).toContainText(extra.trim());
 
+  // 復元した本文は未保存（点が出ている）。続けると保存され、点が消える（G-029）。
+  await expect(next.dirtyDot).toBeVisible();
   await banner.getByRole("button", { name: "復元した内容で続ける" }).click();
   await expect(banner).toHaveCount(0);
-  await expect(next.dirtyDot).toHaveCount(0);
-
   await expect.poll(() => read(file)).toContain(UNSAVED);
+  await expect(next.dirtyDot).toHaveCount(0);
   expect(await read(file)).toContain(extra);
   await expect.poll(() => liveSnapshots(appData)).toEqual([]);
 });

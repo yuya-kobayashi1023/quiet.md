@@ -17,120 +17,27 @@
  * - Playwright は CDP でページの focus を模すので、窓が前面に無くても DOM の focus と入力は届く
  * - 「Window を前面に出す」振る舞いは、アプリがページに残す前面化要求の回数（`focusRequests`）で確かめる
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { chromium, type Browser, type Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 import { expect, QuietApp, test as base } from "../e2e/fixtures";
+import {
+  CDP_PORT,
+  EXE,
+  IDENTIFIER,
+  appPage,
+  appPages,
+  cleanupAfterStartupFailure,
+  connect,
+  forceKill,
+  gracefulClose,
+  tempDir,
+  waitForPortClosed,
+} from "./runtime";
 
-const IDENTIFIER = "com.quiet-md.e2e";
-const EXE = path.resolve("src-tauri/target/debug/quiet-md.exe");
-/**
- * WebView2 の DevTools Protocol の口。`tauri.e2e.conf.json` の `additionalBrowserArgs` と揃える。
- * テストは直列（workers: 1）なので固定でよい。
- */
-const CDP_PORT = 9223;
-
-/** CDP の `/json/list` が返す 1 件。 */
-interface CdpTarget {
-  type: string;
-  url: string;
-}
-
-/** アプリの本体ページの URL（`tauri build` の frontendDist は Windows では http://tauri.localhost から配る）。 */
-const APP_URL = /^https?:\/\/tauri\.localhost\//;
-
-async function cdpTargets(port: number): Promise<CdpTarget[] | null> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-    return res.ok ? ((await res.json()) as CdpTarget[]) : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * アプリの本体ページが CDP の target に現れてから接続する。
- *
- * `/json/version` は WebView2 の environment ができた時点で応答するが、wry はその後に
- * controller を作って最初の画面へ遷移する。その前に connectOverCDP すると、Playwright が
- * 後から現れるページを取りこぼすことがある（run 49693843897 の「Window が見つからない」）。
- * 待つのは時間ではなく「type が page で URL がアプリのもの」という状態（G-028）。
- */
-async function connect(port: number, exited: () => string | null): Promise<Browser> {
-  const endpoint = `http://127.0.0.1:${port}`;
-  let last: CdpTarget[] | null = null;
-  try {
-    await expect
-      .poll(
-        async () => {
-          const exit = exited();
-          if (exit) throw new Error(`Quiet が終了した（${exit}）`);
-          last = await cdpTargets(port);
-          return last?.some((t) => t.type === "page" && APP_URL.test(t.url)) ?? false;
-        },
-        { timeout: 30_000, intervals: [50, 100, 150, 250], message: "WebView2 にアプリのページが現れない" },
-      )
-      .toBe(true);
-  } catch (error) {
-    throw new Error(`${String(error)}\n/json/list: ${JSON.stringify(last)}`, { cause: error });
-  }
-  return chromium.connectOverCDP(endpoint);
-}
-
-async function cdpAlive(port: number): Promise<boolean> {
-  try {
-    return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 前のテストのアプリが CDP の口を閉じるまで待つ。
- * WebView2 は子プロセス（msedgewebview2.exe）が口を持つので、親を止めてもすぐには閉じない。
- */
-async function waitForPortClosed(port: number): Promise<void> {
-  await expect
-    .poll(() => cdpAlive(port), {
-      timeout: 30_000,
-      intervals: [50, 100, 150, 250],
-      message: "前のテストの WebView2 が残っている",
-    })
-    .toBe(false);
-}
-
-/** アプリの本体ページ（index.html）一覧。DevTools などの補助ページは除く。 */
-function appPages(browser: Browser): Page[] {
-  return browser
-    .contexts()
-    .flatMap((context) => context.pages())
-    .filter((page) => !page.url().startsWith("devtools://") && page.url() !== "about:blank");
-}
-
-/** 最初の本体ページが現れるまで待つ。アプリが落ちたらすぐ止め、見つからなければ CDP の target 一覧を出す。 */
-async function appPage(browser: Browser, port: number, exited: () => string | null): Promise<Page> {
-  let found: Page | undefined;
-  try {
-    await expect
-      .poll(
-        () => {
-          const exit = exited();
-          if (exit) throw new Error(`Quiet が終了した（${exit}）`);
-          found = appPages(browser)[0];
-          return found !== undefined;
-        },
-        { timeout: 30_000, intervals: [50, 100, 150, 250], message: "Quiet の Window が見つからない" },
-      )
-      .toBe(true);
-  } catch (error) {
-    const targets = await cdpTargets(port);
-    throw new Error(`${String(error)}\n/json/list: ${JSON.stringify(targets)}`, { cause: error });
-  }
-  return found!;
-}
+export { tempDir };
 
 /**
  * アプリが「この Window を前面に出す」と決めた回数（`src-tauri/src/window_focus.rs`）。
@@ -138,15 +45,6 @@ async function appPage(browser: Browser, port: number, exited: () => string | nu
  */
 export function focusRequests(page: Page): Promise<number> {
   return page.evaluate(() => (window as { __quietFocusRequests?: number }).__quietFocusRequests ?? 0);
-}
-
-/**
- * 一時フォルダを作り、実パスで返す。CI の tmpdir は 8.3 形式（`C:\Users\RUNNER~1\…`）なので、
- * そのまま設定の Workspace 履歴へ書くと、アプリが正規化した長いパスと一致しない。
- * 実際の履歴はアプリが正規化したパスで積まれるので、テストもそれにそろえる（fs/promises の realpath は realpath.native と同じく長い名前へ展開する）。
- */
-export async function tempDir(prefix: string): Promise<string> {
-  return realpath(await mkdtemp(path.join(tmpdir(), prefix)));
 }
 
 export interface NativeFixtures {
@@ -203,7 +101,7 @@ async function launch(workspace: string | null, log: string[]): Promise<Running>
   child.stderr?.on("data", (chunk) => log.push(String(chunk)));
   const running = { child, exited: () => exit } as Running;
   try {
-    running.browser = await connect(CDP_PORT, () => exit);
+    running.browser = await connect(CDP_PORT, () => exit, { pid: child.pid });
     const page = await appPage(running.browser, CDP_PORT, () => exit);
     running.app = new QuietApp(page);
     // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
@@ -214,18 +112,18 @@ async function launch(workspace: string | null, log: string[]): Promise<Running>
     await expect(running.app.notesSection).toBeVisible();
     return running;
   } catch (error) {
-    await kill(running);
+    let cleanupMessage: string | null = null;
+    try {
+      await cleanupAfterStartupFailure(running, { port: CDP_PORT, log });
+    } catch (err) {
+      cleanupMessage = err instanceof Error ? err.message : String(err);
+      log.push(`[cleanup-error] ${cleanupMessage}\n`);
+    }
+    if (cleanupMessage !== null) {
+      throw new Error(`${String(error)}\n[cleanup failed] ${cleanupMessage}`, { cause: error });
+    }
     throw error;
   }
-}
-
-/** WebView2 の子プロセスごと止め、CDP の口が閉じるまで待つ。 */
-async function kill(running: Running): Promise<void> {
-  await running.browser?.close().catch(() => {});
-  if (running.child.pid && running.exited() === null) {
-    spawnSync("taskkill", ["/pid", String(running.child.pid), "/T", "/F"]);
-  }
-  await waitForPortClosed(CDP_PORT);
 }
 
 export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
@@ -295,7 +193,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
       running = await launch(workspace, logs);
       const crashAndRelaunch = async () => {
         // taskkill /F はクラッシュと同じく、終了時の保存も後片付けも走らせない。
-        await kill(running!);
+        await forceKill(running!, { port: CDP_PORT });
         logs.push("--- crash & relaunch ---\n");
         running = await launch(workspace, logs);
         return running.app;
@@ -307,7 +205,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
           await expect.poll(current.exited, { timeout: 15_000 }).toBe("code=0 signal=null");
           await waitForPortClosed(CDP_PORT);
         } else {
-          await kill(current);
+          await forceKill(current, { port: CDP_PORT });
         }
         logs.push(`--- ${exit} & restart ---\n`);
         await prepare?.();
@@ -341,8 +239,11 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         });
       }
     } finally {
-      await testInfo.attach("quiet.log", { body: logs.join("") });
-      if (running) await kill(running);
+      try {
+        if (running) await gracefulClose(running, { port: CDP_PORT, log: logs });
+      } finally {
+        await testInfo.attach("quiet.log", { body: logs.join("") });
+      }
     }
   },
 

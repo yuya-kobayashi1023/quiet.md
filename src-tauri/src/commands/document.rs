@@ -38,7 +38,13 @@ pub fn save_document(state: WindowState, input: SaveInput) -> Result<DiskRevisio
     save_checked(&state, input)
 }
 
+/// 保存の command がこれより長くかかったら、どこで時間を使ったかをログに残す。
+/// 実アプリの E2E は Quiet の標準出力をテストの添付（quiet.log）に残すので、保存が遅れて落ちたときに
+/// 履歴の版・原本の書込み・保存後の版のどれが遅いかを切り分けられる（PR #100、G-029）。
+const SLOW_SAVE: std::time::Duration = std::time::Duration::from_secs(1);
+
 fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
+    let started = std::time::Instant::now();
     let path = paths::canonicalize(Path::new(&input.path))?;
     state.ensure_allowed(&path)?;
 
@@ -53,6 +59,7 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
 
     let bytes = filesystem::serialize(&input.content, input.line_ending, input.has_bom);
     let kept = keep_before_overwrite(state, &path, input.expected_revision.as_ref());
+    let before_write = started.elapsed();
     // 版を書いている間に外部の版が届いていたら、照合し直さずに上書きしない（U-028）。
     if kept {
         if let Some(expected) = &input.expected_revision {
@@ -64,11 +71,24 @@ fn save_checked(state: &WindowState, input: SaveInput) -> Result<DiskRevision> {
         }
     }
     let revision = atomic::write_atomic(&path, &bytes)?;
+    let written = started.elapsed();
 
     // 自分の書込みを watcher が外部変更として拾わないようにする。
     state.self_writes.record(&path, &revision.content_hash);
     // 履歴の失敗は保存の結果に影響させない（ADR-037 §6）。
     state.history.after_save(&path, &bytes);
+
+    let total = started.elapsed();
+    if total >= SLOW_SAVE {
+        log::warn!(
+            "保存に時間がかかりました: {} 合計 {}ms（上書き前の照合と版 {}ms・原本の書込み {}ms・保存後の版 {}ms）",
+            path.display(),
+            total.as_millis(),
+            before_write.as_millis(),
+            (written - before_write).as_millis(),
+            (total - written).as_millis()
+        );
+    }
 
     Ok(revision)
 }
@@ -833,6 +853,19 @@ pub fn read_recovery_snapshot(
 #[tauri::command]
 pub fn discard_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
     settings::discard_recovery(&app_data_dir(&app)?, Path::new(&path))
+}
+
+/// 未保存原稿とは別に、上書き対象の版を退避する（ADR-035）。
+#[tauri::command]
+pub fn backup_external_revision(
+    app: AppHandle,
+    state: WindowState,
+    path: String,
+    expected: DiskRevision,
+) -> Result<()> {
+    let path = paths::canonicalize(Path::new(&path))?;
+    state.ensure_allowed(&path)?;
+    settings::backup_external_revision(&app_data_dir(&app)?, &path, expected)
 }
 
 #[tauri::command]
