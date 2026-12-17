@@ -588,8 +588,10 @@ function checkConfigKeys(file, obj, allowedKeys) {
 }
 for (const [file, dir] of [['playwright.config.ts', 'e2e'], ['playwright.native.config.ts', 'e2e-native']]) {
   const o = configObject(file, (x) => x);
-  checkConfigKeys(file, o, ['testDir', 'fullyParallel', 'forbidOnly', 'retries', 'workers', 'timeout', 'reporter',
-    'outputDir', 'use', 'projects', 'webServer', 'expect']);
+  const allowedKeys = ['testDir', 'fullyParallel', 'forbidOnly', 'retries', 'workers', 'timeout', 'reporter',
+    'outputDir', 'use', 'projects', 'webServer', 'expect'];
+  if (dir === 'e2e-native') allowedKeys.push('globalSetup');
+  checkConfigKeys(file, o, allowedKeys);
   if (o && propOf(o, 'testDir')?.value !== dir) errors.push(`${file}: testDir が ${dir} でない`);
   const projects = o && propOf(o, 'projects');
   for (const p of projects?.type === 'ArrayExpression' ? projects.elements : []) {
@@ -701,31 +703,229 @@ for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
   }
 }
 {
-  const file = 'e2e-native/fixtures.ts';
-  if (!exists(file)) errors.push(`${file} が無い（G-028）`);
-  else {
-    const source = read(file);
-    const { program } = parseSync(file, source);
+  // G-028:
+  //   (1) playwright.native.config.ts に globalSetup が設定され、指しているファイルが実在する
+  //   (2) e2e-native/ 配下で connectOverCDP を呼ぶすべてのファイルが /json/list で type === "page" を待つ
+  //   (3) e2e-native の起動失敗リカバリ経路（fixtures.ts の launch と globalSetup）で EBWebView のクリーンアップを維持する
+  const nativeConfig = configObject('playwright.native.config.ts', (x) => x);
+  const globalSetupProp = nativeConfig && propOf(nativeConfig, 'globalSetup');
+  const globalSetupPath =
+    globalSetupProp && (globalSetupProp.type === 'Literal' || globalSetupProp.type === 'StringLiteral') &&
+    typeof globalSetupProp.value === 'string'
+      ? globalSetupProp.value.replace(/^\.\//, '')
+      : null;
+  if (!globalSetupPath) {
+    errors.push('playwright.native.config.ts: globalSetup が静的文字列で設定されていない（WebView2 事前ウォームアップが無い。G-028）');
+  } else if (!exists(globalSetupPath)) {
+    errors.push(`playwright.native.config.ts: globalSetup のファイル ${globalSetupPath} が存在しない（G-028）`);
+  }
+
+  const nativeFiles = testFiles('e2e-native', (n) => /\.(?:ts|mts|js|mjs)$/.test(n));
+  let totalCdpCalls = 0;
+
+  const walkAst = (node, fn) => {
+    fn(node);
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walkAst(item, fn); });
+      else if (child?.type) walkAst(child, fn);
+    }
+  };
+  const inspectSignals = (node) => {
+    const signals = { hasLocalAppData: false, hasEbWebView: false, hasRm: false, callees: new Set() };
+    walkAst(node, (n) => {
+      if (n.type === 'Identifier' && n.name === 'LOCALAPPDATA') signals.hasLocalAppData = true;
+      if ((n.type === 'Literal' || n.type === 'StringLiteral') && typeof n.value === 'string') {
+        if (n.value === 'LOCALAPPDATA') signals.hasLocalAppData = true;
+        if (n.value.includes('EBWebView')) signals.hasEbWebView = true;
+      }
+      if (n.type === 'TemplateElement') {
+        const text = n.value.cooked ?? n.value.raw ?? '';
+        if (text.includes('EBWebView')) signals.hasEbWebView = true;
+      }
+      if (n.type === 'CallExpression') {
+        if (n.callee.type === 'Identifier') {
+          signals.callees.add(n.callee.name);
+          if (n.callee.name === 'rm' || n.callee.name === 'rmSync') signals.hasRm = true;
+        } else if (n.callee.type === 'MemberExpression') {
+          const prop = n.callee.computed ? keyName(n.callee.property) : n.callee.property?.name;
+          if (prop === 'rm' || prop === 'rmSync') signals.hasRm = true;
+        }
+      }
+    });
+    return signals;
+  };
+  const resolveRelativeNativeFile = (fromFile, spec) => {
+    if (!spec.startsWith('.')) return null;
+    const base = join(dirname(fromFile), spec).replace(/\\/g, '/');
+    for (const candidate of [base, `${base}.ts`, `${base}.mts`, `${base}.js`, `${base}.mjs`]) {
+      if (nativeFiles.includes(candidate)) return candidate;
+    }
+    return null;
+  };
+
+  // ファイルごとの関数定義・import・関数シグナルを集める
+  const fileFuncs = new Map();
+  const fileImports = new Map();
+  const fnSignals = new Map();
+  const fnKey = (f, name) => `${f}::${name}`;
+
+  for (const file of nativeFiles) {
+    const { source, program } = parseFile(file);
     const calls = [];
-    const walk = (node, fn) => {
+    const walkCdp = (node, fn) => {
       const isFn = FUNCTIONS.includes(node.type) || node.type === 'FunctionDeclaration';
       const owner = isFn ? node : fn;
-      if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
-        node.callee.property?.name === 'connectOverCDP') calls.push({ call: node, fn: owner });
+      if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+        const prop = node.callee.computed ? keyName(node.callee.property) : node.callee.property?.name;
+        if (prop === 'connectOverCDP') calls.push({ call: node, fn: owner });
+      }
       for (const child of Object.values(node)) {
-        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item, owner); });
-        else if (child?.type) walk(child, owner);
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walkCdp(item, owner); });
+        else if (child?.type) walkCdp(child, owner);
       }
     };
-    walk(program, null);
-    if (calls.length === 0) errors.push(`${file}: connectOverCDP が無い（G-028 の検査対象が消えた）`);
-    if (!source.includes('/json/list')) errors.push(`${file}: /json/list で CDP の target を見ていない（G-028）`);
-    for (const { call, fn } of calls) {
-      const before = fn ? source.slice(fn.start, call.start) : '';
-      if (!/\.type\s*===\s*["']page["']/.test(before)) {
-        errors.push(`${file}:${source.slice(0, call.start).split('\n').length} connectOverCDP の前に、type が page のアプリのページを待っていない（G-028）`);
+    walkCdp(program, null);
+    if (calls.length > 0) {
+      totalCdpCalls += calls.length;
+      if (!source.includes('/json/list')) errors.push(`${file}: /json/list で CDP の target を見ていない（G-028）`);
+      for (const { call, fn } of calls) {
+        const before = fn ? source.slice(fn.start, call.start) : source.slice(0, call.start);
+        if (!/\.type\s*===\s*["']page["']/.test(before)) {
+          errors.push(`${file}:${source.slice(0, call.start).split('\n').length} connectOverCDP の前に、type が page のアプリのページを待っていない（G-028）`);
+        }
       }
     }
+
+    const funcs = new Map();
+    const imports = new Map();
+    for (const stmt of program.body) {
+      if (stmt.type === 'ImportDeclaration' && typeof stmt.source?.value === 'string') {
+        const target = resolveRelativeNativeFile(file, stmt.source.value);
+        if (target) {
+          for (const spec of stmt.specifiers ?? []) {
+            if (spec.type === 'ImportSpecifier') {
+              const imported = keyName(spec.imported);
+              if (imported) imports.set(spec.local.name, fnKey(target, imported));
+            }
+          }
+        }
+      }
+      const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt;
+      if (decl?.type === 'FunctionDeclaration' && decl.id?.name) {
+        funcs.set(decl.id.name, decl);
+      } else if (decl?.type === 'VariableDeclaration') {
+        for (const d of decl.declarations ?? []) {
+          if (d.id?.type === 'Identifier' && d.init && FUNCTIONS.includes(d.init.type)) {
+            funcs.set(d.id.name, d.init);
+          }
+        }
+      }
+    }
+    fileFuncs.set(file, funcs);
+    fileImports.set(file, imports);
+    for (const [name, node] of funcs) {
+      fnSignals.set(fnKey(file, name), inspectSignals(node));
+    }
+  }
+
+  if (totalCdpCalls === 0) errors.push('e2e-native/: connectOverCDP が無い（G-028 の検査対象が消えた）');
+
+  // 関数呼び出し・import をたどって LOCALAPPDATA + EBWebView + rm の到達を不動点計算する
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [file, funcs] of fileFuncs) {
+      const imports = fileImports.get(file);
+      for (const name of funcs.keys()) {
+        const sig = fnSignals.get(fnKey(file, name));
+        for (const callee of sig.callees) {
+          const targetKey = funcs.has(callee) ? fnKey(file, callee) : imports.get(callee);
+          const targetSig = targetKey ? fnSignals.get(targetKey) : null;
+          if (!targetSig) continue;
+          for (const flag of ['hasLocalAppData', 'hasEbWebView', 'hasRm']) {
+            if (targetSig[flag] && !sig[flag]) {
+              sig[flag] = true;
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  const isEbCleanupKey = (key) => {
+    const sig = fnSignals.get(key);
+    return Boolean(sig && sig.hasLocalAppData && sig.hasEbWebView && sig.hasRm);
+  };
+  const catchDoesEbCleanup = (file, catchNode) => {
+    const sig = inspectSignals(catchNode.body);
+    if (sig.hasLocalAppData && sig.hasEbWebView && sig.hasRm) return true;
+    const funcs = fileFuncs.get(file) ?? new Map();
+    const imports = fileImports.get(file) ?? new Map();
+    for (const callee of sig.callees) {
+      const targetKey = funcs.has(callee) ? fnKey(file, callee) : imports.get(callee);
+      if (targetKey && isEbCleanupKey(targetKey)) return true;
+    }
+    return false;
+  };
+
+  if (!exists('e2e-native/fixtures.ts')) {
+    errors.push('e2e-native/fixtures.ts が無い（G-028）');
+  } else {
+    const launchFn = fileFuncs.get('e2e-native/fixtures.ts')?.get('launch');
+    const catches = [];
+    if (launchFn) {
+      walkAst(launchFn, (n) => { if (n.type === 'CatchClause') catches.push(n); });
+    }
+    if (!catches.some((c) => catchDoesEbCleanup('e2e-native/fixtures.ts', c))) {
+      errors.push('e2e-native/fixtures.ts: launch() の起動失敗 catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い（G-028）');
+    }
+  }
+
+  if (globalSetupPath && exists(globalSetupPath) && nativeFiles.includes(globalSetupPath)) {
+    const { program } = parseFile(globalSetupPath);
+    const catches = [];
+    walkAst(program, (n) => { if (n.type === 'CatchClause') catches.push(n); });
+    if (!catches.some((c) => catchDoesEbCleanup(globalSetupPath, c))) {
+      errors.push(`${globalSetupPath}: ウォームアップ失敗時の catch 経路に EBWebView（LOCALAPPDATA）のクリーンアップが無い（G-028）`);
+    }
+  }
+}
+
+// G-029: 実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない。
+//   入力（keyboard.type / keyboard.insertText / replaceBody）のあと、点が出た（dirtyDot の toBeVisible）
+//   ことを見る前に dirtyDot の toHaveCount(0) を待つと、(1) 点が出る前に空振りで通り保存を確かめない、
+//   (2) 自動保存の 700ms と保存の IO を 1 つの待ちに押し込む（run 50064255930 の file-io.spec.ts:77）。
+//   同じブロックの文を順に見る（入力 → 点が出た → 点が無い の順でなければ止める）。
+//   正当な例外は scripts/test-exceptions.json に { file, rule: "vacuous-save-wait", target: 行番号, why } で書く。
+{
+  const INPUT = /\.keyboard\.(?:type|insertText)\s*\(|\.replaceBody\s*\(/;
+  const SHOWN = /dirtyDot\s*\)\s*\.toBeVisible\s*\(/;
+  const GONE = /dirtyDot\s*\)\s*\.toHaveCount\s*\(\s*0\s*\)/;
+  for (const file of testFiles('e2e-native', (n) => /\.spec\.(?:ts|mts|js|mjs)$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const hasBlock = (node) => node.type === 'BlockStatement' || Object.values(node).some((child) =>
+      Array.isArray(child) ? child.some((item) => item?.type && hasBlock(item)) : child?.type && hasBlock(child));
+    const walk = (node) => {
+      if (node.type === 'BlockStatement' || node.type === 'Program') {
+        let typed = false;
+        for (const statement of node.body) {
+          const text = source.slice(statement.start, statement.end);
+          // ブロックを含む文（test・describe の登録、for・if）は中のブロックを自分の順で見る。ここでは葉の文だけを見る。
+          if (hasBlock(statement)) continue;
+          if (INPUT.test(text)) typed = true;
+          if (SHOWN.test(text)) typed = false;
+          if (typed && GONE.test(text) && !excepted(file, 'vacuous-save-wait', String(lineOf(statement)))) {
+            errors.push(`${file}:${lineOf(statement)} 入力のあと、点が出た（dirtyDot の toBeVisible）のを見る前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+          }
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
   }
 }
 
@@ -737,7 +937,7 @@ exceptions.forEach((e, i) => {
 // 9. 通知の統一ルール（ADR-036 §3）
 //   - alert / confirm / prompt 呼び出しを禁止する
 //   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
-//   - direct_response_exception は固定 2 箇所の許可リスト（App.tsx の onPdfDone・showReadingTime）に限定する
+//   - direct_response_exception は固定 2 箇所の許可リスト（PrintSheet.tsx の notifyPdfDone・AppCommandPalette.tsx の showReadingTime）に限定する
 //   - legacy_info_only は縮小専用許可台帳（scripts/notification-exceptions.json）と 1 対 1 照合し、未使用を残さない
 //   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
 //   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
@@ -749,8 +949,9 @@ exceptions.forEach((e, i) => {
   const usedNotificationExceptions = new Set();
 
   const DIRECT_RESPONSE_ALLOWLIST = [
-    { file: 'src/app/App.tsx', owner: 'onPdfDone' },
-    { file: 'src/app/App.tsx', owner: 'showReadingTime' },
+    // どちらも遅延読み込みのモジュールにある（Entry JS に置かない。#95）。
+    { file: 'src/features/preview/PrintSheet.tsx', owner: 'notifyPdfDone' },
+    { file: 'src/app/AppCommandPalette.tsx', owner: 'showReadingTime' },
   ];
   const usedDirectResponses = new Set();
 

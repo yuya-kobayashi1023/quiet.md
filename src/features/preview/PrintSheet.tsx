@@ -13,6 +13,7 @@ import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import * as native from "@/services/native-bridge";
 import { Preview } from "./Preview";
+import type { ShowToast } from "@/ui/components/Banner";
 import "./print.css";
 
 export interface PrintSheetProps {
@@ -74,4 +75,46 @@ export function PrintSheet({ path, title, body, frontmatterRaw, baseDir, onDone 
     </div>,
     document.body,
   );
+}
+
+/**
+ * 書き出しの結果を Toast で返す（ADR-021）。
+ *
+ * 呼ばれるのは PrintSheet が動いた後なので、このモジュールは読み込み済み。
+ * App の Entry JS に文言を持たせないためにここへ置く（docs/knowledge/lazy-loading-entry-budget.md）。
+ */
+export function notifyPdfDone(showToast: ShowToast, path: string, error: unknown): void {
+  if (error) {
+    showToast({
+      urgency: "action_required",
+      message: error instanceof native.NativeError ? error.message : "PDF を書き出せませんでした",
+    });
+    return;
+  }
+  showToast({
+    urgency: "direct_response_exception",
+    message: "PDF を保存しました",
+    actions: [
+      {
+        label: "開く",
+        // OS の既定のアプリで PDF そのものを開く。
+        onClick: () =>
+          void native
+            .openPdf(path)
+            .catch(() =>
+              showToast({ urgency: "action_required", message: "PDF を開けませんでした" }),
+            ),
+      },
+      {
+        label: "フォルダを開く",
+        // 保存先のフォルダを開き、書き出した PDF を選択状態にする。
+        onClick: () =>
+          void native
+            .revealPath(path)
+            .catch(() =>
+              showToast({ urgency: "action_required", message: "保存先を開けませんでした" }),
+            ),
+      },
+    ],
+  });
 }

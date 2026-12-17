@@ -282,7 +282,7 @@ export const CODE_BLOCK_CLASS = "code-block";
 /** コピーボタンの class。Preview の click ハンドラがこれで拾う。 */
 export const COPY_BUTTON_CLASS = "code-copy";
 
-/** 16px 格子の線画。形は icons.tsx の CopyIcon / CheckIcon と同じ。 */
+/** 16px 格子の線画。形は deferred-icons.tsx の CopyIcon / CheckIcon と同じ。 */
 function icon(name: "copy" | "check", shapes: Element[]): Element {
   return {
     type: "element",

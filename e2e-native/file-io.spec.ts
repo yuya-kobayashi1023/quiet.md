@@ -70,8 +70,10 @@ test.describe("LF の文書", () => {
     await expect(app.editor).toBeFocused();
 
     await app.page.keyboard.type("!");
-    await expect(app.dirtyDot).toHaveCount(0);
+    // 入力が届いた（点が出た）のを見てから、保存の結果をディスクの中身で待つ（G-029）。
+    await expect(app.dirtyDot).toBeVisible();
     await expect.poll(() => read(file)).toBe("# Note\n\ninserted outside\nfirst line!\n");
+    await expect(app.dirtyDot).toHaveCount(0);
   });
 
   test("AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、その後の外部変更は読み直す", async ({ app, workspace }) => {
@@ -79,8 +81,12 @@ test.describe("LF の文書", () => {
     await app.openNote("note.md");
     await app.focusEditorEnd();
     await app.page.keyboard.type("mine");
-    await expect(app.dirtyDot).toHaveCount(0);
+    // 入力が届いた（点が出た）のを見てから、保存の結果をディスクの中身で待ち、そのあとで点が消えたことを見る。
+    // 入力の直後に点が無いことだけを待つと、点が出る前に空振りで通るか、自動保存の 700ms と保存の IO を
+    // 1 つの待ちに押し込む（run 50064255930、G-029）。
+    await expect(app.dirtyDot).toBeVisible();
     await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine");
+    await expect(app.dirtyDot).toHaveCount(0);
     // 自分の保存で Banner（外部変更・競合）を出さない。
     await expect(app.page.getByRole("alert")).toHaveCount(0);
 

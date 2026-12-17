@@ -52,6 +52,11 @@ impl SelfWrites {
         }
     }
 
+    /// Quiet がこのプロセスで最後に書いた内容の hash。変更履歴の「上書きの前」の判定に使う（ADR-037 §1）。
+    pub fn last_written(&self, path: &Path) -> Option<String> {
+        self.hashes.lock().ok()?.get(path).cloned()
+    }
+
     fn is_self_write(&self, path: &Path, hash: &str) -> bool {
         self.hashes
             .lock()

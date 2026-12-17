@@ -7,6 +7,11 @@
 // dist/index.html から参照される初期ロード対象（entry JS / modulepreload / CSS）と、
 // dist/assets/ 内の最大単一 JS チャンクを計測し、上限超過時は原因チャンクを出力して
 // 非ゼロで終了する。
+//
+// Entry JS は「起動時に読むアプリ自身のコード」。entry script に加え、modulepreload のうち
+// vendor のチャンク（vite.config.ts の codeSplitting.groups と rolldown-runtime）以外も数える。
+// Rolldown は、起動時と遅延チャンクの両方が使うモジュール（errors.ts など）を entry から
+// 別チャンクへ出すことがあり、entry script だけを測ると起動時のコードが減っていなくても数字だけが下がる。
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -19,11 +24,28 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // gzip は圧縮実装（OS / Node / Rolldown）で微差が出るため、判定は決定的な raw バイトで行い、
 // gzip サイズは参考値として出力に併記する。
 export const BUDGETS = {
-  entryJsBytes: 112_000, // 計測 96.55 kB (+16.0%)。#76 のデータ保全の修正後の実測 111.47 kB で 110 kB を超えたため上げた
+  entryJsBytes: 110_000, // v0.1.9 計測 96.55 kB (+13.9%)。#95 で遅延読み込みを進めた後の実測は 98.7 kB 前後（上限の 90% 以下）
   initialJsBytes: 920_000, // 計測 829.40 kB (+10.9%)
   initialCssBytes: 32_000, // 計測 27.86 kB (+14.8%)
   maxJsChunkBytes: 385_000, // 計測 338.82 kB (+13.6%)
 };
+
+/**
+ * vendor として Entry JS に数えない modulepreload のチャンク名。
+ * vite.config.ts の codeSplitting.groups の name をそのまま読む（手で並べるとずれる）。
+ */
+export function vendorChunkNames(viteConfigText) {
+  const names = [...viteConfigText.matchAll(/\bname:\s*"([^"]+)"/g)].map((m) => m[1]);
+  return ["rolldown-runtime", ...names];
+}
+
+const VENDOR_CHUNK_NAMES = vendorChunkNames(readFileSync(join(root, "vite.config.ts"), "utf8"));
+
+/** 出力名は `[name]-[hash].js`。hash は英数字・_・- の 8 文字。 */
+function isVendorChunk(file) {
+  const name = file.split("/").pop() ?? file;
+  return VENDOR_CHUNK_NAMES.some((chunk) => new RegExp(`^${chunk}-[\\w-]{8}\\.js$`).test(name));
+}
 
 function parseArgs(argv) {
   let distDir = join(root, "dist");
@@ -129,6 +151,7 @@ function main() {
     .filter((url) => !refs.entryJs.includes(url))
     .map((url) => measureFile(distDir, url));
   const initialJsStats = [...entryJsStats, ...preloadJsStats];
+  const appJsStats = [...entryJsStats, ...preloadJsStats.filter((item) => !isVendorChunk(item.file))];
   const initialCssStats = refs.initialCss.map((url) => measureFile(distDir, url));
 
   const allJsChunks = readdirSync(assetsDir)
@@ -146,10 +169,10 @@ function main() {
   const checks = [
     {
       label: "Entry JS",
-      actualRaw: sumBytes(entryJsStats, "rawBytes"),
-      actualGzip: sumBytes(entryJsStats, "gzipBytes"),
+      actualRaw: sumBytes(appJsStats, "rawBytes"),
+      actualGzip: sumBytes(appJsStats, "gzipBytes"),
       limitRaw: BUDGETS.entryJsBytes,
-      culprits: entryJsStats,
+      culprits: [...appJsStats].sort((a, b) => b.rawBytes - a.rawBytes),
     },
     {
       label: "Initial JS (total)",
@@ -191,9 +214,9 @@ function main() {
     if (!passed) failures.push(check);
   }
 
-  console.log("\nInitial JS chunks (entry + modulepreload):");
+  console.log("\nInitial JS chunks (entry + modulepreload。Entry JS は entry と app の合計):");
   for (const item of initialJsStats) {
-    const role = entryJsStats.includes(item) ? "entry" : "preload";
+    const role = entryJsStats.includes(item) ? "entry" : isVendorChunk(item.file) ? "vendor" : "app";
     console.log(
       `  [${role.padEnd(7)}] ${item.file.padEnd(44)} ${formatKb(item.rawBytes).padStart(10)}  (gzip: ${formatKb(item.gzipBytes)})`,
     );

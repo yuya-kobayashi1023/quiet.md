@@ -40,6 +40,13 @@ function normalizeSeparators(path: string): string {
   return path.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
+/** パスの親フォルダ。区切りは Native が返した形をそのまま使う。 */
+export function parentOf(path: string): string {
+  const separator = path.includes("\\") ? "\\" : "/";
+  const at = path.lastIndexOf(separator);
+  return at <= 0 ? path : path.slice(0, at);
+}
+
 export function filenameOf(path: string): string {
   const normalized = normalizeSeparators(path);
   return normalized.slice(normalized.lastIndexOf("/") + 1);

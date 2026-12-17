@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_SELECTION } from "@/domain/document/selection";
 import type { DocumentSummary } from "@/domain/document/types";
+import { Tooltip } from "@/ui/components/Tooltip";
 import { Sidebar } from "./Sidebar";
 
 // @ts-expect-error React の act 環境フラグ
@@ -78,12 +79,16 @@ afterEach(() => {
 });
 
 describe("Rail", () => {
-  it("アイコンにホバーすると、名前とショートカットが Tooltip で出る", () => {
+  it("アイコンにホバーすると、名前とショートカットが Tooltip で出る", async () => {
     vi.useFakeTimers();
     const host = mount();
 
     act(() => {
       button(host, "新規ノート").dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    // 吹き出しは遅延読み込み。ホバーで読み始め、待ち時間（350ms）のうちに読み終える。
+    await act(() => Tooltip.preload());
+    act(() => {
       vi.advanceTimersByTime(400);
     });
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("新規ノートCtrl+N");

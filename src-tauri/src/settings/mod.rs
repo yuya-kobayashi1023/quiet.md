@@ -147,13 +147,14 @@ pub struct RecoverySnapshot {
 
 pub fn write_recovery(dir: &Path, snapshot: &RecoverySnapshot) -> Result<()> {
     let path = recovery_path(dir, Path::new(&snapshot.path));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| NativeError::from_io(&e, parent))?;
-    }
+    write_snapshot_at(&path, snapshot)
+}
+
+fn write_snapshot_at(path: &Path, snapshot: &RecoverySnapshot) -> Result<()> {
     let text = serde_json::to_string(snapshot).map_err(|e| NativeError::IoError {
         message: e.to_string(),
     })?;
-    crate::filesystem::atomic::write_atomic(&path, text.as_bytes())?;
+    crate::filesystem::atomic::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 
@@ -194,15 +195,50 @@ pub fn discard_recovery(dir: &Path, doc_path: &Path) -> Result<()> {
     if !source.exists() {
         return Ok(());
     }
+    store_discarded(dir, doc_path, |target, _| {
+        std::fs::rename(&source, target).map_err(|e| NativeError::from_io(&e, &source))
+    })
+}
+
+/// 「自分の変更を残す」で選んだ外部版だけを退避する。原稿の控えは一時置き場にも使わない。
+pub fn backup_external_revision(dir: &Path, doc_path: &Path, expected: DiskRevision) -> Result<()> {
+    // 照合したバイト列そのものを残す。BOM・改行も含め、照合後の読み直しはしない。
+    let content = std::fs::read_to_string(doc_path).map_err(|e| NativeError::from_io(&e, doc_path))?;
+    if crate::filesystem::hash_bytes(content.as_bytes()) != expected.content_hash {
+        return Err(NativeError::Conflict {
+            path: doc_path.display().to_string(),
+        });
+    }
+    store_discarded(dir, doc_path, |target, saved_at| {
+        write_snapshot_at(
+            target,
+            &RecoverySnapshot {
+                path: doc_path.display().to_string(),
+                content,
+                saved_at,
+                base: Some(expected),
+            },
+        )
+    })
+}
+
+/// 別窓の退避と名前の採番・掃除が重ならないよう直列化する。
+fn store_discarded(
+    dir: &Path,
+    doc_path: &Path,
+    store: impl FnOnce(&Path, u64) -> Result<()>,
+) -> Result<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let discarded = dir.join("recovery").join("discarded");
     std::fs::create_dir_all(&discarded).map_err(|e| NativeError::from_io(&e, &discarded))?;
-    let stem = source
+    let stem = recovery_path(dir, doc_path)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let mut target = discarded.join(format!("{stamp}-{stem}.json"));
     let mut n = 1;
@@ -210,13 +246,14 @@ pub fn discard_recovery(dir: &Path, doc_path: &Path) -> Result<()> {
         target = discarded.join(format!("{stamp}-{stem}-{n}.json"));
         n += 1;
     }
-    std::fs::rename(&source, &target).map_err(|e| NativeError::from_io(&e, &source))?;
-    prune_discarded(&discarded, DISCARDED_RECOVERY_LIMIT);
+    store(&target, stamp)?;
+    // 時計が戻った場合や同時刻の退避でも、いま残した版を掃除しない。
+    prune_discarded(&discarded, DISCARDED_RECOVERY_LIMIT, &target);
     Ok(())
 }
 
 /// 名前の先頭が退避した時刻なので、その時刻の古いものから消す。
-fn prune_discarded(discarded: &Path, keep: usize) {
+fn prune_discarded(discarded: &Path, keep: usize, newest: &Path) {
     let Ok(entries) = std::fs::read_dir(discarded) else {
         return;
     };
@@ -238,7 +275,7 @@ fn prune_discarded(discarded: &Path, keep: usize) {
             .next()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        (stamp, name)
+        (p == newest, stamp, name)
     });
     let excess = files.len() - keep;
     for path in files.into_iter().take(excess) {
@@ -429,6 +466,47 @@ mod tests {
     }
 
     #[test]
+    fn external_backup_preserves_live_snapshot_and_checks_revision() {
+        let dir = temp_dir("external-backup");
+        let doc = dir.join("a.md");
+        let path = doc.to_str().unwrap();
+        let original = "\u{feff}外部版 B\r\n";
+        std::fs::write(&doc, original).unwrap();
+        let revision = crate::filesystem::current_revision(&doc).unwrap();
+        write_recovery(&dir, &snapshot(path, "未保存の A")).unwrap();
+        let live = recovery_path(&dir, &doc);
+        let before = std::fs::read(&live).unwrap();
+        let discarded = dir.join("recovery/discarded");
+
+        // 退避先を作れない。原稿の控えにも原本にも触れない。
+        std::fs::write(&discarded, "blocked").unwrap();
+        assert!(backup_external_revision(&dir, &doc, revision.clone()).is_err());
+        assert_eq!(std::fs::read(&live).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), original);
+        std::fs::remove_file(&discarded).unwrap();
+
+        backup_external_revision(&dir, &doc, revision.clone()).unwrap();
+        std::fs::write(&doc, "外部版 C").unwrap();
+        assert!(matches!(
+            backup_external_revision(&dir, &doc, revision.clone()),
+            Err(NativeError::Conflict { .. })
+        ));
+        let backups: Vec<_> = std::fs::read_dir(discarded)
+            .unwrap()
+            .map(|e| {
+                let data = std::fs::read(e.unwrap().path()).unwrap();
+                serde_json::from_slice::<RecoverySnapshot>(&data).unwrap()
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].path, path);
+        assert_eq!(backups[0].content, original);
+        assert_eq!(backups[0].base, Some(revision));
+        assert_eq!(std::fs::read(&live).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "外部版 C");
+    }
+
+    #[test]
     fn discarded_recovery_snapshots_keep_only_the_newest() {
         let dir = temp_dir("recovery-prune");
         let discarded = dir.join("recovery").join("discarded");
@@ -437,7 +515,7 @@ mod tests {
             std::fs::write(discarded.join(format!("{}-k.json", 100 + i)), "{}").unwrap();
         }
 
-        prune_discarded(&discarded, 3);
+        prune_discarded(&discarded, 3, &discarded.join("104-k.json"));
 
         let mut names: Vec<_> = std::fs::read_dir(&discarded)
             .unwrap()
@@ -445,6 +523,13 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["102-k.json", "103-k.json", "104-k.json"]);
+
+        // 時計が戻り、新しい退避に古い時刻が付いても、直後の掃除では消さない。
+        let latest = discarded.join("099-k.json");
+        std::fs::write(&latest, "{}").unwrap();
+        prune_discarded(&discarded, 3, &latest);
+        assert!(latest.exists());
+        assert!(!discarded.join("102-k.json").exists());
     }
 
     #[test]
