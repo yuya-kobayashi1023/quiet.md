@@ -30,6 +30,15 @@
   --error: #b44332;
   /* 選択範囲の前景。背景だけ差し替えると文字が沈むので、必ず対で持つ。 */
   --selection-text: #16150f;
+  /*
+   * 競合時の差分（ADR-038 §2 / AC-R-7）。全配色で共有する低彩度の背景。
+   * mine = 自分の版、theirs = 外部の版。-bg は違う行、-mark は行の中で違う文字。
+   * Accent は使わない。全配色の文字色（text-primary〜text-subtle）が 4.5:1 以上（palettes.test.ts）。
+   */
+  --diff-mine-bg: #f0f5f9;
+  --diff-mine-mark: #e0e9f2;
+  --diff-theirs-bg: #faf3e8;
+  --diff-theirs-mark: #f3e7d4;
 
   --overlay: rgba(38, 37, 30, 0.12);
   --shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.14);
@@ -102,6 +111,10 @@
   --success: #73b794;
   --error: #f18b79;
   --selection-text: #ebe8df;
+  --diff-mine-bg: #1d2834;
+  --diff-mine-mark: #2a3a4c;
+  --diff-theirs-bg: #2e271d;
+  --diff-theirs-mark: #433626;
 
   --overlay: rgba(5, 5, 4, 0.58);
   --shadow-tooltip: 0 8px 24px rgba(0, 0, 0, 0.42);

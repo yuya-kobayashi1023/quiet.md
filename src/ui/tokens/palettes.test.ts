@@ -294,3 +294,42 @@ it.each(["light", "dark"])("%s の全配色で、フォーカスモードの薄�
     }
   }
 });
+
+/*
+ * 競合時の差分の色（ADR-038 §2 / AC-R-7）。全配色で共有する背景の上で、全配色の文字色が 4.5:1 以上。
+ * Accent を大面積に使わない: Accent と同じ色にせず、低彩度（RGB の最大と最小の差が小さい）に抑える。
+ */
+const DIFF_BACKGROUNDS = ["diff-mine-bg", "diff-mine-mark", "diff-theirs-bg", "diff-theirs-mark"] as const;
+
+it.each(["light", "dark"] as const)("AC-R-7: %s の全配色で、差分の背景の上の文字が 4.5:1 以上で、Accent を使わない", (theme) => {
+  const shared = parsedSharedVars(theme);
+  const chroma = (hex: string) => {
+    const channels = [1, 3, 5].map((o) => parseInt(hex.slice(o, o + 2), 16));
+    return Math.max(...channels) - Math.min(...channels);
+  };
+  for (const bg of DIFF_BACKGROUNDS) {
+    expect(shared[bg], `${theme} tokens.css --${bg}`).toMatch(/^#[0-9a-f]{6}$/);
+    expect(chroma(shared[bg]!), `${theme} --${bg} は低彩度`).toBeLessThanOrEqual(48);
+  }
+  // 自分と外部は見分けられる（同じ色にしない）。行と文字の強調も別の色。
+  expect(new Set(DIFF_BACKGROUNDS.map((bg) => shared[bg])).size).toBe(DIFF_BACKGROUNDS.length);
+
+  root.dataset.theme = theme;
+  for (const { id } of PALETTES) {
+    const parsed = parsedPaletteVars(id, theme);
+    root.dataset.palette = id;
+    const css = getComputedStyle(root);
+    for (const bg of DIFF_BACKGROUNDS) {
+      expect(css.getPropertyValue("--" + bg).trim().toLowerCase(), `${theme} ${id}: --${bg} が効く`).toBe(shared[bg]);
+      expect(shared[bg], `${theme} ${id}: --${bg} は Accent ではない`).not.toBe(parsed.accent);
+      expect(shared[bg]).not.toBe(parsed["accent-text"]);
+      expect(shared[bg], `${theme} ${id}: --${bg} は canvas と見分けられる`).not.toBe(parsed.canvas);
+      for (const fg of ["text-primary", "text-prose", "text-secondary", "text-muted", "text-subtle"] as const) {
+        expect(
+          contrastRatio(parsed[fg]!, shared[bg]!),
+          `${theme} ${id}: ${fg}(${parsed[fg]}) / ${bg}(${shared[bg]})`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
