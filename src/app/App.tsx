@@ -911,16 +911,14 @@ export function App() {
    * Search All からの移動（ADR-011）
    * ---------------------------------------------------------------- */
 
-  const openHit = useCallback(
-    async (hit: SearchHit) => {
-      const doc = workspace.snapshot?.documents.find((d) => d.path === hit.path);
-      if (!doc) return;
-      // Read では Editor が隠れている。行へ飛ぶ以上、書ける面を出す。
-      if (settingsService.get().viewMode === "read") setView("split");
-      if (await openDocument(doc)) setPendingHit(hit);
-    },
-    [openDocument, workspace.snapshot],
-  );
+  /** Search All の結果を開く。行の選択は Editor が立ち上がってから（pendingHit）。 */
+  const openHit = (hit: SearchHit) => {
+    const doc = workspace.snapshot?.documents.find((d) => d.path === hit.path);
+    if (!doc) return;
+    // Read では Editor が隠れている。行へ飛ぶ以上、書ける面を出す。
+    if (settingsService.get().viewMode === "read") setView("split");
+    void openDocument(doc).then((opened) => opened && setPendingHit(hit));
+  };
 
   // 文書が開かれ、その文書の Editor が立ち上がってから選択を移す。
   // Editor は documentKey（= path）が変わったときだけ作り直されるので、
@@ -959,10 +957,10 @@ export function App() {
       openWorkspaceEntry,
       clearSelection: () => setSelection(EMPTY_SELECTION),
     };
-    void loadSidebarActions().then(
-      (actions) => run(actions, deps),
-      () => showToast({ urgency: "action_required", message: "操作に失敗しました" }),
-    );
+    loadSidebarActions()
+      .then((actions) => run(actions, deps))
+      // 読み込みの失敗。操作そのものの失敗は run の中で Toast にしている。
+      .catch(() => showToast({ urgency: "action_required", message: "操作に失敗しました" }));
   };
 
   /* ---------------------------------------------------------------- *
@@ -993,32 +991,16 @@ export function App() {
     );
   }, []);
 
-  /**
-   * Preview を PDF に書き出す（ADR-021）。
-   *
-   * 保存先を先に決め、紙面を mount してから Native に印刷させる。
-   * 完了と失敗は PrintSheet の onDone で受ける。
-   */
-  const exportPdf = useCallback(async () => {
-    const current = documentService.session;
-    if (!current) {
-      showToast({ urgency: "action_required", message: "先にノートを開いてください" });
-      return;
-    }
-    const target = await native.saveAsPdf(`${current.title}.pdf`);
-    if (!target) return;
-    // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
-    setPdfExport((job) => job ?? { path: target });
-  }, [showToast]);
-
+  /** PDF 書き出し（ADR-021）の完了と失敗。書き出しの開始はコマンドパレット（AppCommandPalette）。 */
   const onPdfDone = useCallback(
     (path: string, error: unknown) => {
       setPdfExport(null);
       // 結果の文言は PrintSheet のモジュールにある。ここに来る時点で読み込み済み。
-      loadPrintSheet().then(
-        (m) => m.notifyPdfDone(showToast, path, error),
-        () => showToast({ urgency: "action_required", message: "PDF を書き出せませんでした" }),
-      );
+      loadPrintSheet()
+        .then((m) => m.notifyPdfDone(showToast, path, error))
+        .catch(() =>
+          showToast({ urgency: "action_required", message: "PDF の書き出しの結果を表示できませんでした" }),
+        );
     },
     [showToast],
   );
@@ -1057,7 +1039,8 @@ export function App() {
     openFind: () => openFind(),
     openSearchAll: () => setSearchAllOpen(true),
     openToc: () => setTocOpen(true),
-    exportPdf: () => void exportPdf(),
+    // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
+    startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
     showToast,
     editorView: () => editorView.current,
   };
@@ -1673,7 +1656,7 @@ export function App() {
             onIncludeArchivedChange={(value) =>
               settingsService.update({ searchIncludeArchived: value })
             }
-            onOpenHit={(hit) => void openHit(hit)}
+            onOpenHit={openHit}
             onClose={() => setSearchAllOpen(false)}
           />
         </Suspense>

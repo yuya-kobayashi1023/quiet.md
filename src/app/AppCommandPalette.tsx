@@ -12,6 +12,7 @@ import type { ShowToast } from "@/ui/components/Banner";
 import { CommandPalette, type Command } from "@/features/command-palette/CommandPalette";
 import { FOCUS_TOGGLES, type FocusToggle } from "@/features/shell/focus-toggles";
 import { documentService } from "@/services/document-service";
+import * as native from "@/services/native-bridge";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 
 export interface AppCommandActions {
@@ -25,7 +26,8 @@ export interface AppCommandActions {
   openFind: () => void;
   openSearchAll: () => void;
   openToc: () => void;
-  exportPdf: () => void;
+  /** PDF の書き出しを始める（ADR-021）。紙面は App が mount する。 */
+  startPdfExport: (path: string) => void;
   showToast: ShowToast;
   /** いまの Editor。Read では隠れているので使わない。 */
   editorView: () => EditorView | null;
@@ -63,6 +65,22 @@ async function showReadingTime(actions: AppCommandActions): Promise<void> {
   });
 }
 
+/**
+ * Preview を PDF に書き出す（ADR-021）。
+ *
+ * 保存先を先に決め、紙面を mount してから Native に印刷させる。
+ * 完了と失敗は PrintSheet の onDone で受ける。
+ */
+async function exportPdf(actions: AppCommandActions): Promise<void> {
+  const current = documentService.session;
+  if (!current) {
+    actions.showToast({ urgency: "action_required", message: "先にノートを開いてください" });
+    return;
+  }
+  const target = await native.saveAsPdf(`${current.title}.pdf`);
+  if (target) actions.startPdfExport(target);
+}
+
 export function appCommands(actions: AppCommandActions): Command[] {
   const a = actions;
   return [
@@ -97,7 +115,7 @@ export function appCommands(actions: AppCommandActions): Command[] {
     },
     { id: "toc", label: "目次", run: a.openToc },
     { id: "reading-time", label: "文字数と読了時間", run: () => void showReadingTime(a) },
-    { id: "export-pdf", label: "PDFを生成", run: a.exportPdf },
+    { id: "export-pdf", label: "PDFを生成", run: () => void exportPdf(a) },
   ];
 }
 

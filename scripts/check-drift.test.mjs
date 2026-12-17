@@ -296,8 +296,6 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
   // 正当なファイル: コメント内の alert / role="alert"、許可済み direct_response_exception、許可済み legacy_info_only、catch/guard 内の action_required、許可済み通知基盤 UI
   write('src/app/App.tsx', [
     '// alert("コメント内の文字は検出しない") role="alert" showToast("コメント")',
-    'const onPdfDone = () => { showToast({ urgency: "direct_response_exception", message: "PDF を保存しました" }); };',
-    'const showReadingTime = () => { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); };',
     'const copyPath = () => { showToast({ urgency: "legacy_info_only", message: "パスをコピーしました" }); };',
     'const onSave = async () => {',
     '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
@@ -305,6 +303,12 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     '};',
     'const archive = () => { showToast({ urgency: "action_required", message: "アーカイブしました", actions: [{ label: "元に戻す", onClick: () => {} }] }); };',
   ].join('\n'));
+  // direct_response_exception の固定 2 箇所（遅延読み込みのモジュールに置いている。#95）。
+  mkdirSync(join(root, 'src/features/preview'), { recursive: true });
+  write('src/features/preview/PrintSheet.tsx',
+    'export function notifyPdfDone() { showToast({ urgency: "direct_response_exception", message: "PDF を保存しました" }); }');
+  write('src/app/AppCommandPalette.tsx',
+    'async function showReadingTime() { showToast({ urgency: "direct_response_exception", message: "約 1 分" }); }');
   write('src/ui/components/Banner.tsx', 'export const Banner = () => <div role="alert" aria-live="polite" />;');
   write('.specs/quality/guards.md', read('.specs/quality/guards.md') + '\n- `scripts/notification-exceptions.json` — fixture');
   write('scripts/notification-exceptions.json', JSON.stringify([
@@ -333,8 +337,8 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     { file: 'src/app/App.tsx', message: 'もう消された通知', why: '未使用例外' },
     { file: 'src/app/App.tsx', message: '理由なしの例外', why: '' },
   ]));
-  // 許可ファイル（App.tsx）内でも未許可関数での direct_response_exception を検出する。
-  write('src/app/App.tsx', read('src/app/App.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
+  // 許可ファイル（AppCommandPalette.tsx）内でも未許可関数での direct_response_exception を検出する。
+  write('src/app/AppCommandPalette.tsx', read('src/app/AppCommandPalette.tsx') + '\nconst sneaky = () => showToast({ urgency: "direct_response_exception", message: "追加" });\n');
 
   const stderr = expectErrors(
     /Bad\.tsx:2 window\.alert\(\)/,
@@ -350,7 +354,7 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
     /Bad\.tsx:11 role="status": 許可一覧外のファイルで/,
     /Bad\.tsx:11 aria-live: 許可一覧外のファイルで/,
     /Bad\.tsx:11 role="alert": 許可一覧外のファイルで/,
-    /App\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
+    /AppCommandPalette\.tsx:\d+ showToast: direct_response_exception は許可された固定 2 箇所のみ.*sneaky/,
     /notification-exceptions\.json: src\/app\/App\.tsx「もう消された通知」はもう使われていない/,
     /notification-exceptions\.json: index 2 に file \/ message \/ why の欠けがある/,
   );

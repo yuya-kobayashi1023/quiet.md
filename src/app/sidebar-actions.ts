@@ -25,13 +25,6 @@ export interface SidebarActionDeps {
   clearSelection: () => void;
 }
 
-function showFailure(showToast: ShowToast, error: unknown): void {
-  showToast({
-    urgency: "action_required",
-    message: error instanceof NativeError ? error.message : "操作に失敗しました",
-  });
-}
-
 export async function runWorkspaceAction(
   deps: SidebarActionDeps,
   action: string,
@@ -58,7 +51,10 @@ export async function runWorkspaceAction(
         break;
     }
   } catch (error) {
-    showFailure(showToast, error);
+    showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "操作に失敗しました",
+    });
   }
 }
 
@@ -121,7 +117,10 @@ export async function runFileAction(
         break;
     }
   } catch (error) {
-    showFailure(showToast, error);
+    showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "操作に失敗しました",
+    });
   }
 }
 
@@ -192,7 +191,10 @@ export async function runMultiAction(
     // どの操作でも選択は解除する（ADR-024 §4）。「選択を解除」はこれだけを行う。
     deps.clearSelection();
   } catch (error) {
-    showFailure(showToast, error);
+    showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "操作に失敗しました",
+    });
   }
 }
 
@@ -251,6 +253,9 @@ export async function runRecentAction(
         break;
     }
   } catch (error) {
-    showFailure(showToast, error);
+    showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "操作に失敗しました",
+    });
   }
 }
