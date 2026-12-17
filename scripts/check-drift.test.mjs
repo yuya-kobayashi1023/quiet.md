@@ -357,3 +357,65 @@ it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例�
   expect(stderr).not.toMatch(/Banner\.tsx/);
   expect(stderr).not.toMatch(/App\.tsx:1 /);
 });
+
+it('通知の統一ルール（G-003）の action_required ガード・別名呼び出し・スプレッド属性の抜け道を塞ぎ、正当な失敗経路は通す', () => {
+  mkdirSync(join(root, 'src/features/custom'), { recursive: true });
+
+  // 正当な失敗経路・前提ガード・別名でない受け渡し（どれもエラーにしない）
+  write('src/features/custom/Good.tsx', [
+    'export function good(showToast: ShowToast, target: unknown, ready: boolean) {',
+    '  if (target) open(); else { showToast({ urgency: "action_required", message: "見つかりません" }); }',
+    '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
+    '  useThing(showToast);',
+    '}',
+    'export const onDone = (path: string, error: unknown) => { if (!error) return; showToast({ urgency: "action_required", message: "失敗" }); };',
+    'export const forget = (error: unknown) => { if (!(error instanceof NativeError && error.code === "NOT_FOUND")) return false; showToast({ urgency: "action_required", message: "無い" }); return true; };',
+    'export const onPdf = (error: unknown) => { if (error) { showToast({ urgency: "action_required", message: "失敗" }); return; } };',
+    'export const later = () => run().catch(() => showToast({ urgency: "action_required", message: "失敗" }));',
+    'export const fromCtx = ({ showToast }: Ctx) => showToast({ urgency: "data_risk_supplement", message: "x" });',
+    'export const Img = () => <i {...{ role: "img" }} />;',
+  ].join('\n'));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  write('src/features/custom/Loop.tsx', [
+    'export function loop(showToast: ShowToast, failed: boolean, ok: boolean, count: number) {',
+    '  if (failed) { retry(); } else { showToast({ urgency: "action_required", message: "else の通常完了" }); }',
+    '  if (count > 0) { save(); } else { showToast({ urgency: "action_required", message: "比較の else" }); }',
+    '  if (!(count > 0)) { showToast({ urgency: "action_required", message: "否定した任意の式" }); return; }',
+    '  if (!(ok === false)) { showToast({ urgency: "action_required", message: "二重否定の成功" }); return; }',
+    '}',
+    'export const afterErrorReturn = (error: unknown) => { if (error) return; showToast({ urgency: "action_required", message: "成功経路" }); };',
+    'export const thenCatch = () => run().then(() => showToast({ urgency: "action_required", message: "then の成功" })).catch(() => {});',
+    'export const alias = () => { const notify = showToast; notify({ message: "別名" }); };',
+    'export const alias2 = ({ showToast: t }: Ctx) => t({ message: "分割代入" });',
+    'export const alias3 = () => showToast.call(null, { message: "call" });',
+    'export const direct = () => setToast({ id: 1, message: "直呼び", actions: [] });',
+    'export const passSetter = () => register(setToast);',
+    'export const typed = (notify: ShowToast) => notify({ message: "型付きの別名" });',
+    'export const box = { notify: showToast };',
+    'export const Spread = () => <div {...{ role: "alert" }} />;',
+    'export const Spread2 = () => <div {...{ "aria-live": "polite" }} />;',
+    'const attrs = { role: "status" }; export const Spread3 = () => <div {...attrs} />;',
+  ].join('\n'));
+
+  const stderr = expectErrors(
+    /Loop\.tsx:2 showToast: actions の無い action_required を通常完了経路に置けない/,
+    /Loop\.tsx:3 showToast: actions の無い action_required/,
+    /Loop\.tsx:4 showToast: actions の無い action_required/,
+    /Loop\.tsx:5 showToast: actions の無い action_required/,
+    /Loop\.tsx:7 showToast: actions の無い action_required/,
+    /Loop\.tsx:8 showToast: actions の無い action_required/,
+    /Loop\.tsx:9 notify: showToast の別名を作れない/,
+    /Loop\.tsx:10 showToast: 分割代入で別名にできない/,
+    /Loop\.tsx:11 showToast\.call: 別名で呼ばず/,
+    /Loop\.tsx:12 setToast: トーストは showToast/,
+    /Loop\.tsx:13 setToast: 別名や引数で持ち出せない/,
+    /Loop\.tsx:14 notify: ShowToast 型の変数・引数は showToast と名付ける/,
+    /Loop\.tsx:15 showToast: 別のキー名のプロパティに入れて別名にできない/,
+    /Loop\.tsx:16 role="alert": 許可一覧外のファイルで通知ロールを新設できない/,
+    /Loop\.tsx:17 aria-live: 許可一覧外のファイルでライブリージョンを新設できない/,
+    /Loop\.tsx:18 role="status": 許可一覧外のファイルで通知ロールを新設できない/,
+  );
+  expect(stderr).not.toMatch(/Good\.tsx/);
+});
