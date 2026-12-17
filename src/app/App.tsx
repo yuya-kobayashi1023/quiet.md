@@ -1500,9 +1500,11 @@ export function App() {
     [showToast],
   );
 
-  const retryExternalReload = useCallback(async () => {
+  const retryExternalReload = useCallback(async (path: string) => {
     try {
-      await documentService.reloadFromDisk();
+      // reloadFromDisk を直接呼ぶと、失敗後に打鍵した未保存の本文が確認なしに置き換わる。
+      // 外部変更の通知として扱い直し、dirty なら競合バナーの明示的な選択に回す。
+      await documentService.retryExternalChange(path);
       setExternalChangeError(null);
     } catch (error) {
       setExternalChangeError((current) => ({
@@ -1596,7 +1598,7 @@ export function App() {
       <ProblemBanner
         problem={{ message: externalChangeError.message }}
         actions={[
-          { label: "再読み込み", onClick: () => void retryExternalReload() },
+          { label: "再読み込み", onClick: () => void retryExternalReload(externalChangeError.path) },
           { label: "閉じる", onClick: () => setExternalChangeError(null) },
         ]}
       />
@@ -1739,7 +1741,7 @@ export function App() {
                         })}
                         ref={titleInput}
                       />
-                      {titleError ? <p className="title-error">{titleError}</p> : null}
+                      {titleError ? <p className="title-error" role="alert">{titleError}</p> : null}
                       {slice.raw != null ? (
                         <Suspense
                           fallback={

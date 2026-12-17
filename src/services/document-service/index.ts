@@ -806,6 +806,17 @@ export class DocumentService {
   }
 
   /**
+   * 外部変更の読み込み失敗からの再試行（ADR-036 §2.2(B)）。
+   * ディスクの現在の版を外部変更の通知として扱い直す。clean なら読み直し、
+   * 失敗後に打鍵して dirty なら競合へ回し、「自分の変更を残す / ディスクから再読込」を明示的に選ばせる。
+   * 未保存の本文を確認なしにディスクの内容で置き換えない（reloadFromDisk を直接呼ばない）。
+   */
+  async retryExternalChange(path: string): Promise<void> {
+    const revision = await native.documentRevision(path);
+    await this.handleExternalChange(path, revision);
+  }
+
+  /**
    * ファイルの今の版（revision）を recovery/discarded へ退避する。live の控えを経由するので、
    * 終わったら手元の本文を live へ書き戻す（上書きの保存が終わるまで残す）。
    */

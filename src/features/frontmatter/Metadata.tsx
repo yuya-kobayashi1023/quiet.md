@@ -107,7 +107,7 @@ export const Metadata = memo(function Metadata({ raw, onChangeRaw, compact }: Me
           {mode === "fields" ? (
             <div className="metadata-fields">
               {parsed.error ? (
-                <p className="metadata-error">
+                <p className="metadata-error" role="alert">
                   YAML を解析できないため、Fields の同期を止めています。Raw で修正してください。
                 </p>
               ) : null}
@@ -167,7 +167,7 @@ export const Metadata = memo(function Metadata({ raw, onChangeRaw, compact }: Me
                 onChange={(e) => setRaw(e.target.value)}
               />
               {parsed.error ? (
-                <p className="metadata-error">{parsed.error}</p>
+                <p className="metadata-error" role="alert">{parsed.error}</p>
               ) : null}
             </div>
           )}
