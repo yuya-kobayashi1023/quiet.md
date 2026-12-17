@@ -24,9 +24,9 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [ ] AC-A-1 Sidebarは通常226px — テストなし
 - [ ] AC-A-2 Collapse時64px — テストなし
-- [ ] AC-A-3 SidebarはContent Area上端から下端まで連続 — 実機確認
+- [x] AC-A-3 SidebarはContent Area上端から下端まで連続 — 根拠: `e2e/appearance.spec.ts::AC-A-3 AC-A-5:`
 - [ ] AC-A-4 Settingsは最下部 — テストなし
-- [ ] AC-A-5 Settings上に不要なDividerがない — 実機確認
+- [x] AC-A-5 Settings上に不要なDividerがない — 根拠: `e2e/appearance.spec.ts::AC-A-3 AC-A-5:`
 - [ ] AC-A-6 Top barは70px、低い窓では54px — テストなし
 - [ ] AC-A-7 Status barは38px、低い窓では30px — テストなし
 - [ ] AC-A-8 `FILES`文字列がない — テストなし
@@ -40,7 +40,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [x] AC-B-1 Notes header右にNew Note `+` — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-1 AC-N-3:`
 - [x] AC-B-2 Archive区分がある — 根拠: `e2e/archive-pin.spec.ts::AC-B-2 AC-B-23:`
-- [ ] AC-B-3 Active fileが明確 — 実機確認
+- [x] AC-B-3 Active fileが明確 — 根拠: `e2e/appearance.spec.ts::AC-B-3:`
 - [ ] AC-B-4 Long filenameは折返さない — テストなし
 - [ ] AC-B-5 Long filenameはellipsis — テストなし
 - [ ] AC-B-6 省略時Hoverでフルファイル名Tooltip — テストなし
@@ -76,14 +76,14 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 ## C. Editor
 
 - [x] AC-C-1 Markdownを編集できる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-10 AC-C-1:`
-- [ ] AC-C-2 IME日本語入力で文字欠落しない — 実機確認（IME 実機での確認は IMPLEMENTATION-DECISIONS.md の検証状況を見る）
+- [ ] AC-C-2 IME日本語入力で文字欠落しない — 実機確認（本物の Microsoft IME の変換候補と確定は OS の IME が扱い、CDP から操作できない。合成入力での検査は #74。実機での確認は IMPLEMENTATION-DECISIONS.md の検証状況を見る）
 - [x] AC-C-3 Undo / Redo — 根拠: `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
 - [ ] AC-C-4 Selection — テストなし
 - [ ] AC-C-5 Copy / Paste — テストなし（貼り付けは単体テストあり、コピーが無い）
 - [x] AC-C-6 Find — 根拠: `e2e/search.spec.ts::AC-C-6: Ctrl+F`
-- [ ] AC-C-7 Markdown syntax punctuationが控えめにhighlight — 実機確認
-- [ ] AC-C-8 本文が多色になりすぎない — 実機確認
-- [ ] AC-C-9 Titleの`g`,`y`,`p`,`q`等descenderが欠けない — 実機確認
+- [x] AC-C-7 Markdown syntax punctuationが控えめにhighlight — 根拠: `e2e/appearance.spec.ts::AC-C-7 AC-C-8:`
+- [x] AC-C-8 本文が多色になりすぎない — 根拠: `e2e/appearance.spec.ts::AC-C-7 AC-C-8:`（コードを除く本文の文字色が、見出し・本文・記号・リンクの 4 色に収まること）
+- [x] AC-C-9 Titleの`g`,`y`,`p`,`q`等descenderが欠けない — 根拠: `e2e/appearance.spec.ts::AC-C-9:`
 - [ ] AC-C-10 長いTitleが固定高で切り取られない（折り返す） — テストなし
 - [ ] AC-C-11 Line wrap ON/OFF — テストなし
 - [ ] AC-C-12 Tab width setting — テストなし
@@ -97,7 +97,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-C-20 テキストを選択して「"◯◯" を検索」を押下すると、その語が入力された状態で Find bar が開く（ADR-025） — 根拠: `src/features/editor/EditorContextMenu.test.tsx::検索は選択文字列を渡す`
 - [x] AC-C-21 折り返しを有効にした状態で長いリスト項目を書くと、2行目以降が本文の頭に揃う（ADR-026） — 根拠: `src/features/editor/list-layout.test.ts::marker の後ろの本文の桁にそろえる`
 - [x] AC-C-22 入れ子の箇条書き項目にカーソルを置いた際、同じ深さの兄弟の marker だけが濃く表示され、別の深さへ移動すると濃く表示される marker もその深さへ移る（ADR-028） — 根拠: `src/features/editor/list-layout.test.ts::カーソルのある項目の兄弟を濃くし、同じリストのほかの深さを薄くする`
-- [ ] AC-C-23 Large documentで入力が実用速度 — 実機確認
+- [ ] AC-C-23 Large documentで入力が実用速度 — 実機確認（入力の速さは実時間で、CI ランナーの速さで揺れるため決定論的な合否にできない。長文で処理量が増える退行は G-023 が見る）
 - [x] AC-C-24 右クリックでテーブルを挿入できる。Live ではクリックしたセルから編集できる（ADR-031） — 根拠: `e2e/live-table-palette.spec.ts::AC-C-24:`, `src/features/editor/table-edit.test.ts::Live のセルを押すと表の範囲とセル番号を渡す`
 - [x] AC-C-25 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる — 根拠: `src/domain/document/table.test.ts::列・行の挿入と削除はアラインメントと一緒に動かす`, `src/domain/document/table.test.ts::複数セルの貼り付けは必要な範囲を広げて反映する`, `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
 - [x] AC-C-26 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ — 根拠: `src/features/editor/EditorContextMenu.test.tsx::テーブル挿入のメニューを開く操作だけでは選択文字列を変更しない`, `src/features/editor/table-edit.test.ts::ダイアログを開いた後に本文が変わった場合は置き換えない`
@@ -187,7 +187,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-H-7 明暗の切り替えで配色を維持し、配色の変更で明暗設定を維持する — 根拠: `e2e/live-table-palette.spec.ts::AC-H-7:`, `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し、選んだ配色を維持する`
 - [x] AC-H-8 既存の設定では配色のみ Mist を補い、再起動後も選択を復元する — 根拠: `src/services/settings-service/theme.test.ts::既存のダーク設定を保ち、配色がない場合は Mist で開く`, `src/services/settings-service/theme.test.ts::未知の値は既定値に戻し、他の設定は保持する`
 - [x] AC-H-9 画面の配色によらず PDF の紙面は Mist の Light を基準にする — 根拠: `src/ui/tokens/palettes.test.ts::PDF の紙面はダークの別配色でも Mist のライトを使う`
-- [ ] AC-H-10 Accentをlarge surfaceに使わない — 実機確認
+- [x] AC-H-10 Accentをlarge surfaceに使わない — 根拠: `e2e/appearance.spec.ts::AC-H-10:`（8 配色 × Light / Dark）
 - [x] AC-H-11 Theme選択を再起動後も保持 — 根拠: `src/services/settings-service/theme.test.ts::AC-H-11 AC-O-3: Theme・配色・設定が保存後の再起動で復元される`, `src/app/App.test.tsx::AC-O-3 AC-H-11: 再起動時に保存済みの設定・Theme・最終選択ファイルを復元する`, `src-tauri/src/settings/mod.rs::fn ac_o_3_ac_h_11_round_trips_settings_theme_palette_and_last_opened`
 - [x] AC-H-12 SystemはOS theme変更へ追従 — 根拠: `src/services/settings-service/theme.test.ts::システム連動時だけ OS の明暗に追従し`
 
@@ -243,9 +243,9 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 ## L. Desktop
 
-- [ ] AC-L-1 OS Open dialog — 実機確認
-- [ ] AC-L-2 Folder picker — 実機確認
-- [ ] AC-L-3 Save As — 実機確認
+- [ ] AC-L-1 OS Open dialog — 実機確認（OS のダイアログは WebView の外にあり CDP から操作できず、開くと前面に出てフォーカスを奪う）
+- [ ] AC-L-2 Folder picker — 実機確認（OS のダイアログは WebView の外にあり CDP から操作できず、開くと前面に出てフォーカスを奪う）
+- [ ] AC-L-3 Save As — 実機確認（OS のダイアログは WebView の外にあり CDP から操作できず、開くと前面に出てフォーカスを奪う）
 - [x] AC-L-4 Markdown file drag/drop — 根拠: `src-tauri/src/launch.rs::fn drop_uses_the_first_path_that_opens`, `src-tauri/src/launch.rs::fn folders_become_workspaces`
 - [x] AC-L-5 Context menu — 根拠: `e2e/archive-pin.spec.ts::AC-N-8 AC-N-9 AC-L-5:`
 - [x] AC-L-6 Reveal in Explorer/Finder — 根拠: `e2e/file-operations.spec.ts::AC-L-6:`, `src-tauri/src/commands/system.rs::fn reveal_in_file_manager_rejects_paths_outside_workspace_scope`
@@ -258,25 +258,25 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 アプリが起動し、いずれかのファイルを開いている状態から確認する。
 
-- [ ] AC-L-11 現在の Workspace 内の `.md` をエクスプローラーで開く → 同一Windowで開き、選択行がそのファイルへ移動する — 実機確認
-- [ ] AC-L-12 既知のどの Workspace にも属さない `.md` を開く → 同一Windowで開き、Recent に追加される — 実機確認
-- [ ] AC-L-13 Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない） — 実機確認
-- [ ] AC-L-14 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021） — 実機確認
-- [ ] AC-L-15 いずれの場合もWindowが増えない — 実機確認
+- [x] AC-L-11 現在の Workspace 内の `.md` をエクスプローラーで開く → 同一Windowで開き、選択行がそのファイルへ移動する — 根拠: `e2e-native/external-open.spec.ts::AC-L-11 AC-L-15:`
+- [x] AC-L-12 既知のどの Workspace にも属さない `.md` を開く → 同一Windowで開き、Recent に追加される — 根拠: `e2e-native/external-open.spec.ts::AC-L-12 AC-L-15:`
+- [x] AC-L-13 Workspace 履歴にある別 Workspace の `.md` を開く → 同一Windowでその Workspace に切り替わった後に開く（Recent には追加されない） — 根拠: `e2e-native/external-open.spec.ts::AC-L-13 AC-L-15:`
+- [x] AC-L-14 既に開いているファイルを開く → そのファイルを表示しているWindowが前面に表示される（U-021） — 根拠: `e2e-native/external-open.spec.ts::AC-L-14 AC-L-15:`（E2E は OS の前面化をせず、前面化を要求した Window を確かめる。OS が実際に前へ出すかは tao の set_focus に任せる。AUTO-110）
+- [x] AC-L-15 いずれの場合もWindowが増えない — 根拠: `e2e-native/external-open.spec.ts::AC-L-11 AC-L-15:`, `e2e-native/external-open.spec.ts::AC-L-12 AC-L-15:`, `e2e-native/external-open.spec.ts::AC-L-13 AC-L-15:`, `e2e-native/external-open.spec.ts::AC-L-14 AC-L-15:`
 - [x] AC-L-16 `Open in New Window` は従来どおりWindowを増やす — 根拠: `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: ノート行の「新しいウィンドウで開く」`, `e2e-native/new-window.spec.ts::AC-L-9 AC-L-16: Workspace 履歴の「新しいウィンドウで開く」`
 - [x] AC-L-17 2つのWindowを開き、片方をfocusした状態で外部ファイルを開く → focusしていた側のWindowで開く — 根拠: `src-tauri/src/launch.rs::fn delivers_to_the_most_recently_focused_window`, `src-tauri/src/launch.rs::fn the_last_focused_window_wins_over_main`
-- [ ] AC-L-18 アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する — 実機確認
+- [x] AC-L-18 アプリが終了している状態から別 Workspace の `.md` をダブルクリックする → その Workspace が開いた状態で起動する — 根拠: `e2e-native/external-open.spec.ts::AC-L-18:`
 
 ---
 
 ## M. Accessibility
 
 - [ ] AC-M-1 KeyboardだけでSidebar / Editor / TOC / Settingsを操作 — テストなし（目次だけ単体テストあり）
-- [ ] AC-M-2 Focus visible — 実機確認
+- [x] AC-M-2 Focus visible — 根拠: `e2e/appearance.spec.ts::AC-M-2:`
 - [x] AC-M-3 Modal focus trap — 根拠: `e2e/settings.spec.ts::AC-M-3 AC-I-8:`, `src/features/settings/SettingsModal.test.tsx::AC-M-3 AC-I-8:`
 - [ ] AC-M-4 Screen reader labels — テストなし
 - [ ] AC-M-5 Reduced motion — テストなし
-- [ ] AC-M-6 Major errorを色だけで表現しない — 実機確認
+- [x] AC-M-6 Major errorを色だけで表現しない — 根拠: `e2e/appearance.spec.ts::AC-M-6:`
 - [x] AC-M-7 Light / Darkの双方でContrast要求を満たす（U-019） — 根拠: `src/ui/tokens/palettes.test.ts::AC-H-6 AC-M-7: %s の全 8 配色で見本と画面が一致し、小さな文字も 4.5:1 以上を満たす`
 - [ ] AC-M-8 TooltipがScreen readerから対象行に紐づいている — テストなし
 
@@ -336,3 +336,56 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-Q-12 Split の編集ペインでもフォーカス・タイプライターが効き、Preview は薄めない。Read では効かない — 根拠: `e2e/focus-modes.spec.ts::AC-Q-12:`
 - [x] AC-Q-13 3 つの設定は再起動後も保たれる — 根拠: `src/services/settings-service/theme.test.ts::切り替えた値は次回起動時にも復元される`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`
 - [x] AC-Q-14 どの切り替えでも文書の内容は変わらない（Dirty にならず、ファイルも変わらない） — 根拠: `e2e/focus-modes.spec.ts::AC-Q-2 AC-Q-4 AC-Q-14:`, `e2e-native/file-io.spec.ts::AC-Q-13 AC-Q-14:`, `src/features/editor/focus-typewriter.test.ts::文書は変えない`
+
+---
+
+## R. 静かさ（IDEA-005）
+
+v0.3.0 以降の機能追加で、静かさが崩れていないことを確かめる基準。機能ごとの節（S・T など）とは別に、版ごとに全体へかける。
+「ふだんの画面」は、Write モード・clean・問題なし・Popover / Palette / Find bar を閉じた状態をいう。
+
+- [ ] AC-R-1 ふだんの画面に常に見えている操作要素（ボタン・入力・リンク）とその並びが、許可した一覧と一致する。新しい常設 UI を足すには一覧の更新（ADR か IMPLEMENTATION-DECISIONS の行）が要る — 未実装
+- [ ] AC-R-2 設定項目の一覧が、許可した一覧と一致する。v0.3.0 で増える設定項目は 0 — 未実装
+- [ ] AC-R-3 v0.3.0 の機能（変更履歴・競合の差分）は、ふだんの画面に何も出さない。版を残す・掃除する・履歴を書けないときも、Toast・banner・点・Status bar の表示が出ない — 未実装
+- [ ] AC-R-4 v0.3.0 の機能の入口は Command Palette・Context Menu・既存の Inline banner の中だけにある（AGENTS.md §4 の 1〜3） — 未実装
+- [ ] AC-R-5 比べる画面を閉じると、開く前と同じ画面（モード・Sidebar の開閉・スクロール位置・カーソル位置）に戻る — 未実装
+- [ ] AC-R-6 `知らせるだけ` の結果（版に戻した・競合を解決した）を Toast で出さず、`.sr-only` の `role="status"` で支援技術にだけ伝える（ADR-036 §2.1 / §2.3） — 未実装
+- [ ] AC-R-7 v0.3.0 で足す色（差分の背景）は全配色の Light / Dark で、その上の文字が 4.5:1 以上あり、Accent を大面積に使わない — 未実装
+- [ ] AC-R-8 v0.3.0 で足す動き（比べる画面の出入りなど）は `prefers-reduced-motion` で止まり、全画面のフェードを使わない — 未実装
+
+---
+
+## S. 変更履歴（ADR-037）
+
+- [ ] AC-S-1 保存に成功したとき、その文書の最新の版から 10 分以上たっていれば版を残す。10 分未満なら残さない。最新の版と同じ内容なら残さない — 未実装
+- [ ] AC-S-2 Quiet が原本を上書きする直前に、ディスクの内容が Quiet 自身の書いたものでなければ（開いたときの内容・外で変更された内容）、間隔に関係なく版として残す — 未実装
+- [ ] AC-S-3 文書の切り替え・閉じる・終了・Rename・Archive の前に、最後に保存した内容が最新の版と違えば版を残す — 未実装
+- [ ] AC-S-4 版は App Data の `history/` にだけ置き、Workspace（原本のフォルダと `.quiet/`）にはファイルを足さない — 未実装
+- [ ] AC-S-5 版はディスクのバイト列のまま残し、戻したあとに保存した原本は BOM と改行コードが版と同じ — 未実装
+- [ ] AC-S-6 30 日・1 文書 100 版・全体 200 MB・1 版 10 MB の上限と、24 時間より古い版の 1 日 1 版への間引きを守る。`external` と `restore` の版は間引かない。掃除で原本と `recovery/` に触れない — 未実装
+- [ ] AC-S-7 Command Palette と Sidebar の行の Context Menu の「変更履歴…」から、版の一覧（いつ・きっかけ・字数の差）を新しい順に開ける。`recovery/discarded/` の退避も「保存されなかった変更（破棄）」として並ぶ — 未実装
+- [ ] AC-S-8 一覧で選んだ版を、Editor の場所で今の内容と比べられる。比べる画面は読み取り専用で、文字を選んでコピーできる — 未実装
+- [ ] AC-S-9 「この版に戻す」を選ぶまで原本は変わらない。選ぶと今の内容を `restore` の版として残してから、版の本文を Editor に 1 回の変更として入れ、通常の autosave で保存する。`Ctrl+Z` で戻す前の本文に戻る — 未実装
+- [ ] AC-S-10 比べる画面で、かたまりごとに「この部分を戻す」を選べ、結果は AC-S-9 と同じ流れで保存される — 未実装
+- [ ] AC-S-11 `conflict` / `missing` / `recovered` / `save_error` の間は「戻す」が無効で、理由が見出しに出る。dirty の間に戻すときは先に保存し、保存に失敗したら戻さない — 未実装
+- [ ] AC-S-12 版を書けない・読めないときも、原本の保存は止まらず、ほかの版と原本に触れない。失敗は一覧の先頭にだけ出る — 未実装
+- [ ] AC-S-13 Quiet の中で Rename・Archive した文書の履歴は、新しいパスで開ける。付け替えに失敗しても旧い履歴は消えない — 未実装
+- [ ] AC-S-14 recovery snapshot の挙動（4 秒の snapshot、正常 save で消す、断っても退避する。ADR-035）は変わらず、snapshot は版にならない — 未実装
+
+---
+
+## T. 競合時の差分表示（ADR-038）
+
+- [ ] AC-T-1 競合の Inline banner の先頭に「差分を見る」があり、Command Palette にも競合の間だけ「差分を見る」が出る。`missing` / `save_error` の banner には無い — 未実装
+- [ ] AC-T-2 差分は、自分の版を基準にした 1 列で、行のかたまりごとに示し、変わった行の中は文字単位で強調する。日本語の 1 文字の違いも示す — 未実装
+- [ ] AC-T-3 違いは背景色に加えて色に頼らない印（`+` / `−` やラベル）でも示す。違いの無い長い範囲は前後 3 行を残して折りたたむ — 未実装
+- [ ] AC-T-4 開いた直後はすべてのかたまりが「自分」。かたまりごとに「自分 / 外部」を、ボタンとキーボード（`Alt+↑` / `Alt+↓`、`Enter`）で切り替えられる。「すべて自分の版」「すべて外部の版」もある — 未実装
+- [ ] AC-T-5 「この内容で決める」を押すまで原本は変わらない。押すと、外部の版を履歴に残してから、選んだ結果を Editor に入れて通常の保存で書く — 未実装
+- [ ] AC-T-6 「自分の変更を残す」と部分的な取り込みでは、上書きの直前に外部の版を履歴に残す。残せなければ上書きせず競合のままにし、その理由と「それでも自分の変更を残す」「コピーを保存…」を banner に出す — 未実装
+- [ ] AC-T-7 「外部の版にする」（「ディスクから再読込」を含む）では、自分の本文を `recovery/discarded/` へ退避し、変更履歴の一覧から取り出せる — 未実装
+- [ ] AC-T-8 比べている間に外部の版が再び変わったら、決めても書かず、差分を作り直して「もう一度選んでください」と出す — 未実装
+- [ ] AC-T-9 「閉じる」は何も決めずに Editor に戻り、競合の banner は残り、autosave は止まったまま — 未実装
+- [ ] AC-T-10 IME の変換中は比べる画面を開かず、変換中・確定直後の文字を失わない。確定か取り消しのあと、同期した本文で開く — 実機確認
+- [ ] AC-T-11 比べている間も未保存の自分の本文は recovery snapshot に書かれ、比べる画面の途中で落ちても次に開くと復元の確認に出る — 未実装
+- [ ] AC-T-12 比べる画面を開いたままの終了・切り替えでは、競合と同じ終了確認が出て、確認なしに閉じない — 未実装
+- [ ] AC-T-13 5 MB の文書でも差分の計算で UI が固まらない（粗い差分を先に出してよい） — 未実装

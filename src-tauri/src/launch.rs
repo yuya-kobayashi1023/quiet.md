@@ -195,8 +195,7 @@ fn pick_delivery_label(focus_order: &[String], live: &[String]) -> Option<String
 }
 
 fn focus(window: &tauri::WebviewWindow) {
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+    crate::window_focus::bring_to_front(window);
 }
 
 #[cfg(test)]

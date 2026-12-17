@@ -139,8 +139,7 @@ pub async fn open_in_new_window(
 
     if let Some(label) = state.window_for_document(&canonical) {
         if let Some(existing) = app.get_webview_window(&label) {
-            let _ = existing.unminimize();
-            let _ = existing.set_focus();
+            crate::window_focus::bring_to_front(&existing);
             return Ok(());
         }
         // Window は閉じられている。登録だけが残っていた。
@@ -224,16 +223,18 @@ pub fn open_window_for(app: &AppHandle, target: &OpenTarget) -> Result<()> {
     // Custom title bar（ADR-010）。main window と同じ見た目にする。
     .decorations(false)
     .shadow(true);
-    // WebView2 は同じ user data folder を共有する Window 間で additional_browser_args が
-    // 一致しないと作成に失敗するため、main window の設定を引き継ぐ（e2e:native 等）。
-    if let Some(args) = app
-        .config()
-        .app
-        .windows
-        .first()
-        .and_then(|w| w.additional_browser_args.as_deref())
-    {
-        builder = builder.additional_browser_args(args);
+    if let Some(main) = app.config().app.windows.first() {
+        // WebView2 は同じ user data folder を共有する Window 間で additional_browser_args が
+        // 一致しないと作成に失敗するため、main window の設定を引き継ぐ（e2e:native 等）。
+        if let Some(args) = main.additional_browser_args.as_deref() {
+            builder = builder.additional_browser_args(args);
+        }
+        // 実アプリの E2E は窓を前面に出さず、作業域の外に置く（AUTO-110）。
+        // 本番の設定は focus も位置も書かない（focus の既定は true）ので、従来どおり前面で開く。
+        builder = builder.focused(main.focus);
+        if let (Some(x), Some(y)) = (main.x, main.y) {
+            builder = builder.position(x, y);
+        }
     }
     builder.build().map_err(|e| NativeError::IoError {
         message: e.to_string(),
