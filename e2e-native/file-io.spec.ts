@@ -91,7 +91,7 @@ for (const action of ["確定", "取消"] as const) {
     const cdp = await app.page.context().newCDPSession(app.page);
     await app.page.clock.install({ time: new Date("2026-12-01T09:00:00") });
     await app.page.clock.pauseAt(new Date("2026-12-01T10:00:00"));
-    // 先行入力の自動保存を完了させ、700ms 経過後の実ファイルが変換前の版であることを確認する。
+    // 先行入力がディスクに届いても、保存応答はまだ WebView2 に届いていないことがある。
     await app.page.keyboard.type("!");
     await cdp.send("Input.imeSetComposition", { text: "にほん", selectionStart: 3, selectionEnd: 3 });
     await expect(app.editor).toContainText("!にほん");
@@ -105,12 +105,22 @@ for (const action of ["確定", "取消"] as const) {
     } else {
       await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
     }
-    await app.page.clock.runFor(1_000);
-    await expect(app.dirtyDot).toHaveCount(0);
-    await expect(app.page.getByRole("alert")).toHaveCount(0);
+    // 未保存印は saving 中も出る。確定後に先行保存の応答が届くと、その時点から
+    // 700ms 後に再予約されるため、完了を待つ間も仮想時計を進める。
+    const expectSaved = async (text: string) => {
+      await expect.poll(async () => {
+        await app.page.clock.runFor(1_000);
+        return app.dirtyDot.count();
+      }, { timeout: 5_000 }).toBe(0);
+      await expect(app.page.getByRole("alert")).toHaveCount(0);
+      expect(await read(file)).toBe(text);
+    };
     const suffix = action === "確定" ? "!日本" : "!";
+    await expectSaved(original + suffix);
     await expect(app.editor.locator(".cm-line").last()).toHaveText(suffix);
-    expect(await read(file)).toBe(original + suffix);
+    // 取消でも次の入力が保存され、変換途中の文字が復活しない。
+    await app.page.keyboard.type("?");
+    await expectSaved(original + suffix + "?");
   });
 }
 
