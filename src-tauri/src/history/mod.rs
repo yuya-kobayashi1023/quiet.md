@@ -263,7 +263,7 @@ pub fn record(
 ///
 /// 1. 最後の版から `keep_ms` より古い版
 /// 2. 今から `thin_after_ms` より古い版は、UTC の 1 日ごとにその日の最後の版だけ残す。
-///    `external` と `restore` は間引かない（数にも入れない）
+///    `external` と `restore` は間引かない（その日の 1 版の選び方に関わらない。件数の上限には入る）
 /// 3. 残りが `max_versions_per_document` を超える分を古いものから
 pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usize> {
     let Some(latest) = versions.iter().map(|v| v.at).max() else {
