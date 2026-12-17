@@ -88,9 +88,9 @@ interface Running {
 type NativeSession = Pick<NativeFixtures, "app" | "windows" | "crashAndRelaunch" | "restart" | "openExternally">;
 
 /** Quiet を起動して Window へつなぎ、Sidebar の一覧が出るまで待つ。 */
-async function launch(workspace: string | null, log: string[]): Promise<Running> {
+async function launch(workspace: string, log: string[], target: string | null = workspace): Promise<Running> {
   await waitForPortClosed(CDP_PORT);
-  const child: ChildProcess = spawn(EXE, workspace ? [workspace] : [], { stdio: ["ignore", "pipe", "pipe"] });
+  const child: ChildProcess = spawn(EXE, target ? [target] : [], { stdio: ["ignore", "pipe", "pipe"] });
   let exit: string | null = null;
   child.on("exit", (code, signal) => {
     exit = `code=${code} signal=${signal}`;
@@ -104,6 +104,9 @@ async function launch(workspace: string | null, log: string[]): Promise<Running>
     running.browser = await connect(CDP_PORT, () => exit, { pid: child.pid });
     const page = await appPage(running.browser, CDP_PORT, () => exit);
     running.app = new QuietApp(page);
+    // 設定の復元前にも Rail は描画される。開閉を操作する前に、設定読込後に開く
+    // 起動先（引数なしの再起動では前回の Workspace）が現在位置に現れるまで待つ。
+    await expect(running.app.breadcrumb).toContainText(path.basename(target ?? workspace), { timeout: 30_000 });
     // Workspace を指定して起動したときは、文書を開かずに一覧だけが出る。
     // 初回は Rail に畳まれている（ADR-030）。起動し直したときは前回の開閉を引き継ぐ。
     const expand = page.getByRole("button", { name: "サイドバーを開く" });
@@ -209,7 +212,7 @@ export const test = base.extend<NativeFixtures & { _session: NativeSession }>({
         }
         logs.push(`--- ${exit} & restart ---\n`);
         await prepare?.();
-        running = await launch(target ?? null, logs);
+        running = await launch(workspace, logs, target ?? null);
         return running.app;
       };
       const openExternally = async (target: string) => {

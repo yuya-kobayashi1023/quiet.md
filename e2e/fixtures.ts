@@ -132,12 +132,33 @@ export class QuietApp {
     await this.page.keyboard.press("Control+End");
   }
 
+  /** 設定画面で自動保存を切り替え、変更前後の状態を確認する。 */
+  async setAutosave(enabled: boolean): Promise<void> {
+    await this.page.getByRole("button", { name: "設定" }).click();
+    const toggle = this.page.getByRole("switch", { name: "自動保存" });
+    await expect(toggle).toHaveAttribute("aria-checked", String(!enabled));
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", String(enabled));
+    await this.page.keyboard.press("Escape");
+    await expect(toggle).toHaveCount(0);
+  }
+
   /** 本文の内容を置き換える。 */
   async replaceBody(text: string): Promise<void> {
     await this.editor.click();
     await this.page.keyboard.press("Control+A");
     await this.page.keyboard.insertText(text);
   }
+}
+
+/** ブラウザ版の保存先で書き込みエラーを再現する。null で解除する。 */
+export async function setSaveError(page: Page, code: string | null): Promise<void> {
+  await page.evaluate((value) => {
+    const { __quietFallback } = window as unknown as {
+      __quietFallback: { setSaveError: (code: string | null) => void };
+    };
+    __quietFallback.setSaveError(value);
+  }, code);
 }
 
 export const test = base.extend<{ app: QuietApp }>({

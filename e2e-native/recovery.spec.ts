@@ -32,18 +32,8 @@ async function discardedSnapshots(appData: string): Promise<string[]> {
   return Promise.all(names.map((name) => read(path.join(dir, name))));
 }
 
-async function setAutosave(app: QuietApp, enabled: boolean): Promise<void> {
-  await app.page.getByRole("button", { name: "設定" }).click();
-  const toggle = app.page.getByRole("switch", { name: "自動保存" });
-  await expect(toggle).toHaveAttribute("aria-checked", String(!enabled));
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", String(enabled));
-  await app.page.keyboard.press("Escape");
-  await expect(toggle).toHaveCount(0);
-}
-
 async function writeUnsavedText(app: QuietApp, appData: string): Promise<void> {
-  await setAutosave(app, false);
+  await app.setAutosave(false);
   await app.openNote("note.md");
   await app.focusEditorEnd();
   await app.page.keyboard.type(UNSAVED);
@@ -161,7 +151,7 @@ test("AC-O-1 AC-O-2: クラッシュ後に開くと未保存の本文を復元�
   expect(await read(file)).toBe(ORIGINAL);
 
   // 自動保存を有効にして入力し、700ms を過ぎて 4 秒ごとの snapshot に反映されるまで待つ。
-  await setAutosave(next, true);
+  await next.setAutosave(true);
   await next.focusEditorEnd();
   const extra = " edited before choosing";
   await next.page.keyboard.type(extra);

@@ -76,7 +76,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 ## C. Editor
 
 - [x] AC-C-1 Markdownを編集できる — 根拠: `e2e/workspace-and-save.spec.ts::AC-B-10 AC-C-1:`
-- [ ] AC-C-2 IME日本語入力で文字欠落しない — 実機確認（本物の Microsoft IME の変換候補と確定は OS の IME が扱い、CDP から操作できない。合成入力での検査は #74。実機での確認は IMPLEMENTATION-DECISIONS.md の検証状況を見る）
+- [ ] AC-C-2 IME日本語入力で文字欠落しない — 実機確認（本物の Microsoft IME の変換候補と確定は OS の IME が扱い、CDP から操作できない。合成入力は #74 の `e2e-native/file-io.spec.ts::AC-C-2 AC-J-3: 合成 IME` で検査する。実機確認は test-strategy.md §5 と IMPLEMENTATION-DECISIONS.md の検証状況を見る）
 - [x] AC-C-3 Undo / Redo — 根拠: `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
 - [ ] AC-C-4 Selection — テストなし
 - [ ] AC-C-5 Copy / Paste — テストなし（貼り付けは単体テストあり、コピーが無い）
@@ -212,12 +212,12 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 
 - [x] AC-J-1 EditでDirty — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
 - [x] AC-J-2 Dirty dotが出る — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`
-- [x] AC-J-3 Autosave成功で消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`
-- [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`
+- [x] AC-J-3 Autosave成功で消える — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-1 AC-J-2 AC-J-3`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `e2e-native/file-io.spec.ts::AC-C-2 AC-J-3: 合成 IME`
+- [x] AC-J-4 `Ctrl/Cmd+S`で即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-4 AC-B-11:`, `e2e-native/file-io.spec.ts::AC-J-4: 自動保存オフでも`
 - [x] AC-J-5 Atomic write — 根拠: `src-tauri/src/filesystem/atomic.rs::fn leaves_no_temp_file_behind`, `src-tauri/src/filesystem/atomic.rs::fn overwrites_existing_file`
-- [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`
-- [x] AC-J-7 Save failureを明示通知 — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-7:`
-- [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 退避中に始まった IME 入力を失わない`
+- [x] AC-J-6 Save failureでDirty contentを保持 — 根拠: `src/services/document-service/document-service.test.ts::AC-J: 保存に失敗したら切替も終了もせず、再試行まで本文を保持する`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`
+- [x] AC-J-7 Save failureを明示通知 — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-7:`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`
+- [x] AC-J-8 Window close時に保存安全性を確認 — 根拠: `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`, `src/features/shell/use-document-close.test.tsx::AC-J: 保存失敗時は、退避のキャンセル・失敗・終了の取り消しで変更を失わない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じた本文を再オープンで復元しない`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 破棄して閉じる退避中に定期書込が発火`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 終了しなかったときは版照会完了後も最新の復元候補を残す`, `src/services/document-service/recovery.test.ts::AC-J-8 AC-O-1: 退避中に始まった IME 入力を失わない`, `e2e-native/file-io.spec.ts::AC-J-6 AC-J-7 AC-J-8:`
 - [x] AC-J-9 保存時にline endingを変換しない（LF / CRLFを保持） — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_crlf_on_roundtrip`
 - [x] AC-J-10 保存時にUTF-8 BOMの有無を保持 — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`, `src-tauri/src/filesystem/mod.rs::fn keeps_bom`
 - [x] AC-J-11 保存時に本文を無条件で再整形しない — 根拠: `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11:`

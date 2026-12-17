@@ -17,6 +17,7 @@
 | `codemirror-ime-compose.md` | CodeMirror 6 と IME の compose（変換中の同期の抑止と確定時の同期。#58 / #71） |
 | `webview2-e2e-cdp.md` | Windows の WebView2 実アプリ E2E と CDP ポート |
 | `e2e-native-without-stealing-focus.md` | 実アプリの E2E を、使っている画面のフォーカスを奪わずに回す（#82） |
+| `manual-save-e2e.md` | Ctrl+S と自動保存を切り分け、保存先の内容を確かめる（#74） |
 | `recovery-snapshot-queue.md` | recovery snapshot の書き込みキュー、「補助機能は主機能を止めない」、控えの元の版（`base`）（#65 / #69 / #89） |
 | `ruleset-up-to-date-and-id-collision.md` | ruleset の up-to-date 必須と、並行 PR での台帳 ID（G-NNN / AUTO-NNN）の衝突 |
 | `msvc-linker-cargo-test.md` | MSVC リンカが無い環境では `cargo test` が CI でしか動かないこと |
