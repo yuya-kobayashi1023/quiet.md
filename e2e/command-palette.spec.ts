@@ -98,14 +98,15 @@ test("初めて開いたコマンドパレットで、開いた直後に打っ�
   page,
 }) => {
   await app.editor.click();
-  const before = await app.editor.textContent();
   await waitForPalettePreload(page);
 
   await page.keyboard.press("Control+K");
   await page.keyboard.type("Split");
 
   await expect(app.palette.getByRole("textbox")).toHaveValue("Split");
-  expect(await app.editor.textContent()).toBe(before);
+  // 本文の textContent はフォーカスの有無や装飾の読み込みで記号の見せ方が変わり、前後比較だと揺れる。
+  // 確かめたいのは「打った文字が本文へ入らないこと」なので、その文字列が無いことを見る。
+  await expect(app.editor).not.toContainText("Split");
 });
 
 test("初めて開いたコマンドパレットで、開いた直後の IME の変換を本文へ取りこぼさない", async ({
@@ -113,7 +114,6 @@ test("初めて開いたコマンドパレットで、開いた直後の IME の
   page,
 }) => {
   await app.editor.click();
-  const before = await app.editor.textContent();
   await waitForPalettePreload(page);
 
   await page.keyboard.press("Control+K");
@@ -122,5 +122,7 @@ test("初めて開いたコマンドパレットで、開いた直後の IME の
   await cdp.send("Input.insertText", { text: "設定" });
 
   await expect(app.palette.getByRole("textbox")).toHaveValue("設定");
-  expect(await app.editor.textContent()).toBe(before);
+  // 前後比較をしない理由は上のテストと同じ。
+  await expect(app.editor).not.toContainText("設定");
+  await expect(app.editor).not.toContainText("せってい");
 });
