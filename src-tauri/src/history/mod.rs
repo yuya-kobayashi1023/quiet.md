@@ -15,7 +15,8 @@
 //! - 時刻は `Clock` で注入する。純粋な判定（`plan_removals`）はファイルに触れずに試せる
 //! - `history/` の下で触る（掃除で消す）のは、鍵の名前（blake3 の 16 進 64 桁）の本物のディレクトリだけ。
 //!   利用者が置いたフォルダ・ジャンクション・シンボリックリンクはたどらない
-//! - 全体の容量の上限は保存の command の外（専用の thread）で当てる。保存は待たない
+//! - 版を書いたあとの文書ごとの掃除と全体の容量の上限は、保存の command の外（専用の thread）で行う。
+//!   保存は待たない。版を書くことだけは上書きより前に済んでいる必要があるので command の中で行う
 
 use crate::errors::{NativeError, Result};
 use crate::filesystem::{atomic, hash_bytes};
@@ -255,8 +256,9 @@ fn write_owner(dir: &Path, doc: &Path) -> Result<()> {
 /// - `Save` だけは最新の版から `save_interval_ms` たっていなければ残さない
 /// - `max_version_bytes` を超える本文は残さない
 ///
-/// 書いたあと、その文書を掃除する（残した版はその掃除で消さない）。全体の容量の上限はここでは当てない
-/// （`enforce_total_size`。`History` は保存の command の外で当てる）。
+/// 書いたあと、その文書を `prune_recent` で掃除する（残した版はその掃除で消さない）。全体の容量の上限は
+/// ここでは当てない（`enforce_total_size`）。`History` は版を書くところまでを command の中で行い、
+/// 掃除と全体の上限は専用の thread で行う（`write_version`）。
 ///
 /// `Recorded` を返すのは、掃除のあとも版のファイルが残っているときだけ。
 pub fn record(
@@ -271,11 +273,33 @@ pub fn record(
 }
 
 /// `record` に、このプロセスで同じ文書の版を最後に残してからの経過（単調時計のミリ秒）を足したもの。
+pub fn record_with(
+    root: &Path,
+    doc: &Path,
+    bytes: &[u8],
+    trigger: Trigger,
+    now: u64,
+    since_last: Option<u64>,
+    limits: &Limits,
+) -> Result<Outcome> {
+    let outcome = write_version(root, doc, bytes, trigger, now, since_last, limits)?;
+    if let Outcome::Recorded(file) = &outcome {
+        prune_recent(&document_dir(root, doc), now, limits, &[file.as_path()]);
+        if !file.is_file() {
+            return Err(NativeError::IoError {
+                message: format!("残した版が掃除で消えました: {}", file.display()),
+            });
+        }
+    }
+    Ok(outcome)
+}
+
+/// 版を書くところまで（掃除はしない）。上書きの前に版が残っている必要があるので、command の中で行う。
 ///
 /// 時計が最新の版より前に戻っているとき、版の時刻は最新の版の直後（+1 ms）にする。文書の中の順序を保ち、
 /// 新しい版が「最後の版から 30 日」「1 日 1 版」「件数」の上限で消されないようにするため。
 /// そのとき `Save` の間隔は壁時計では測れないので `since_last` で測る（無ければ残す）。
-pub fn record_with(
+pub fn write_version(
     root: &Path,
     doc: &Path,
     bytes: &[u8],
@@ -320,13 +344,6 @@ pub fn record_with(
     write_owner(&dir, doc)?;
     let file = dir.join(version_name(at, trigger, &hash));
     atomic::write_atomic(&file, bytes)?;
-
-    prune_document_protecting(&dir, now, limits, Some(&file));
-    if !file.is_file() {
-        return Err(NativeError::IoError {
-            message: format!("残した版が掃除で消えました: {}", file.display()),
-        });
-    }
     Ok(Outcome::Recorded(file))
 }
 
@@ -336,32 +353,39 @@ pub fn record_with(
 
 /// 1 文書の版（古い順）から、消すものの添字を返す。ファイルには触れない。
 ///
-/// 1. 最後の版から `keep_ms` より古い版
+/// 1. 最後の版から `keep_ms` より古い版（`by_period` のときだけ）。最後の版が `now` より先なら `now` から測る
 /// 2. 今から `thin_after_ms` より古い版は、UTC の 1 日ごとにその日の最後の版だけ残す。
 ///    `external` と `restore` は間引かない（その日の 1 版の選び方に関わらない。件数の上限には入る）
 /// 3. 残りが `max_versions_per_document` を超える分を古いものから
 pub fn plan_removals(versions: &[Version], now: u64, limits: &Limits) -> Vec<usize> {
-    plan_removals_protecting(versions, now, limits, None)
+    plan_removals_protecting(versions, now, limits, &[], true)
 }
 
 /// `plan_removals` で、添字 `protect` の版（今残したばかりの版）だけはどの規則でも消さない。
 /// 件数の上限は、その版を数に入れたうえでほかの古い版から消す。
+///
+/// 「最後の版から 30 日」（`by_period`）は起動後の全体の掃除でだけ当てる。版を書いたあとに当てると、
+/// 時計が 30 日より先へ進んだまま保存した 1 回で、その版が最後の版になり、過去の版がすべて消える。
+/// 起動時の掃除では、先の時刻の版を基準にしない（`now` で頭を抑える）。
 pub fn plan_removals_protecting(
     versions: &[Version],
     now: u64,
     limits: &Limits,
-    protect: Option<usize>,
+    protect: &[usize],
+    by_period: bool,
 ) -> Vec<usize> {
     let Some(latest) = versions.iter().map(|v| v.at).max() else {
         return Vec::new();
     };
-    let protected = |i: usize| protect == Some(i);
+    let protected = |i: usize| protect.contains(&i);
     let mut remove = vec![false; versions.len()];
 
-    let oldest_kept = latest.saturating_sub(limits.keep_ms);
-    for (i, v) in versions.iter().enumerate() {
-        if v.at < oldest_kept && !protected(i) {
-            remove[i] = true;
+    if by_period {
+        let oldest_kept = latest.min(now).saturating_sub(limits.keep_ms);
+        for (i, v) in versions.iter().enumerate() {
+            if v.at < oldest_kept && !protected(i) {
+                remove[i] = true;
+            }
         }
     }
 
@@ -398,18 +422,26 @@ pub fn plan_removals_protecting(
     (0..versions.len()).filter(|&i| remove[i]).collect()
 }
 
-/// その文書の版を掃除する。版が 1 つも残らなければディレクトリごと消す。
+/// その文書の版を、すべての規則（「最後の版から 30 日」を含む）で掃除する。起動後の全体の掃除で使う。
+/// 版が 1 つも残らなければディレクトリごと消す。
 pub fn prune_document(dir: &Path, now: u64, limits: &Limits) {
-    prune_document_protecting(dir, now, limits, None);
+    prune_document_with(dir, now, limits, &[], true);
 }
 
-fn prune_document_protecting(dir: &Path, now: u64, limits: &Limits, protect: Option<&Path>) {
+/// 版を書いたあと・付け替えたあとの掃除。間引きと件数の上限だけを当て、`protect` の版は消さない。
+pub fn prune_recent(dir: &Path, now: u64, limits: &Limits, protect: &[&Path]) {
+    prune_document_with(dir, now, limits, protect, false);
+}
+
+fn prune_document_with(dir: &Path, now: u64, limits: &Limits, protect: &[&Path], by_period: bool) {
     if !is_key_dir(dir) {
         return;
     }
     let versions = list_versions(dir);
-    let protect = protect.and_then(|p| versions.iter().position(|v| v.file == p));
-    for i in plan_removals_protecting(&versions, now, limits, protect) {
+    let protect: Vec<usize> = (0..versions.len())
+        .filter(|&i| protect.contains(&versions[i].file.as_path()))
+        .collect();
+    for i in plan_removals_protecting(&versions, now, limits, &protect, by_period) {
         remove_version(&versions[i].file);
     }
     remove_if_no_versions(dir);
@@ -586,7 +618,7 @@ pub fn relocate(root: &Path, from: &Path, to: &Path, now: u64, limits: &Limits) 
         }
         remove_if_no_versions(&source);
     }
-    prune_document(&target, now, limits);
+    prune_recent(&target, now, limits, &[]);
     Ok(())
 }
 
@@ -603,10 +635,14 @@ fn system_clock() -> u64 {
         .unwrap_or(0)
 }
 
-/// 全体の容量の上限を当てる thread への依頼。
+/// 掃除の thread への依頼。
 enum Job {
-    /// 上限を当てる。今残したばかりの版は消さない。
-    EnforceTotal { root: PathBuf, protect: PathBuf },
+    /// 版を残した文書を掃除し（`prune_recent`）、全体の容量の上限を当てる。残した版 `file` は消さない。
+    Prune {
+        root: PathBuf,
+        file: PathBuf,
+        now: u64,
+    },
     /// それまでの依頼が済んだら知らせる（テスト用）。
     Barrier(mpsc::Sender<()>),
 }
@@ -623,7 +659,7 @@ pub struct History {
     io: Arc<Mutex<()>>,
     /// このプロセスで文書の版を最後に残した時点（単調時計）。時計が戻ったときの間隔に使う。
     recorded: Mutex<HashMap<PathBuf, Instant>>,
-    /// 全体の容量の上限を当てる thread。最初の版を残したときに作る。
+    /// 文書ごとの掃除と全体の容量の上限を当てる thread。最初の版を残したときに作る。
     maintenance: Mutex<Option<mpsc::Sender<Job>>>,
 }
 
@@ -650,13 +686,13 @@ impl History {
         }
     }
 
-    /// 全体の容量の上限を、保存の command の外で当てる（ADR-037 §3「UI thread の外」）。
+    /// 版を残した文書の掃除と全体の容量の上限を、保存の command の外で行う（ADR-037 §3「UI thread の外」）。
     /// 続けて届いた依頼はまとめて 1 回にする。
-    fn schedule_total(&self, root: PathBuf, protect: PathBuf) {
+    fn schedule_prune(&self, root: PathBuf, file: PathBuf, now: u64) {
         let Ok(mut slot) = self.maintenance.lock() else {
             return;
         };
-        let mut job = Job::EnforceTotal { root, protect };
+        let mut job = Job::Prune { root, file, now };
         if let Some(tx) = slot.as_ref() {
             match tx.send(job) {
                 Ok(()) => return,
@@ -665,16 +701,17 @@ impl History {
             }
         }
         let (tx, rx) = mpsc::channel::<Job>();
-        let max = self.limits.max_total_bytes;
+        let limits = self.limits;
+        let io = Arc::clone(&self.io);
         let spawned = std::thread::Builder::new()
             .name("quiet-history".into())
-            .spawn(move || maintenance_loop(rx, max));
+            .spawn(move || maintenance_loop(rx, limits, io));
         if spawned.is_ok() && tx.send(job).is_ok() {
             *slot = Some(tx);
         }
     }
 
-    /// それまでに頼んだ容量の上限が当て終わるまで待つ（テスト用）。
+    /// それまでに頼んだ掃除と容量の上限が済むまで待つ（テスト用）。
     pub fn wait_for_maintenance(&self) {
         let tx = self.maintenance.lock().ok().and_then(|s| s.clone());
         if let Some(tx) = tx {
@@ -715,7 +752,7 @@ impl History {
             .and_then(|r| r.get(doc).map(|t| t.elapsed().as_millis() as u64));
         let result = {
             let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
-            record_with(&root, doc, bytes, trigger, now, since_last, &self.limits)
+            write_version(&root, doc, bytes, trigger, now, since_last, &self.limits)
         };
         match result {
             Ok(outcome) => {
@@ -723,7 +760,7 @@ impl History {
                     if let Ok(mut recorded) = self.recorded.lock() {
                         recorded.insert(doc.to_path_buf(), Instant::now());
                     }
-                    self.schedule_total(root, file.clone());
+                    self.schedule_prune(root, file.clone(), now);
                 }
                 Some(outcome)
             }
@@ -810,21 +847,36 @@ impl History {
     }
 }
 
-fn maintenance_loop(rx: mpsc::Receiver<Job>, max_total_bytes: u64) {
+fn maintenance_loop(rx: mpsc::Receiver<Job>, limits: Limits, io: Arc<Mutex<()>>) {
     while let Ok(first) = rx.recv() {
-        // 続けて届いた依頼は 1 回にまとめ、最後に残した版を消さない。
-        let mut latest: Option<(PathBuf, PathBuf)> = None;
+        // 続けて届いた依頼は 1 回にまとめる。まとめた依頼で残した版はどれも消さない。
+        let mut root: Option<PathBuf> = None;
+        let mut by_dir: HashMap<PathBuf, (u64, Vec<PathBuf>)> = HashMap::new();
         let mut barriers = Vec::new();
         let mut job = Some(first);
         while let Some(j) = job.take() {
             match j {
-                Job::EnforceTotal { root, protect } => latest = Some((root, protect)),
+                Job::Prune { root: r, file, now } => {
+                    if let Some(dir) = file.parent() {
+                        let entry = by_dir.entry(dir.to_path_buf()).or_insert((now, Vec::new()));
+                        entry.0 = entry.0.max(now);
+                        entry.1.push(file);
+                    }
+                    root = Some(r);
+                }
                 Job::Barrier(done) => barriers.push(done),
             }
             job = rx.try_recv().ok();
         }
-        if let Some((root, file)) = latest {
-            enforce_total_size(&root, max_total_bytes, &HashSet::from([file]));
+        let mut protect = HashSet::new();
+        for (dir, (now, files)) in by_dir {
+            let _guard = io.lock().unwrap_or_else(|e| e.into_inner());
+            let keep: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            prune_recent(&dir, now, &limits, &keep);
+            protect.extend(files);
+        }
+        if let Some(root) = root {
+            enforce_total_size(&root, limits.max_total_bytes, &protect);
         }
         for done in barriers {
             let _ = done.send(());
@@ -1286,6 +1338,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// 時計が 31 日以上先へ進んだまま保存しても、過去の版は消えない（「最後の版から 30 日」は版を書いた
+    /// あとには当てない）。時計を戻したあとの起動時の掃除でも、先の時刻の版を基準にして消さない。
+    #[test]
+    fn clock_moved_forward_does_not_drop_past_versions() {
+        let root = temp_dir("clock-forward");
+        // 先へ進んだ時計では、それまでの版は 24 時間より古く見えて 1 日 1 版に間引かれる。
+        // ここで確かめるのは 30 日の規則なので、版を別々の日に置く。
+        let (clock_handle, clock) = FakeClock::new(T0 - 2 * DAY);
+        let history = History::new(root.clone(), clock, Limits::DEFAULT);
+        let writes = SelfWrites::default();
+        let doc = Path::new("C:/notes/a.md");
+
+        history.before_overwrite(doc, b"opened", &writes);
+        clock_handle.set(T0 - DAY);
+        history.after_save(doc, b"v1");
+        writes.record(doc, &hash_bytes(b"v1"));
+        clock_handle.set(T0);
+        history.before_overwrite(doc, b"theirs", &writes);
+
+        let ahead = T0 + 40 * DAY;
+        for (i, bytes) in [&b"v2"[..], &b"v3"[..]].into_iter().enumerate() {
+            clock_handle.set(ahead + i as u64 * 10 * MINUTE);
+            history.after_save(doc, bytes);
+        }
+        history.wait_for_maintenance();
+        let dir = document_dir(&root, doc);
+        let contents = |dir: &Path| -> Vec<Vec<u8>> {
+            list_versions(dir)
+                .iter()
+                .map(|v| std::fs::read(&v.file).unwrap())
+                .collect()
+        };
+        let all = vec![
+            b"opened".to_vec(),
+            b"v1".to_vec(),
+            b"theirs".to_vec(),
+            b"v2".to_vec(),
+            b"v3".to_vec(),
+        ];
+        assert_eq!(contents(&dir), all);
+
+        // 時計を戻して起動したときの掃除。原本が無いと持ち主のいない履歴になるので、原本を置く。
+        let workspace = temp_dir("clock-forward-doc");
+        let owned = workspace.join("a.md");
+        std::fs::write(&owned, b"v3").unwrap();
+        history.relocate(doc, &owned);
+        clock_handle.set(T0 + 2 * MINUTE);
+        history.prune_all();
+        assert_eq!(contents(&document_dir(&root, &owned)), all);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    /// 起動時の「最後の版から 30 日」は、最後の版が今より先なら今から測る。
+    #[test]
+    fn period_is_measured_from_now_when_the_latest_version_is_in_the_future() {
+        let now = T0 + 40 * DAY;
+        let versions = vec![
+            version(now - 31 * DAY, Trigger::External),
+            version(now - 29 * DAY, Trigger::External),
+            version(now + 60 * DAY, Trigger::Save),
+        ];
+        assert_eq!(
+            kept(&versions, now, &Limits::DEFAULT),
+            vec![now - 29 * DAY, now + 60 * DAY]
+        );
+    }
+
     /// 時計が戻っている間の `Save` の間隔は、このプロセスの単調時計で測る（autosave ごとに版を作らない）。
     #[test]
     fn clock_moved_back_spaces_save_versions_by_monotonic_time() {
@@ -1340,7 +1460,7 @@ mod tests {
             version(T0 + 1, Trigger::Save),
             version(T0 + 2, Trigger::Save),
         ];
-        let removed = plan_removals_protecting(&versions, T0 + 2, &limits, Some(0));
+        let removed = plan_removals_protecting(&versions, T0 + 2, &limits, &[0], true);
         assert_eq!(removed, vec![1]);
     }
 
