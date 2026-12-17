@@ -348,10 +348,10 @@ v0.3.0 以降の機能追加で、静かさが崩れていないことを確か�
 - [ ] AC-R-2 設定項目の一覧が、許可した一覧と一致する。v0.3.0 で増える設定項目は 0 — 未実装
 - [ ] AC-R-3 v0.3.0 の機能（変更履歴・競合の差分）は、ふだんの画面に何も出さない。版を残す・掃除する・履歴を書けないときも、Toast・banner・点・Status bar の表示が出ない — 未実装
 - [ ] AC-R-4 v0.3.0 の機能の入口は Command Palette・Context Menu・既存の Inline banner の中だけにある（AGENTS.md §4 の 1〜3） — 未実装
-- [ ] AC-R-5 比べる画面を閉じると、開く前と同じ画面（モード・Sidebar の開閉・スクロール位置・カーソル位置）に戻る — 未実装
+- [x] AC-R-5 比べる画面を閉じると、開く前と同じ画面（モード・Sidebar の開閉・スクロール位置・カーソル位置）に戻る — 根拠: `e2e/compare-view.spec.ts::AC-R-5:`, `src/features/compare/CompareView.test.tsx::AC-R-5:`
 - [ ] AC-R-6 `知らせるだけ` の結果（版に戻した・競合を解決した）を Toast で出さず、`.sr-only` の `role="status"` で支援技術にだけ伝える（ADR-036 §2.1 / §2.3） — 未実装
 - [x] AC-R-7 v0.3.0 で足す色（差分の背景）は全配色の Light / Dark で、その上の文字が 4.5:1 以上あり、Accent を大面積に使わない — 根拠: `src/ui/tokens/palettes.test.ts::AC-R-7:`
-- [ ] AC-R-8 v0.3.0 で足す動き（比べる画面の出入りなど）は `prefers-reduced-motion` で止まり、全画面のフェードを使わない — 未実装
+- [x] AC-R-8 v0.3.0 で足す動き（比べる画面の出入りなど）は `prefers-reduced-motion` で止まり、全画面のフェードを使わない — 根拠: `e2e/compare-view.spec.ts::AC-R-8:`
 
 ---
 
