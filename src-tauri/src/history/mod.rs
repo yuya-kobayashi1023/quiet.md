@@ -250,7 +250,8 @@ fn write_owner(dir: &Path, doc: &Path) -> Result<()> {
 
 /// 版を 1 つ残す（ADR-037 §1）。
 ///
-/// - 最新の版と同じ内容なら残さない（きっかけを問わない）
+/// - 最新の版と同じ内容（バイト列で比べる）なら残さない。ただし `external` と `restore` は重複でも残す
+///   （外部の版・戻す前の内容の控えを、間引かれうるほかの版に頼らないため。ADR-037 §1 の 1・4）
 /// - `Save` だけは最新の版から `save_interval_ms` たっていなければ残さない
 /// - `max_version_bytes` を超える本文は残さない
 ///
@@ -297,7 +298,8 @@ pub fn record_with(
     let versions = list_versions(&dir);
     let mut at = now;
     if let Some(latest) = versions.last() {
-        if latest.hash_prefix == hash[..HASH_PREFIX]
+        if !trigger.is_never_thinned()
+            && latest.hash_prefix == hash[..HASH_PREFIX]
             && std::fs::read(&latest.file).is_ok_and(|b| b == bytes)
         {
             return Ok(Outcome::Unchanged);
@@ -929,6 +931,59 @@ mod tests {
             ]
         );
         assert_eq!(owner_of(&document_dir(&root, doc)).unwrap(), doc);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// AC-S-6: external と restore は最新の版と同じ内容（重複）でも残し、間引かない。open は重複なら残さない。
+    /// 再現: 外のツールが原本を最新の save 版と同じ内容に戻す →「自分の変更を残す」→ その日のうちに保存を続ける
+    /// → 24 時間後の間引きのあとも、外部の版が external として残っている。
+    #[test]
+    fn ac_s_6_external_and_restore_are_kept_even_when_duplicate() {
+        let root = temp_dir("duplicate-external");
+        let doc = Path::new("C:/notes/a.md");
+        let limits = Limits::DEFAULT;
+        let day = (T0 / DAY) * DAY;
+        record(&root, doc, b"A", Trigger::Save, day + MINUTE, &limits).unwrap();
+        assert_eq!(
+            record(&root, doc, b"A", Trigger::Open, day + 2 * MINUTE, &limits).unwrap(),
+            Outcome::Unchanged
+        );
+        let Outcome::Recorded(external) = record(
+            &root,
+            doc,
+            b"A",
+            Trigger::External,
+            day + 3 * MINUTE,
+            &limits,
+        )
+        .unwrap() else {
+            panic!("duplicate external was not kept");
+        };
+        record(&root, doc, b"B", Trigger::Save, day + 20 * MINUTE, &limits).unwrap();
+        let Outcome::Recorded(restore) = record(
+            &root,
+            doc,
+            b"B",
+            Trigger::Restore,
+            day + 21 * MINUTE,
+            &limits,
+        )
+        .unwrap() else {
+            panic!("duplicate restore was not kept");
+        };
+        record(&root, doc, b"C", Trigger::Save, day + 40 * MINUTE, &limits).unwrap();
+
+        // 24 時間より後の掃除（その日は 1 版に間引かれる）。
+        prune_document(&document_dir(&root, doc), day + 2 * DAY, &limits);
+
+        let kept: Vec<_> = list_versions(&document_dir(&root, doc))
+            .into_iter()
+            .map(|v| v.file)
+            .collect();
+        assert!(kept.contains(&external));
+        assert!(kept.contains(&restore));
+        assert_eq!(std::fs::read(&external).unwrap(), b"A");
+        assert_eq!(kept.len(), 3);
         let _ = std::fs::remove_dir_all(root);
     }
 
