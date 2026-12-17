@@ -78,6 +78,7 @@ import {
   type FocusToggle,
 } from "@/features/shell/focus-toggles";
 import "@/ui/global.css";
+import type { CompareViewProps } from "@/features/compare/CompareView";
 import "@/ui/components/context-menu.css";
 
 const loadPreview = () => import("@/features/preview/Preview");
@@ -114,6 +115,8 @@ const SettingsModal = lazy(() =>
 const CommandPalette = lazy(() =>
   import("@/features/command-palette/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
+// 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
+const CompareView = lazy(() => import("@/features/compare/CompareView"));
 const FindBar = lazy(() =>
   import("@/features/search/FindBar").then((m) => ({ default: m.FindBar })),
 );
@@ -202,6 +205,9 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
+  // 比べる画面。入口（競合の banner・Palette）は PR5 / PR6。開発時だけ E2E から直接開ける。
+  const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
+  if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
   const [searchAllOpen, setSearchAllOpen] = useState(false);
   /** Search All から飛んできた行き先。文書を開いた後に消費する。 */
   const [pendingHit, setPendingHit] = useState<SearchHit | null>(null);
@@ -1847,6 +1853,11 @@ export function App() {
                     </Suspense>
                   ) : null}
                 </section>
+                {compare && (
+                  <Suspense>
+                    <CompareView {...compare} onClose={() => setCompare(null)} />
+                  </Suspense>
+                )}
               </>
             ) : (
               <div className="empty-state">
