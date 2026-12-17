@@ -22,3 +22,4 @@
 | `msvc-linker-cargo-test.md` | MSVC リンカが無い環境では `cargo test` が CI でしか動かないこと |
 | `ci-rust-cache-gotchas.md` | GitHub Actions の `Swatinem/rust-cache@v2`・`lld-link`・`registry/index` キャッシュの落とし穴（#83） |
 | `conflict-diff-engine.md` | 競合時の差分の部品（`@codemirror/merge` を見送った理由、5 MB の計算時間、書記素単位の強調、遅延読み込みの大きさ。#90） |
+| `retry-must-not-bypass-conflict.md` | 失敗バナーの「再試行」が競合の判定を迂回して dirty な本文を置き換えないこと（#92） |
