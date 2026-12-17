@@ -498,6 +498,34 @@ describe("DocumentService", () => {
     expect(service.session?.problem?.message).toBe("ファイルが外で再び変更されました。もう一度選んでください。");
   });
 
+  it("#116: 保存成功後の控え削除待ちに届いた、B と同じ本文の新しい外部変更を見逃さない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "B");
+    const b = await native.documentRevision("/notes/a.md");
+    await service.handleExternalChange("/notes/a.md", b);
+    const realClear = native.clearRecoverySnapshot;
+    vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+      // 保存は成功した。控えを消すのを待つあいだに、外で B と同じ本文が書き直された（mtime は新しい）。
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "B");
+      const again = await native.documentRevision("/notes/a.md");
+      expect(again.contentHash).toBe(b.contentHash);
+      expect(again.modifiedAt).not.toBe(b.modifiedAt);
+      await service.handleExternalChange("/notes/a.md", again);
+      return realClear(path);
+    });
+
+    await service.keepMine();
+    await settle();
+
+    // clean だったので黙って読み直す（AC-K-2）。画面が mine のまま、ディスクの B を見逃さない。
+    expect((await native.readDocument("/notes/a.md")).content).toBe("B");
+    expect(service.session?.text).toBe("B");
+    expect(service.session?.saveState).toBe("clean");
+  });
+
   it("conflict から reload すると disk の内容になる", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

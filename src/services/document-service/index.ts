@@ -50,6 +50,11 @@ interface ConflictResolution {
   keepExternal?: boolean;
 }
 
+/** 同じ版か（mtime・大きさ・本文のハッシュがすべて同じ）。 */
+function sameRevision(a: DiskRevision, b: DiskRevision): boolean {
+  return a.contentHash === b.contentHash && a.modifiedAt === b.modifiedAt && a.size === b.size;
+}
+
 /** 外部の版を履歴に残せなかった理由（ADR-038 §3）。それ以外のエラーなら undefined。 */
 function externalNotKept(code: NativeErrorCode): DocumentProblem["notKept"] {
   if (code === "EXTERNAL_TOO_LARGE") return "too_large";
@@ -755,7 +760,9 @@ export class DocumentService {
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
     if (known?.contentHash === revision.contentHash) return;
     // 競合の解消で B に対して保存している間の B の重複通知。新しい C は下で競合にする。
-    if (this.resolving?.path === path && this.resolving.revision.contentHash === revision.contentHash) return;
+    // 本文だけでなく mtime・大きさまで同じ版に限る。保存の成功後（控えの削除待ち）に外で B と同じ本文が
+    // 書き直された本物の変更まで捨てると、画面が古いまま残る（#116）。
+    if (this.resolving?.path === path && sameRevision(this.resolving.revision, revision)) return;
     // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
     if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 
