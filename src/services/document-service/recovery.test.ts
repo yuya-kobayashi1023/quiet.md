@@ -257,7 +257,7 @@ describe("Crash recovery", () => {
       const service = await recoverDraft(format === "v0.1.9");
       const base = service.session!.revision;
       await service.save();
-      vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      vi.spyOn(native, "backupExternalRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
       await service.keepMine();
       expect(service.session).toMatchObject({ text: "未保存の A", saveState: "conflict" });
       expect(await disk()).toBe("外部版 B");
@@ -298,7 +298,7 @@ describe("Crash recovery", () => {
     const service = await recoverDraft();
     const base = service.session!.revision;
     await service.save();
-    const pending = vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(
+    const pending = vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(
       () => new Promise<never>(() => {}),
     );
     void service.keepMine();
