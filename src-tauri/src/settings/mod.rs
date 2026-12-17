@@ -6,6 +6,7 @@
 //! 2 つは別 transaction。metadata が壊れても Markdown 本文へ影響しない（§13）。
 
 use crate::errors::{NativeError, Result};
+use crate::filesystem::DiskRevision;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -137,6 +138,11 @@ pub struct RecoverySnapshot {
     pub path: String,
     pub content: String,
     pub saved_at: u64,
+    /// この本文が元にしたディスクの版（#76）。原本がこの版から変わっていれば、Frontend は
+    /// 復元した本文の保存をこの版で照合し、競合にする（保存済みの新版を古い控えで上書きしない）。
+    /// v0.1.9 までの snapshot には無いので既定値（None）で読む。
+    #[serde(default)]
+    pub base: Option<DiskRevision>,
 }
 
 pub fn write_recovery(dir: &Path, snapshot: &RecoverySnapshot) -> Result<()> {
@@ -151,8 +157,17 @@ pub fn write_recovery(dir: &Path, snapshot: &RecoverySnapshot) -> Result<()> {
     Ok(())
 }
 
-pub fn clear_recovery(dir: &Path, doc_path: &Path) {
-    let _ = std::fs::remove_file(recovery_path(dir, doc_path));
+/// 正常 save のあとに snapshot を消す（AC-O-2）。
+///
+/// 元から無ければ成功。消せなかったら呼び出し元へ返す（#76）。捨てると、消えたと思った
+/// 古い snapshot が次回の起動で復元候補として出る。
+pub fn clear_recovery(dir: &Path, doc_path: &Path) -> Result<()> {
+    let path = recovery_path(dir, doc_path);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(NativeError::from_io(&e, &path)),
+    }
 }
 
 /// その文書の snapshot を 1 件読む。無い・読めない・別の文書のもの（hash の衝突）なら None。
@@ -292,6 +307,7 @@ mod tests {
             path: path.to_string(),
             content: content.to_string(),
             saved_at: 1,
+            base: None,
         }
     }
 
@@ -318,6 +334,7 @@ mod tests {
         assert_eq!(snapshot.path, path);
         assert_eq!(snapshot.content, "# 原本\n書きかけ");
         assert_eq!(snapshot.saved_at, 1_790_000_000_123);
+        assert_eq!(snapshot.base, None);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), json.to_string());
         discard_recovery(&dir, &doc).unwrap();
         assert!(!file.exists());
@@ -344,11 +361,50 @@ mod tests {
         let doc = Path::new("C:/notes/a.md");
         write_recovery(&dir, &snapshot("C:/notes/a.md", "unsaved")).unwrap();
 
-        clear_recovery(&dir, doc);
+        clear_recovery(&dir, doc).unwrap();
 
         assert!(read_recovery(&dir, doc).is_none());
         assert!(list_recovery(&dir).is_empty());
         assert!(!recovery_path(&dir, doc).exists());
+        // 元から無いなら成功（保存のたびに呼ぶため）。
+        clear_recovery(&dir, doc).unwrap();
+    }
+
+    /// #76: 消せなかったことを呼び出し元へ返す。黙って捨てると、古い snapshot が残ったまま
+    /// 消えたものとして扱われる。
+    #[test]
+    fn failed_recovery_clear_is_reported() {
+        let dir = temp_dir("recovery-clear-fail");
+        let doc = Path::new("C:/notes/a.md");
+        // remove_file はディレクトリを消せない（OS を問わず NotFound 以外のエラー）。
+        std::fs::create_dir_all(recovery_path(&dir, doc)).unwrap();
+
+        assert!(clear_recovery(&dir, doc).is_err());
+        assert!(recovery_path(&dir, doc).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #76: 元にした版を書いて読み戻せる。
+    #[test]
+    fn recovery_snapshot_keeps_its_base_revision() {
+        let dir = temp_dir("recovery-base");
+        let doc = Path::new("C:/notes/a.md");
+        let base = DiskRevision {
+            modified_at: 10,
+            size: 3,
+            content_hash: "abc".to_string(),
+        };
+        write_recovery(
+            &dir,
+            &RecoverySnapshot {
+                base: Some(base.clone()),
+                ..snapshot("C:/notes/a.md", "unsaved")
+            },
+        )
+        .unwrap();
+
+        assert_eq!(read_recovery(&dir, doc).unwrap().base, Some(base));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// ADR-035: 破棄を選んでも本文は消さず、復元の候補から外して退避する。

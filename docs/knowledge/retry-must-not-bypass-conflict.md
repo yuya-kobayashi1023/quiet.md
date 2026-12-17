@@ -15,5 +15,5 @@
 
 ## 根拠
 
-- PR #92（PR #87 のレビュー指摘）、`IMPLEMENTATION-DECISIONS.md` の AUTO-111、G-025
+- PR #92（PR #87 のレビュー指摘）、`IMPLEMENTATION-DECISIONS.md` の AUTO-112、G-025
 - `src/services/document-service/index.ts::retryExternalChange`、`src/app/App.tsx::retryExternalReload`

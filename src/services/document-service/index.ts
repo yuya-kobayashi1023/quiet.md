@@ -16,6 +16,7 @@ import type {
   DocumentProblem,
   DocumentSession,
   LineEnding,
+  RecoverySnapshot,
 } from "@/domain/document/types";
 import { titleOf } from "@/domain/document/types";
 import { Store } from "@/services/store";
@@ -45,6 +46,21 @@ const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
 export const RECOVERED_MESSAGE =
   "前回保存されなかった変更を復元しました。選ぶまでファイルには書き込みません。";
 const RECOVERED: DocumentProblem = { kind: "recovered", message: RECOVERED_MESSAGE };
+/**
+ * 復元した本文が元にした版から、原本が変わっていたとき（#76）。保存済みの新版より古い控えか、
+ * 落ちている間に外で変更されたかは区別できないので、どちらでも保存は競合として扱う。
+ */
+/**
+ * 古い控えを保存しようとして競合したとき（#76）。「自分の変更を残す」はファイルの版を退避してから上書きする。
+ */
+export const STALE_CONFLICT_MESSAGE =
+  "ファイルには新しい版が保存されています。この復元した内容は、その版より古いものです。";
+/** v0.1.9 の控えで原本の方が新しいときの基準版。どの版とも一致しないので、保存は必ず競合になる。 */
+const UNKNOWN_BASE = (savedAt: number): DiskRevision => ({ modifiedAt: savedAt, size: 0, contentHash: "" });
+export const RECOVERED_STALE_MESSAGE =
+  "前回保存されなかった変更を復元しました。ファイルはその後に変更されています。選ぶまでファイルには書き込みません。";
+const RECOVERED_STALE: DocumentProblem = { kind: "recovered", message: RECOVERED_STALE_MESSAGE };
+const recoveredProblem = (stale: boolean) => (stale ? RECOVERED_STALE : RECOVERED);
 /** 保存前に復元用の snapshot を更新できなかったときの警告。保存そのものは続ける。 */
 export const RECOVERY_WARNING = "復元用の控えを更新できませんでした。ファイルへの保存は続けます";
 
@@ -55,8 +71,23 @@ export class DocumentService {
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private saveChain: Promise<unknown> = Promise.resolve();
   private recoveryChain: Promise<void> = Promise.resolve();
-  // clear_recovery は削除失敗を返さないので、削除を依頼しただけでは false にしない。
+  // 削除が成功を返しても消えていないことがある（#76 の障害注入）。削除を依頼しただけでは false にせず、
+  // 次の保存の前に読み直して確かめる。
   private snapshotMayExist = false;
+  /** 「ファイルの内容に戻す」で捨てた本文と、その本文が元にした版。「元に戻す」で版ごと戻す（#76）。 */
+  private lastDiscarded: { path: string; text: string; revision: DiskRevision | null } | null = null;
+  /**
+   * 原本より古い版を元にした本文を開いている（#76）。disk は開いたときの原本の版。
+   * 同じ版の通知で競合にしない・競合の文言・「自分の変更を残す」の退避に使う。読込し直すと loadId で外れる。
+   */
+  private stale: { path: string; loadId: number; disk: DiskRevision } | null = null;
+
+  private staleFor(session: DocumentSession): DiskRevision | null {
+    const stale = this.stale;
+    return stale?.path === session.path && stale.loadId === this.store.get().loadId
+      ? stale.disk
+      : null;
+  }
   private openRequest = 0;
   private reloadRequest = 0;
   private lastNotification: { revision: DiskRevision } | null = null;
@@ -160,27 +191,37 @@ export class DocumentService {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
     const doc = await native.readDocument(path);
-    const candidate = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
+    const snapshot = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
     if (request !== this.openRequest || !(await this.flush())) return false;
     if (request !== this.openRequest || !this.canLeave) return false;
     if (!(await this.park()) || request !== this.openRequest) return false;
     this.clearTimers();
     this.pendingEdit = null;
-    this.snapshotMayExist = candidate != null;
-    const recovered = candidate === doc.content ? null : candidate;
+    this.snapshotMayExist = snapshot != null;
+    const recovered = snapshot == null || snapshot.content === doc.content ? null : snapshot;
+    // 控えが元にした版から原本が変わっていたら、復元した本文はその版を基準に保存する。
+    // Ctrl+S（復元の承認）でも保存は競合になり、保存済みの新版や外の変更を上書きしない（#76）。
+    // 版情報の無い v0.1.9 の控えは、控えを書いた後に原本が更新されていれば同じく古いものとして扱う。
+    const base =
+      recovered == null
+        ? null
+        : recovered.base ??
+          (recovered.savedAt < doc.revision.modifiedAt ? UNKNOWN_BASE(recovered.savedAt) : null);
+    const stale = base != null && base.contentHash !== doc.revision.contentHash;
+    this.stale = stale ? { path: doc.path, loadId: this.loads + 1, disk: doc.revision } : null;
     this.store.set({
       loadId: ++this.loads,
       session: {
         path: doc.path,
         filename: doc.filename,
         title: titleOf(doc.filename),
-        text: recovered ?? doc.content,
+        text: recovered?.content ?? doc.content,
         hasBom: doc.hasBom,
         lineEnding: doc.lineEnding,
-        revision: doc.revision,
+        revision: stale ? base : doc.revision,
         saveState: recovered != null ? "recovered" : "clean",
-        problem: recovered != null ? RECOVERED : null,
+        problem: recovered != null ? recoveredProblem(stale) : null,
       },
       incoming: null,
     });
@@ -200,18 +241,19 @@ export class DocumentService {
    * ディスクと同じ中身なら守るものが無いので、黙って片付ける。
    * 読めなくても文書は開く（recovery は補助機能）。
    */
-  private async findRecovery(path: string, disk: string): Promise<string | null> {
+  private async findRecovery(path: string, disk: string): Promise<RecoverySnapshot | null> {
     const snapshot = await native.readRecoverySnapshot(path).catch(() => null);
     if (!snapshot) return null;
     if (snapshot.content === disk) {
       await native.clearRecoverySnapshot(path).catch(() => {});
     }
-    return snapshot.content;
+    return snapshot;
   }
 
-  private writeSnapshot(path: string, content: string): Promise<void> {
+  /** `base` は本文が元にしたディスクの版（session.revision）。再起動後の保存の照合に使う（#76）。 */
+  private writeSnapshot(path: string, content: string, base: DiskRevision | null): Promise<void> {
     this.snapshotMayExist = true;
-    return native.writeRecoverySnapshot(path, content);
+    return native.writeRecoverySnapshot(path, content, base);
   }
 
   /**
@@ -224,7 +266,9 @@ export class DocumentService {
     try {
       await this.queueRecovery(async () => {
         // 待っている間に「ファイルの内容に戻す」が完了したら復元候補を作り直さない。
-        if (this.session === session) await this.writeSnapshot(session.path, session.text);
+        if (this.session === session) {
+          await this.writeSnapshot(session.path, session.text, session.revision);
+        }
       });
     } catch {
       if (this.session === session) {
@@ -291,7 +335,7 @@ export class DocumentService {
         return this.session === session;
       };
       if (!unchanged()) return false;
-      await this.writeSnapshot(session.path, session.text);
+      await this.writeSnapshot(session.path, session.text, session.revision);
       if (!unchanged()) return false;
       await native.discardRecoverySnapshot(session.path);
       this.snapshotMayExist = false;
@@ -299,7 +343,7 @@ export class DocumentService {
       // 退避後に追記や IME 入力が見つかって中止した。live の snapshot は空なので、定期書込を待たずに残す。
       const latest = this.session;
       if (latest?.path === session.path && latest.saveState !== "clean") {
-        await this.writeSnapshot(latest.path, latest.text).catch(() => {
+        await this.writeSnapshot(latest.path, latest.text, latest.revision).catch(() => {
           // 書けなくても定期書込が再試行する。退避した本文は discarded に残っている。
         });
       }
@@ -329,23 +373,37 @@ export class DocumentService {
     const session = this.session;
     if (session?.saveState !== "recovered") return null;
     await this.reloadFromDisk();
-    return this.session?.path === session.path && this.session.saveState === "clean"
-      ? session.text
-      : null;
+    if (this.session?.path !== session.path || this.session.saveState !== "clean") return null;
+    this.lastDiscarded = { path: session.path, text: session.text, revision: session.revision };
+    return session.text;
   }
 
   /** 破棄の取り消し。ディスクの版を開いたままなら、捨てた本文をもう一度復元の状態で出す。 */
   async undoDiscardRecovered(path: string, text: string): Promise<boolean> {
     const session = this.session;
     if (session?.path !== path || session.saveState !== "clean") return false;
-    await this.queueRecovery(() => this.writeSnapshot(path, text));
+    // 捨てる前の本文が元にした版へ戻す。今の原本の版にすると、古い控えの Ctrl+S が原本を上書きする（#76）。
+    const discarded = this.lastDiscarded;
+    const base =
+      discarded?.path === path && discarded.text === text ? discarded.revision : session.revision;
+    const stale = base != null && base.contentHash !== session.revision?.contentHash;
+    await this.queueRecovery(() => this.writeSnapshot(path, text, base));
     if (this.session !== session) return false;
     this.clearTimers();
     this.pendingEdit = null;
+    this.stale = stale && session.revision
+      ? { path, loadId: this.loads + 1, disk: session.revision }
+      : null;
     this.store.set((prev) => ({
       ...prev,
       loadId: ++this.loads,
-      session: { ...session, text, saveState: "recovered", problem: RECOVERED },
+      session: {
+        ...session,
+        text,
+        revision: stale ? base : session.revision,
+        saveState: "recovered",
+        problem: recoveredProblem(stale),
+      },
     }));
     return true;
   }
@@ -427,7 +485,9 @@ export class DocumentService {
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
         void this.queueRecovery(async () => {
-          if (this.session === session) await this.writeSnapshot(session.path, session.text);
+          if (this.session === session) {
+            await this.writeSnapshot(session.path, session.text, session.revision);
+          }
         }).catch(() => {
           // recovery は補助機能。失敗しても本編集を止めない。
         });
@@ -504,13 +564,15 @@ export class DocumentService {
     const protectLatest = () =>
       this.queueRecovery(async () => {
         const latest = currentSave();
-        if (latest) await this.writeSnapshot(latest.path, latest.text);
+        if (latest) await this.writeSnapshot(latest.path, latest.text, latest.revision);
       }).catch(() => {});
     this.patchSession({ saveState: "saving", problem: null });
 
     try {
       // 原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
       // 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+      // この更新も削除もできなかった場合は、snapshot に残る元にした版（base）が再起動後の
+      // 上書きを止める（#76。open() を参照）。
       // recovery は補助機能（file-lifecycle.md §14）。App Data 側の失敗では原本の保存を止めず、警告だけ出す。
       // 保存後の削除は通常どおり試み、snapshotMayExist は立てたままにして次の保存でも確かめる。
       await this.queueRecovery(async () => {
@@ -518,7 +580,7 @@ export class DocumentService {
         const previous = await native.readRecoverySnapshot(session.path);
         this.snapshotMayExist = previous != null;
         if (previous && previous.content !== snapshot) {
-          await this.writeSnapshot(session.path, snapshot);
+          await this.writeSnapshot(session.path, snapshot, session.revision);
         }
       }).catch(() => {
         this.snapshotMayExist = true;
@@ -571,7 +633,7 @@ export class DocumentService {
       if (current.saveState !== "conflict") {
         const problem: DocumentProblem =
           error.code === "CONFLICT"
-            ? { kind: "conflict", message: error.message }
+            ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
             : error.code === "NOT_FOUND"
               ? { kind: "missing", message: error.message }
               : { kind: "save_error", message: error.message };
@@ -615,7 +677,7 @@ export class DocumentService {
       const current = this.session;
       if (current?.saveState === "recovered" && current.path !== session.path) {
         await this.queueRecovery(async () => {
-          await this.writeSnapshot(current.path, current.text);
+          await this.writeSnapshot(current.path, current.text, current.revision);
           await native.clearRecoverySnapshot(session.path);
         }).catch(() => {
           // Rename は完了済み。旧名の snapshot を残し、新しい名前での書き込みを再試行する。
@@ -649,6 +711,8 @@ export class DocumentService {
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
     if (known?.contentHash === revision.contentHash) return;
+    // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
+    if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 
     if (session.saveState === "clean" && !this.hasPendingEditFor(session.path)) {
       await this.reloadFromDisk();
@@ -718,6 +782,21 @@ export class DocumentService {
       }));
       return;
     }
+    // 古い控えで上書きする前に、ファイルの新しい版を退避する。退避できなければ上書きしない（#76）。
+    if (this.staleFor(session)) {
+      const kept = await this.setAsideDisk(session, revision);
+      if (this.session !== session) return;
+      if (!kept) {
+        this.patchSession({
+          problem: {
+            kind: "conflict",
+            message: "ファイルの今の内容を退避できないため、上書きしませんでした。",
+          },
+        });
+        return;
+      }
+      this.stale = null;
+    }
     this.store.set((prev) => ({
       ...prev,
       incoming: null,
@@ -735,6 +814,25 @@ export class DocumentService {
   async retryExternalChange(path: string): Promise<void> {
     const revision = await native.documentRevision(path);
     await this.handleExternalChange(path, revision);
+  }
+
+  /**
+   * ファイルの今の版（revision）を recovery/discarded へ退避する。live の控えを経由するので、
+   * 終わったら手元の本文を live へ書き戻す（上書きの保存が終わるまで残す）。
+   */
+  private setAsideDisk(session: DocumentSession, revision: DiskRevision): Promise<boolean> {
+    return this.queueRecovery(async () => {
+      const doc = await native.readDocument(session.path);
+      if (doc.revision.contentHash !== revision.contentHash) return false;
+      try {
+        await this.writeSnapshot(session.path, doc.content, doc.revision);
+        await native.discardRecoverySnapshot(session.path);
+        return true;
+      } finally {
+        const text = this.session?.path === session.path ? this.session.text : session.text;
+        await this.writeSnapshot(session.path, text, revision).catch(() => {});
+      }
+    }).catch(() => false);
   }
 
   /** 自動再読込と明示的な競合解消の両方で、読込開始時と同じ版だけを置き換える。 */
