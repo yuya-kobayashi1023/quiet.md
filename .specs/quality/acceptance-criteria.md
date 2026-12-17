@@ -344,8 +344,8 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 v0.3.0 以降の機能追加で、静かさが崩れていないことを確かめる基準。機能ごとの節（S・T など）とは別に、版ごとに全体へかける。
 「ふだんの画面」は、Write モード・clean・問題なし・Popover / Palette / Find bar を閉じた状態をいう。
 
-- [x] AC-R-1 ふだんの画面に常に見えている操作要素（ボタン・入力・リンク）とその並びが、許可した一覧と一致する。新しい常設 UI を足すには一覧の更新（ADR か IMPLEMENTATION-DECISIONS の行）が要る。この照合は v0.3.0 の本番の入口（PR5・PR6）より先に入れる — 根拠: `e2e/quietness.spec.ts::AC-R-1:`, `src/app/quietness-guard.test.tsx::AC-R-1:`
-- [x] AC-R-2 設定項目の一覧が、許可した一覧と一致する。v0.3.0 で増える設定項目は 0 — 根拠: `e2e/quietness.spec.ts::AC-R-2:`, `src/app/quietness-guard.test.tsx::AC-R-2:`
+- [x] AC-R-1 ふだんの画面に常に見えている操作要素（ボタン・入力・リンク）とその並びが、許可した一覧と一致する。新しい常設 UI を足すには一覧の更新（ADR か IMPLEMENTATION-DECISIONS の行）が要る。この照合は v0.3.0 の本番の入口（PR5・PR6）より先に入れる — 根拠: `e2e/quietness.spec.ts::AC-R-1:`, `e2e/quietness.spec.ts::AC-R-1 AC-R-2: aria-hidden の中のボタン`, `src/app/quietness-guard.test.tsx::AC-R-1:`, `src/app/quietness-guard.test.tsx::AC-R-1: aria-hidden の中・クリックのハンドラだけ`, `src/app/quietness-guard.test.tsx::AC-R-1 AC-R-2: 許可一覧の全項目が実在する`
+- [x] AC-R-2 設定項目の一覧が、許可した一覧と一致する。v0.3.0 で増える設定項目は 0 — 根拠: `e2e/quietness.spec.ts::AC-R-2:`, `e2e/quietness.spec.ts::AC-R-1 AC-R-2: aria-hidden の中のボタン`, `src/app/quietness-guard.test.tsx::AC-R-2:`
 - [ ] AC-R-3 v0.3.0 の機能（変更履歴・競合の差分）は、ふだんの画面に何も出さない。版を残す・掃除する・履歴を書けないときも、Toast・banner・点・Status bar の表示が出ない — 未実装
 - [ ] AC-R-4 v0.3.0 の機能の入口は Command Palette・Context Menu・既存の Inline banner の中だけにある（AGENTS.md §4 の 1〜3） — 未実装
 - [x] AC-R-5 比べる画面を閉じると、開く前と同じ画面（モード・Sidebar の開閉・スクロール位置・カーソル位置）に戻る — 根拠: `e2e/compare-view.spec.ts::AC-R-5:`, `src/features/compare/CompareView.test.tsx::AC-R-5:`
