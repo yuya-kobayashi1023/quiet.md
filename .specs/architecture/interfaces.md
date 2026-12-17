@@ -72,6 +72,11 @@ hashは最後に読み書きした内容のものをメモリに保持し、
 ディスク側はwatcherイベント時にだけ再計算する。
 保存のたびにファイル全体を読み直さない（Box Drive等のオンデマンド同期対策）。
 
+古い控えの競合で「自分の変更を残す」を選ぶと、保存前に
+`backupExternalRevision(path: string, expected: DiskRevision): Promise<void>`（`backup_external_revision`）を呼ぶ。
+Rust は対象窓で許可されたパスの内容を読み、hash が違えば `CONFLICT` を返し、一致すればその内容を直接退避する。
+退避に失敗した場合は保存に進まない。成功後も保存時に同じ版で照合する（ADR-039）。
+
 ---
 
 ## 4. Rename

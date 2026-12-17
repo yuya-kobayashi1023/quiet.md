@@ -855,6 +855,19 @@ pub fn discard_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
     settings::discard_recovery(&app_data_dir(&app)?, Path::new(&path))
 }
 
+/// 未保存原稿とは別に、上書き対象の版を退避する（ADR-035）。
+#[tauri::command]
+pub fn backup_external_revision(
+    app: AppHandle,
+    state: WindowState,
+    path: String,
+    expected: DiskRevision,
+) -> Result<()> {
+    let path = paths::canonicalize(Path::new(&path))?;
+    state.ensure_allowed(&path)?;
+    settings::backup_external_revision(&app_data_dir(&app)?, &path, expected)
+}
+
 #[tauri::command]
 pub fn list_recovery_snapshots(app: AppHandle) -> Result<Vec<settings::RecoverySnapshot>> {
     Ok(settings::list_recovery(&app_data_dir(&app)?))
