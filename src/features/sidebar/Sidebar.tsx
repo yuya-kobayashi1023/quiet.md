@@ -8,15 +8,15 @@
  */
 
 import {
+  Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { DocumentSummary, SaveState } from "@/domain/document/types";
-import { RECENT_COLLAPSED_COUNT, type RecentFile } from "@/domain/document/recents";
+import type { RecentFile } from "@/domain/document/recents";
 import {
   EMPTY_SELECTION,
   nextSelection,
@@ -24,11 +24,7 @@ import {
   type SidebarSelection,
 } from "@/domain/document/selection";
 import { formatCreatedAt } from "@/domain/document/timestamps";
-import {
-  isSameWorkspace,
-  relativeOpenedAt,
-  type WorkspaceEntry,
-} from "@/domain/document/workspaces";
+import type { WorkspaceEntry } from "@/domain/document/workspaces";
 import { buildTree, type TreeRow } from "@/services/workspace-service";
 import {
   ArchiveIcon,
@@ -43,7 +39,12 @@ import {
   WorkspaceIcon,
 } from "@/ui/components/icons";
 import { Tooltip, TooltipButton, useTruncationTooltip } from "@/ui/components/Tooltip";
+import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
+import { SaveDot } from "./SaveDot";
 import "./sidebar.css";
+
+const RecentList = preloadable(() => import("./RecentList").then((m) => m.RecentList));
+const WorkspacePicker = preloadable(() => import("./WorkspacePicker").then((m) => m.WorkspacePicker));
 
 interface SidebarProps {
   documents: DocumentSummary[];
@@ -93,18 +94,6 @@ interface SidebarProps {
   ) => void;
 }
 
-/** Dirty dot。clean のときは何も出さない（ADR-003）。 */
-function SaveDot({ state }: { state: SaveState }) {
-  if (state === "clean") return null;
-  const isProblem = state === "save_error" || state === "conflict" || state === "missing";
-  return (
-    <span
-      className={`save-dot${isProblem ? " save-dot--problem" : ""}`}
-      role="img"
-      aria-label={isProblem ? "保存に問題があります" : "未保存の変更があります"}
-    />
-  );
-}
 
 /** 修飾キーからクリックの意味を決める（ADR-024 §2）。macOS の Meta は Ctrl と同じ扱い。 */
 function clickKind(e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SelectionClick {
@@ -163,204 +152,6 @@ function FileRow({
       </button>
       {tooltip}
     </>
-  );
-}
-
-/**
- * Recent の 1 行。
- *
- * Workspace の外にあるので相対パスを持たない。名前が同じファイルが並びうるため、
- * Tooltip では常にフルパスを見せる。
- */
-function RecentRow({
-  file,
-  active,
-  saveState,
-  onSelect,
-  onContextMenu,
-}: {
-  file: RecentFile;
-  active: boolean;
-  saveState: SaveState;
-  onSelect: SidebarProps["onSelectRecent"];
-  onContextMenu: SidebarProps["onRecentContextMenu"];
-}) {
-  const { ref, tooltip, handlers } = useTruncationTooltip(file.path, { always: true });
-
-  return (
-    <>
-      <button
-        type="button"
-        className={`tree-row tree-row--file${active ? " is-active" : ""}`}
-        style={{ paddingLeft: "8px" }}
-        aria-current={active ? "true" : undefined}
-        onClick={() => onSelect(file)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onContextMenu(file, { x: e.clientX, y: e.clientY });
-        }}
-        {...handlers}
-      >
-        <FileIcon className="tree-icon" />
-        <span className="tree-label" ref={ref}>
-          {file.filename}
-        </span>
-        {active ? <SaveDot state={saveState} /> : null}
-      </button>
-      {tooltip}
-    </>
-  );
-}
-
-/**
- * Workspace 履歴の 1 件（ADR-016）。
- *
- * 表示名はフォルダ名だけなので、同名フォルダが並びうる。Tooltip は常にフルパス。
- * 右端に相対時刻を添える。並び順そのものが「新しい順」なので、絶対時刻は出さない。
- */
-function WorkspaceMenuItem({
-  entry,
-  current,
-  onSelect,
-  onContextMenu,
-}: {
-  entry: WorkspaceEntry;
-  current: boolean;
-  onSelect: SidebarProps["onSelectWorkspace"];
-  onContextMenu: SidebarProps["onWorkspaceContextMenu"];
-}) {
-  const { ref, tooltip, handlers } = useTruncationTooltip(entry.path, { always: true });
-
-  return (
-    <>
-      <button
-        type="button"
-        role="menuitem"
-        className={`ws-item${current ? " is-current" : ""}`}
-        aria-current={current ? "true" : undefined}
-        onClick={() => onSelect(entry)}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onContextMenu(entry, { x: e.clientX, y: e.clientY });
-        }}
-        {...handlers}
-      >
-        <WorkspaceIcon className="tree-icon" />
-        <span className="ws-item-name" ref={ref}>
-          {entry.name}
-        </span>
-        <span className="ws-item-time">{relativeOpenedAt(entry.openedAt)}</span>
-      </button>
-      {tooltip}
-    </>
-  );
-}
-
-/**
- * Workspace の切り替えドロップダウン（ADR-016）。
- *
- * `.tree` は overflow を持つので、この Popover は `.tree` の外・Sidebar 直下に置く。
- * 位置は開いた時点の anchor から決める。
- */
-function WorkspacePicker({
-  workspaces,
-  workspaceRoot,
-  anchor,
-  collapsed,
-  onSelect,
-  onOpenWorkspace,
-  onContextMenu,
-  onClose,
-}: {
-  workspaces: WorkspaceEntry[];
-  workspaceRoot: string | null;
-  anchor: HTMLElement | null;
-  collapsed: boolean;
-  onSelect: SidebarProps["onSelectWorkspace"];
-  onOpenWorkspace: () => void;
-  onContextMenu: SidebarProps["onWorkspaceContextMenu"];
-  onClose: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  /*
-   * 位置は開いた時点で確定させる（最初の paint から正しい位置に出す）。
-   * 後から effect でずらすと、その 1 フレームぶん別の場所に見える。
-   */
-  const [top] = useState(() => {
-    const parent = anchor?.closest(".sidebar");
-    if (!anchor || !parent) return 0;
-    return anchor.getBoundingClientRect().bottom - parent.getBoundingClientRect().top + 4;
-  });
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.stopPropagation();
-      onClose();
-    };
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    // click ではなく mousedown。開閉ボタン側の toggle と二重発火しないよう遅らせる。
-    const timer = setTimeout(() => window.addEventListener("mousedown", onDown), 0);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("mousedown", onDown);
-    };
-  }, [onClose]);
-
-  // 開いた直後は今の Workspace へ focus を置く。無ければ先頭。
-  useLayoutEffect(() => {
-    const first = ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
-    const current = ref.current?.querySelector<HTMLButtonElement>(".ws-item.is-current");
-    (current ?? first)?.focus();
-  }, []);
-
-  /** ↑↓ で候補を移動する。末尾の「新しいワークスペースを開く」も移動先に含める。 */
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const items = Array.from(
-      ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
-    );
-    if (items.length === 0) return;
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const step = e.key === "ArrowDown" ? 1 : -1;
-    const next = (index + step + items.length) % items.length;
-    items[next]?.focus();
-  };
-
-  return (
-    <div
-      ref={ref}
-      className={`ws-pop${collapsed ? " ws-pop--rail" : ""}`}
-      role="menu"
-      aria-label="Workspace"
-      style={{ top }}
-      onKeyDown={onKeyDown}
-    >
-      <div className="ws-list">
-        {workspaces.map((entry) => (
-          <WorkspaceMenuItem
-            key={entry.path}
-            entry={entry}
-            current={isSameWorkspace(entry.path, workspaceRoot)}
-            onSelect={onSelect}
-            onContextMenu={onContextMenu}
-          />
-        ))}
-      </div>
-      {/* 一覧のスクロールに巻き込まれない位置に置く。履歴が空でもここは必ず出る。 */}
-      <div className="ws-foot">
-        <button type="button" role="menuitem" className="ws-item" onClick={onOpenWorkspace}>
-          <PlusIcon className="tree-icon" />
-          <span className="ws-item-name">新しいワークスペースを開く…</span>
-        </button>
-      </div>
-    </div>
   );
 }
 
@@ -511,6 +302,9 @@ export function Sidebar(props: SidebarProps) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const closePicker = useCallback(() => setPickerOpen(false), []);
 
+  // 切り替えは押してすぐ出したい。起動して手が空いたら読んでおく。
+  useEffect(() => preloadWhenIdle([WorkspacePicker.preload, RecentList.preload]), []);
+
   // Workspace が変わったら閉じる。Context menu の「開く」から切り替えたときもここで閉じる。
   useEffect(() => setPickerOpen(false), [workspaceRoot]);
 
@@ -555,22 +349,24 @@ export function Sidebar(props: SidebarProps) {
   };
 
   const picker = pickerOpen ? (
-    <WorkspacePicker
-      workspaces={workspaces}
-      workspaceRoot={workspaceRoot}
-      anchor={anchorRef.current}
-      collapsed={collapsed}
-      onSelect={(entry) => {
-        closePicker();
-        onSelectWorkspace(entry);
-      }}
-      onOpenWorkspace={() => {
-        closePicker();
-        onOpenWorkspace();
-      }}
-      onContextMenu={onWorkspaceContextMenu}
-      onClose={closePicker}
-    />
+    <Suspense fallback={null}>
+      <WorkspacePicker
+        workspaces={workspaces}
+        workspaceRoot={workspaceRoot}
+        anchor={anchorRef.current}
+        collapsed={collapsed}
+        onSelect={(entry) => {
+          closePicker();
+          onSelectWorkspace(entry);
+        }}
+        onOpenWorkspace={() => {
+          closePicker();
+          onOpenWorkspace();
+        }}
+        onContextMenu={onWorkspaceContextMenu}
+        onClose={closePicker}
+      />
+    </Suspense>
   ) : null;
 
   if (collapsed) {
@@ -732,32 +528,17 @@ export function Sidebar(props: SidebarProps) {
             <ChevronDownIcon className="recent-caret" />
           </button>
           {recentOpen ? (
-            <>
-              <div className="recent-list" id="recent-list">
-                {(recentExpanded ? recents : recents.slice(0, RECENT_COLLAPSED_COUNT)).map(
-                  (file) => (
-                    <RecentRow
-                      key={file.path}
-                      file={file}
-                      active={file.path === activePath}
-                      saveState={saveState}
-                      onSelect={onSelectRecent}
-                      onContextMenu={onRecentContextMenu}
-                    />
-                  ),
-                )}
-              </div>
-              {recents.length > RECENT_COLLAPSED_COUNT ? (
-                <button
-                  type="button"
-                  className="recent-more"
-                  aria-expanded={recentExpanded}
-                  onClick={() => setRecentExpanded((expanded) => !expanded)}
-                >
-                  {recentExpanded ? "Less" : `More (${recents.length - RECENT_COLLAPSED_COUNT})`}
-                </button>
-              ) : null}
-            </>
+            <Suspense fallback={null}>
+              <RecentList
+                recents={recents}
+                expanded={recentExpanded}
+                activePath={activePath}
+                saveState={saveState}
+                onToggleExpanded={() => setRecentExpanded((expanded) => !expanded)}
+                onSelect={onSelectRecent}
+                onContextMenu={onRecentContextMenu}
+              />
+            </Suspense>
           ) : null}
         </section>
       ) : null}

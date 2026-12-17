@@ -737,7 +737,7 @@ exceptions.forEach((e, i) => {
 // 9. 通知の統一ルール（ADR-036 §3）
 //   - alert / confirm / prompt 呼び出しを禁止する
 //   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
-//   - direct_response_exception は固定 2 箇所の許可リスト（App.tsx の onPdfDone・showReadingTime）に限定する
+//   - direct_response_exception は固定 2 箇所の許可リスト（PrintSheet.tsx の notifyPdfDone・AppCommandPalette.tsx の showReadingTime）に限定する
 //   - legacy_info_only は縮小専用許可台帳（scripts/notification-exceptions.json）と 1 対 1 照合し、未使用を残さない
 //   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
 //   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
@@ -749,8 +749,9 @@ exceptions.forEach((e, i) => {
   const usedNotificationExceptions = new Set();
 
   const DIRECT_RESPONSE_ALLOWLIST = [
-    { file: 'src/app/App.tsx', owner: 'onPdfDone' },
-    { file: 'src/app/App.tsx', owner: 'showReadingTime' },
+    // どちらも遅延読み込みのモジュールにある（Entry JS に置かない。#95）。
+    { file: 'src/features/preview/PrintSheet.tsx', owner: 'notifyPdfDone' },
+    { file: 'src/app/AppCommandPalette.tsx', owner: 'showReadingTime' },
   ];
   const usedDirectResponses = new Set();
 
