@@ -134,6 +134,15 @@ pub enum Outcome {
     TooLarge,
 }
 
+/// `History::keep_external` で外部の版を残せなかった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalNotKept {
+    /// 1 版の上限（10 MB）を超える。再試行しても残せない。
+    TooLarge,
+    /// 書き込みに失敗した・履歴の置き場所が無い。再試行で残せることがある。
+    Failed,
+}
+
 #[derive(Serialize, Deserialize)]
 struct PathRecord {
     path: String,
@@ -769,7 +778,7 @@ impl History {
             Err(e) => {
                 // 本文はログに出さない（NFR §11）。パスと種別までに留める。
                 log::warn!(
-                    "変更履歴の版を残せませんでした（原本の保存は続けます）: {} ({}): {e}",
+                    "変更履歴の版を残せませんでした: {} ({}): {e}",
                     doc.display(),
                     trigger.as_str()
                 );
@@ -797,6 +806,27 @@ impl History {
             Trigger::Open
         };
         self.keep(doc, current, trigger);
+    }
+
+    /// 競合を解いて上書きする直前（ADR-038 §3・AC-T-6）。`current` は照合済みの外部の版 B。
+    ///
+    /// ふだんの `before_overwrite` と違い、記録は必須で、Quiet が前に書いた内容と同じでも
+    /// `external` として残す（AC-S-6。重複でも間引かない）。残せなければ理由を返し、呼び出し元は上書きしない。
+    pub fn keep_external(
+        &self,
+        doc: &Path,
+        current: &[u8],
+    ) -> std::result::Result<(), ExternalNotKept> {
+        // 上限は置き場所より先に見る。置き場所が無くても、大きすぎる版は再試行しても残せないことを返す。
+        if current.len() as u64 > self.limits.max_version_bytes {
+            return Err(ExternalNotKept::TooLarge);
+        }
+        match self.keep(doc, current, Trigger::External) {
+            Some(Outcome::Recorded(_)) | Some(Outcome::Unchanged) => Ok(()),
+            Some(Outcome::TooLarge) => Err(ExternalNotKept::TooLarge),
+            // `external` は間隔で間引かないので TooSoon は来ないが、来ても残していないので失敗にする。
+            Some(Outcome::TooSoon) | None => Err(ExternalNotKept::Failed),
+        }
     }
 
     /// 保存の成功のあと（ADR-037 §1 の 2）。間隔で間引く。

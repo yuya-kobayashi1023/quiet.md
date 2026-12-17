@@ -150,6 +150,11 @@ export interface DocumentSession {
 export interface DocumentProblem {
   kind: "save_error" | "conflict" | "missing" | "recovered";
   message: string;
+  /**
+   * conflict で「自分の変更を残す」を選んだが、上書きの前に外部の版を履歴に残せなかった（ADR-038 §3）。
+   * 原本は書いていない。banner から控えなしで上書きする操作を外す。too_large は再試行しても残せない。
+   */
+  notKept?: "failed" | "too_large";
 }
 
 /** Title は filename から導出する。保持しない（document-model.md §4）。 */

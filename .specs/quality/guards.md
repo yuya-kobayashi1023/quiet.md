@@ -370,7 +370,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 場所: `src-tauri/src/commands/document.rs::fn ac_s_12_history_failure_does_not_stop_saving`, `src-tauri/src/history/mod.rs::fn ac_s_12_history_failure_is_recorded_not_raised`
 - 防ぐもの: App Data の `history/` に書けない（場所がファイルで塞がれている・権限・容量）とき、保存 command がエラーを返して原本へ保存できなくなること。失敗が記録されず、一覧の先頭に出す材料が無くなること
 - きっかけ: PR #91（ADR-037 §6「版を書くのに失敗しても、原本の保存は止めない」）
-- 意図: 履歴は補助機能で、原本は無事なので ADR-036 の「データが失われそう」に当たらない。補助側の故障で主機能を止めない向きを固定する（G-025 の recovery と同じ向き）。競合の解消で外部の版を残せないときは上書きしない例外（ADR-038 §3）は PR4 で別に入れるので、そのときはこのガードと矛盾しないよう経路を分けて確かめる
+- 意図: 履歴は補助機能で、原本は無事なので ADR-036 の「データが失われそう」に当たらない。補助側の故障で主機能を止めない向きを固定する（G-025 の recovery と同じ向き）。競合の解消で外部の版を残せないときは上書きしない例外（ADR-038 §3）は、`keepExternal` を付けた保存だけに限り G-063 で確かめる（経路が分かれているので矛盾しない）
 - 決定論的: はい
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: G-025（recovery の失敗で保存を止めない）と向きが同じ。棚卸しで「補助機能の失敗で保存を止めない」1 項目へ統合を検討してよい
@@ -385,6 +385,17 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 決定論的: はい（固定の文書と表示状態だけを使い、時刻・乱数・待ち時間に依存しない）
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし（G-040 系の通知の静的ガードは「どう知らせるか」、こちらは「何を常設するか」）
+
+### G-063 競合の解消で外部の版を残せなければ上書きしない
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/commands/document.rs::fn ac_t_6_keep_mine_records_external_before_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_not_kept_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_6_external_too_large_does_not_overwrite`, `src-tauri/src/commands/document.rs::fn ac_t_8_keep_mine_writes_only_against_b`, `src/services/document-service/document-service.test.ts::AC-T-6:`, `src/app/App.test.tsx::AC-T-6:`
+- 防ぐもの: 「自分の変更を残す」で、ほかに控えの無い外部の版 B を履歴に残さずに上書きすること。残せなかったのに banner に控えなしで上書きする操作が出ること。B のあとに届いた C を、B と照合した結果で上書きすること。残せずに競合へ戻ったとき、原稿の基準版が B に替わり、復旧用の控えから B を控えなしで上書きできるようになること。保存中に届いた B の重複通知を新しい変更と誤り、成功した保存や記録できなかった理由（10 MB 超で再試行を出さないこと）を競合で覆うこと（PR #112 のレビュー。`saveDocument` の応答前に通知を挟んで順序を固定する。C は競合のまま）。履歴の置き場所が無いとき、上限超過を再試行できる失敗として返すこと
+- きっかけ: v0.3.0 PR4（ADR-038 §3「残せなかったら上書きしない」、AC-T-6 / AC-T-8）
+- 意図: 記録と上書きを同じ保存 command の中に置き、記録の失敗をエラーで返す。ふだんの保存（G-061）は止めない向きなので、`keepExternal` の有無で経路を分けて両方を固定する。履歴の置き場所は「ファイルで塞ぐ」「置き場所なし」、上限は `Limits` の注入で再現する
+- 決定論的: はい（時刻は注入。一時ディレクトリと browser fallback だけを使う）
+- 最終棚卸し: 2026-12-17
+- 統合・削除候補: なし
 
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
