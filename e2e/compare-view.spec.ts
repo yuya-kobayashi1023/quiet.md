@@ -171,6 +171,7 @@ test("AC-T-13: 5 MB の差分は Worker で計算し、結果を受け取る前�
   // ブラウザの Worker 生成を Playwright 側でも監視し、メインスレッドへのサイレント退行を検出する。
   const browserWorkerUrls: string[] = [];
   page.on("worker", (w) => browserWorkerUrls.push(w.url()));
+  const compareWorkerEvents = () => browserWorkerUrls.filter((u) => u.includes("compare-worker.ts")).length;
 
   // 実アプリのコードを汚さずにテスト側から Worker を透過的に観測する。
   // Part 1 では結果の配送だけを一時保留し、「結果を受け取る前（計算中表示のまま）に閉じて編集へ戻れる」順序を確かめる。
@@ -319,6 +320,8 @@ test("AC-T-13: 5 MB の差分は Worker で計算し、結果を受け取る前�
   expect(duringCompute.posted[0]!.theirsLen).toBeGreaterThanOrEqual(5_000_000);
   expect(duringCompute.received).toHaveLength(0);
   expect(duringCompute.errors).toBe(0);
+  // page.on("worker") は非同期に届くため、件数は poll で待つ。terminate 前（Worker が生きている間）に 1 件目を確かめる。
+  await expect.poll(compareWorkerEvents).toBe(1);
 
   // 結果を受け取らないまま Esc で閉じられ、Worker は terminate され、Editor が入力を受け付ける。
   await page.keyboard.press("Escape");
@@ -350,7 +353,7 @@ test("AC-T-13: 5 MB の差分は Worker で計算し、結果を受け取る前�
   expect(afterComplete.createdUrls).toHaveLength(2);
   expect(afterComplete.posted).toHaveLength(2);
   expect(afterComplete.received).toEqual([{ id: afterComplete.posted[1]!.id, count: expectedHunks, precise: true }]);
-  expect(browserWorkerUrls.filter((u) => u.includes("compare-worker.ts"))).toHaveLength(2);
+  await expect.poll(compareWorkerEvents).toBe(2);
 
   await page.keyboard.press("Escape");
   await expect(region(page)).toHaveCount(0);
