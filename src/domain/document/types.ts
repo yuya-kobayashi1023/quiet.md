@@ -123,6 +123,12 @@ export interface RecoverySnapshot {
   path: string;
   content: string;
   savedAt: number;
+  /**
+   * この本文が元にしたディスクの版（#76）。原本がこの版から変わっていれば、本文は古いか外の変更と
+   * ぶつかるので、復元しても保存はこの版を基準に照合する（競合にして原本を上書きしない）。
+   * v0.1.9 までの snapshot には無い（undefined / null）。
+   */
+  base?: DiskRevision | null;
 }
 
 /** 開いている 1 文書の状態。 */
