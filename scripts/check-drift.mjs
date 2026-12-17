@@ -891,6 +891,44 @@ for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
   }
 }
 
+// G-029: 実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない。
+//   入力（keyboard.type / keyboard.insertText / replaceBody）のあと、点が出た（dirtyDot の toBeVisible）
+//   ことを見る前に dirtyDot の toHaveCount(0) を待つと、(1) 点が出る前に空振りで通り保存を確かめない、
+//   (2) 自動保存の 700ms と保存の IO を 1 つの待ちに押し込む（run 50064255930 の file-io.spec.ts:77）。
+//   同じブロックの文を順に見る（入力 → 点が出た → 点が無い の順でなければ止める）。
+//   正当な例外は scripts/test-exceptions.json に { file, rule: "vacuous-save-wait", target: 行番号, why } で書く。
+{
+  const INPUT = /\.keyboard\.(?:type|insertText)\s*\(|\.replaceBody\s*\(/;
+  const SHOWN = /dirtyDot\s*\)\s*\.toBeVisible\s*\(/;
+  const GONE = /dirtyDot\s*\)\s*\.toHaveCount\s*\(\s*0\s*\)/;
+  for (const file of testFiles('e2e-native', (n) => /\.spec\.(?:ts|mts|js|mjs)$/.test(n))) {
+    const { source, program } = parseFile(file);
+    const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    const hasBlock = (node) => node.type === 'BlockStatement' || Object.values(node).some((child) =>
+      Array.isArray(child) ? child.some((item) => item?.type && hasBlock(item)) : child?.type && hasBlock(child));
+    const walk = (node) => {
+      if (node.type === 'BlockStatement' || node.type === 'Program') {
+        let typed = false;
+        for (const statement of node.body) {
+          const text = source.slice(statement.start, statement.end);
+          // ブロックを含む文（test・describe の登録、for・if）は中のブロックを自分の順で見る。ここでは葉の文だけを見る。
+          if (hasBlock(statement)) continue;
+          if (INPUT.test(text)) typed = true;
+          if (SHOWN.test(text)) typed = false;
+          if (typed && GONE.test(text) && !excepted(file, 'vacuous-save-wait', String(lineOf(statement)))) {
+            errors.push(`${file}:${lineOf(statement)} 入力のあと、点が出た（dirtyDot の toBeVisible）のを見る前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+          }
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) walk(item); });
+        else if (child?.type) walk(child);
+      }
+    };
+    walk(program);
+  }
+}
+
 exceptions.forEach((e, i) => {
   if (!e.why?.trim()) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} に why（意図）が無い`);
   if (!usedExceptions.has(i)) errors.push(`${EXCEPTIONS_FILE}: ${e.file} ${e.rule} ${e.target} はもう使われていない（消す）`);

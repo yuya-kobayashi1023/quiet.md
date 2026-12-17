@@ -327,6 +327,45 @@ it('実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査�
   );
 });
 
+it('実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す', () => {
+  // 入力 → 点が出た → ディスク → 点が無い の順は通る。for の本体も自分の順で見る。
+  write('e2e-native/save.spec.ts', [
+    'test("例", async ({ app }) => {',
+    '  await app.page.keyboard.type("x");',
+    '  await expect(app.dirtyDot).toBeVisible();',
+    '  await expect.poll(() => read(file)).toBe("x");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  for (const win of [app]) {',
+    '    await win.replaceBody("y");',
+    '    await expect(win.dirtyDot).toBeVisible();',
+    '    await expect(win.dirtyDot).toHaveCount(0);',
+    '  }',
+    '});',
+  ].join('\n'));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 入力の直後に点が無いことだけを待つ（keyboard.type・insertText・replaceBody）と止める。
+  write('e2e-native/save.spec.ts', [
+    'test("例", async ({ app }) => {',
+    '  await app.page.keyboard.type("x");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  for (const win of [app]) {',
+    '    await win.replaceBody("y");',
+    '    await expect(win.editor).toHaveText("y");',
+    '    await expect(win.dirtyDot).toHaveCount(0);',
+    '  }',
+    '  await app.page.keyboard.insertText("z");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '});',
+  ].join('\n'));
+  expectErrors(
+    /save\.spec\.ts:3 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:7 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:10 .*vacuous-save-wait、G-029/,
+  );
+});
+
 it('通知の統一ルール（ADR-036 §3）の違反と未使用の移行例外を検出し、正当な形は通す', () => {
   mkdirSync(join(root, 'src/app'), { recursive: true });
   mkdirSync(join(root, 'src/ui/components'), { recursive: true });

@@ -130,9 +130,11 @@ test.describe("Workspace 履歴の新しいウィンドウで開く", () => {
       // 窓を前面に出さず、CDP で各 Window のページへ直接入力する。
       await win.replaceBody(text);
       await expect(win.editor).toHaveText(text);
+      // 入力が届いた（点が出た）のを見てから、保存の結果をディスクの中身で待つ（G-029）。
+      await expect(win.dirtyDot).toBeVisible();
+      await expect.poll(() => readFile(file, "utf8")).toBe(text);
       await expect(win.dirtyDot).toHaveCount(0);
       await expect.soft(win.page.getByRole("alert")).toHaveCount(0);
-      await expect.poll(() => readFile(file, "utf8")).toBe(text);
     }
     // A の保存が B に書き込まれていないことも確かめる。
     expect(await readFile(fileB, "utf8")).toBe("saved B");
