@@ -23,6 +23,8 @@
 - **外から開いた .md が履歴の Workspace に切り替わらない（CI だけ）** → CI の一時フォルダは 8.3 形式（`C:\Users\RUNNER~1\…`）。設定へ直接書いた履歴のパスが、アプリが正規化した長いパスと一致しない。一時フォルダは fixture の `tempDir`（realpath で長い名前にする）で作る。
 - **Recent の行が見えない** → Recent 区分は既定で畳まれている。「最近のファイル」を押して開いてから見る。
 - **ビルドできない（`link.exe` が無い）** → MSVC リンカ（Visual Studio Build Tools の「C++ によるデスクトップ開発」）が要る。入れられない環境では、実アプリの確認は CI（`E2E` の `Playwright (実アプリ + 実ファイル IO)`）で行う。
+- **E2E を回すと、打っている別のアプリで Alt を押したような動き（メニューにフォーカスが移る）が起きる** → tao の `set_focus` が前面化を拒まれたとき、
+  Alt キーを `SendInput` で送って前面化の権限を奪っている。`set_focus` を直接呼ばず `window_focus::bring_to_front` を通す（e2e 設定では OS に触れない。G-027）。
 - 別デスクトップ（`CreateDesktop`）や Windows Sandbox は使わない。前者は起動用のネイティブ補助が要り、後者は Windows Home では使えない（AUTO-110）。
 
 ## 根拠
