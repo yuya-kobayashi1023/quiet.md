@@ -691,6 +691,85 @@ describe("DocumentService", () => {
     expect(service.session?.text).toBe("mine");
   });
 
+  it.each(["keepMine", "partial"] as const)(
+    "#116: 書き込みのあと保存の応答が返る前に B が書き戻されたら（%s）、画面だけを保存済みにせず、ディスクの B に合わせる",
+    async (kind) => {
+      const service = new DocumentService();
+      await service.open("/notes/a.md");
+      service.edit("mine");
+      externalWrite("/notes/a.md", "B");
+      const b = await native.documentRevision("/notes/a.md");
+      await service.handleExternalChange("/notes/a.md", b);
+      const real = native.saveDocument;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        // 1. 結果をディスクに書き、まだ応答を返さない。
+        const written = await real(input);
+        // 2. 外で B と同じ本文を書き戻し、その通知が先に届く。
+        vi.setSystemTime(Date.now() + 1000);
+        externalWrite("/notes/a.md", "B");
+        await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        // 3. 保存の応答を返す。
+        return written;
+      });
+
+      if (kind === "keepMine") await service.keepMine();
+      else {
+        const compare = (await service.openConflictCompare())!;
+        const decided = await service.decideConflict(compare.revision, { content: "結果" });
+        // 書いた結果は読み直しで置き換わった。古い結果を Editor に流さない。
+        expect(decided.apply).toBeNull();
+      }
+      await settle();
+
+      expect((await native.readDocument("/notes/a.md")).content).toBe("B");
+      expect(service.session?.text).toBe("B");
+      expect(service.session?.saveState).toBe("clean");
+    },
+  );
+
+  it("書き込みのあと保存の応答が返る前に、基準の本文が書き戻されたら（ふだんの保存）、画面だけを保存済みにしない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const base = (await native.readDocument("/notes/a.md")).content;
+    service.edit("新しい本文");
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", base);
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      return written;
+    });
+
+    await service.save();
+    await settle();
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe(base);
+    expect(service.session?.text).toBe(base);
+    expect(service.session?.saveState).toBe("clean");
+  });
+
+  it("書き込みの前に基準の本文が書き直されても（ふだんの保存）、保存は成功し、画面とディスクは新しい本文", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const base = (await native.readDocument("/notes/a.md")).content;
+    service.edit("新しい本文");
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", base);
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      return real(input);
+    });
+
+    await service.save();
+    await settle();
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe("新しい本文");
+    expect(service.session?.text).toBe("新しい本文");
+    expect(service.session?.saveState).toBe("clean");
+  });
+
   it("#116: 保存成功後の控え削除待ちに届いた、B と同じ本文の新しい外部変更を見逃さない", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

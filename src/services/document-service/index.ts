@@ -153,6 +153,12 @@ export class DocumentService {
    * 応答前は Rust が本文のハッシュで照合して書くので、同じ本文の通知は重複として捨てる。応答後は版全体（mtime 含む）で照合する（#116）。
    */
   private resolving: { path: string; revision: DiskRevision; saved: boolean } | null = null;
+  /**
+   * 保存 command を呼んでから応答が返るまでの文書。この間に届いた「既知の版と同じ本文・違う版」の通知は、
+   * 実際の書き込みの前か後かを区別できない。捨てずに覚えておき、応答のあとでディスクと書いた版を比べる
+   * （書き込みのあとに同じ本文が書き戻されていたら外部変更として扱い直す。PR #117 再レビュー P1）。
+   */
+  private inFlight: { path: string; deferred: DiskRevision | null } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -673,6 +679,8 @@ export class DocumentService {
       const ready = currentSave();
       if (!ready || ready.saveState === "missing") return;
       if (ready.saveState === "conflict") return protectLatest();
+      const flight = { path: session.path, deferred: null as DiskRevision | null };
+      this.inFlight = flight;
       const revision = await native.saveDocument({
         path: session.path,
         content: snapshot,
@@ -681,6 +689,8 @@ export class DocumentService {
         // 退避できた外部版は保存時の照合だけに使い、原稿の基準版にはしない。
         expectedRevision: backedUpRevision ?? session.revision,
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
+      }).finally(() => {
+        if (this.inFlight === flight) this.inFlight = null;
       });
       if (resolution && this.resolving?.path === session.path) this.resolving.saved = true;
 
@@ -705,6 +715,13 @@ export class DocumentService {
         // 組み立てた本文を書けた。ここで初めて自分の本文を結果に替える（Editor は App が 1 回の変更として入れる）。
         ...(resolution?.content != null && !textChanged ? { text: snapshot } : {}),
       });
+
+      // 応答前に覚えた通知が、書き込みのあとの書き戻しだったか。ディスクが書いた版のままでなければ、
+      // 今のディスクの版を外部変更として扱い直す（clean なら読み直し、dirty なら競合）。
+      if (flight.deferred) {
+        const now = await native.documentRevision(session.path).catch(() => null);
+        if (now && !sameRevision(now, revision)) await this.handleExternalChange(session.path, now);
+      }
 
       if (textChanged) {
         this.scheduleAutosave();
@@ -809,18 +826,25 @@ export class DocumentService {
     this.lastNotification = { revision };
     // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
     const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
-    if (known?.contentHash === revision.contentHash) return;
+    const flight = this.inFlight?.path === path ? this.inFlight : null;
+    if (known?.contentHash === revision.contentHash) {
+      // 保存の応答待ちに届いた、同じ本文の違う版。書き込みの前か後か分からないので、応答のあとで確かめる。
+      if (flight && !sameRevision(known, revision)) flight.deferred = revision;
+      return;
+    }
     // 競合の解消で B に対して保存している間の B の重複通知。新しい C は下で競合にする。
     // 本文だけでなく mtime・大きさまで同じ版に限る。保存の成功後（控えの削除待ち）に外で B と同じ本文が
     // 書き直された本物の変更まで捨てると、画面が古いまま残る（#116）。
-    // 保存 command の応答前は本文のハッシュで照合する（Rust の照合と同じ。同じ本文の書き直しも上書きして保存は成功する）。
-    if (
-      this.resolving?.path === path &&
-      (this.resolving.saved
-        ? sameRevision(this.resolving.revision, revision)
-        : this.resolving.revision.contentHash === revision.contentHash)
-    )
-      return;
+    // 同じ版なら重複。本文だけ同じで版が違うとき、保存 command の応答前は書き込みの前か後か分からないので、
+    // 捨てずに応答のあとでディスクと書いた版を比べる（Rust は本文のハッシュで照合するので、前なら上書きして成功する）。
+    // 応答のあと（控えの削除待ち）なら本物の変更として下で扱う（#116）。
+    if (this.resolving?.path === path && this.resolving.revision.contentHash === revision.contentHash) {
+      if (sameRevision(this.resolving.revision, revision)) return;
+      if (!this.resolving.saved) {
+        if (flight) flight.deferred = revision;
+        return;
+      }
+    }
     // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
     if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 
