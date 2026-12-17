@@ -513,6 +513,113 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     expect(documentService.session?.saveState).toBe("clean");
   });
 
+  it("新しいバナー3種（closeGuardError・recoveryWarning・externalChangeError）は Split では編集側、Read では Preview 側に1つずつ表示される", async () => {
+    vi.spyOn(native, "onWindowClose").mockRejectedValue(new native.NativeError("IO_ERROR"));
+    let emitFileChange!: (event: native.FileWatchEvent) => void;
+    vi.spyOn(native, "onFileChange").mockImplementation(async (handler) => {
+      emitFileChange = handler;
+      return () => {};
+    });
+    let warn!: (message: string) => void;
+    vi.spyOn(documentService, "onRecoveryWarning").mockImplementation((listener) => {
+      warn = listener;
+      return () => {};
+    });
+    // Split / Read の Preview が使う。jsdom には無い。
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const before = settingsService.get().viewMode;
+    settingsService.update({ viewMode: "split" });
+
+    try {
+      await documentService.open("/notes/a.md");
+      await act(async () => {
+        root.render(<App />);
+        await flushMicrotasks();
+      });
+      vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      await act(async () => {
+        warn(RECOVERY_WARNING);
+        emitFileChange({
+          type: "changed",
+          path: "/notes/a.md",
+          revision: { modifiedAt: 2000, size: 30, contentHash: "ext-1" },
+        });
+        await flushMicrotasks();
+      });
+
+      const messages = [
+        "終了時の保存確認を開始できませんでした",
+        RECOVERY_WARNING,
+        "外部の変更を読み込めませんでした",
+      ];
+      const bannersIn = (selector: string) =>
+        [...host.querySelectorAll<HTMLElement>(`${selector} .banner[role="alert"]`)].map(
+          (b) => b.textContent ?? "",
+        );
+      const expectOnlyIn = (pane: string, other: string) => {
+        const shown = bannersIn(pane);
+        for (const message of messages) {
+          expect(shown.filter((text) => text.includes(message))).toHaveLength(1);
+        }
+        expect(bannersIn(other)).toHaveLength(0);
+      };
+
+      expectOnlyIn(".editor-pane", ".preview-pane");
+
+      await act(async () => {
+        settingsService.update({ viewMode: "read" });
+        await flushMicrotasks();
+      });
+      expectOnlyIn(".preview-pane", ".editor-pane");
+
+      await act(async () => {
+        settingsService.update({ viewMode: "split" });
+        await flushMicrotasks();
+      });
+      expectOnlyIn(".editor-pane", ".preview-pane");
+    } finally {
+      settingsService.update({ viewMode: before });
+    }
+  });
+
+  it("ADR-036 §2.2(B): 名前変更の失敗（.title-error）は role=alert で支援技術に伝える", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
+    vi.spyOn(documentService, "rename").mockRejectedValue(new native.NativeError("IO_ERROR"));
+
+    await documentService.open("/notes/a.md");
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    const title = host.querySelector<HTMLTextAreaElement>(".title-input")!;
+    await act(async () => {
+      title.focus();
+      // React の onChange を起こすため、prototype の setter で値を入れる（呼び出し時の this は title）。
+      // oxlint-disable-next-line typescript/unbound-method -- 下の setValue.call で this を明示する。
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setValue.call(title, "新しい名前");
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+    });
+    await act(async () => {
+      title.blur();
+      await flushMicrotasks();
+    });
+
+    const error = host.querySelector<HTMLElement>(".title-error");
+    expect(error).not.toBeNull();
+    expect(error?.getAttribute("role")).toBe("alert");
+  });
+
   it("終了時の保存確認登録失敗（closeGuardError）はノート未選択の空状態でも role=alert の持続バナーで表示し、3秒後も消えず再試行と閉じるで解消する", async () => {
     vi.spyOn(native, "onFileChange").mockResolvedValue(() => {});
     let attempts = 0;

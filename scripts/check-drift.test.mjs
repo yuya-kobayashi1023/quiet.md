@@ -419,3 +419,27 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
   );
   expect(stderr).not.toMatch(/Good\.tsx/);
 });
+
+it('インラインエラーの role="alert" は要素単位の許可一覧（ファイル＋静的 className）だけ通す（ADR-036 §2.2(B)、G-003）', () => {
+  mkdirSync(join(root, 'src/app'), { recursive: true });
+  mkdirSync(join(root, 'src/features/frontmatter'), { recursive: true });
+  write('src/app/App.tsx', 'export const T = () => <p className="title-error" role="alert">x</p>;');
+  write('src/features/frontmatter/Metadata.tsx', 'export const M = () => <p className="metadata-error" role="alert">x</p>;');
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  write('src/app/App.tsx', [
+    'export const T = () => <p className="title-error" role="alert">x</p>;',
+    'export const U = () => <p className="other" role="alert">x</p>;',
+    'export const V = () => <p className="title-error" role="status">x</p>;',
+    'export const W = () => <p className={cls} role="alert">x</p>;',
+  ].join('\n'));
+  write('src/features/frontmatter/Metadata.tsx', 'export const M = () => <p className="title-error" role="alert">x</p>;');
+  const stderr = expectErrors(
+    /App\.tsx:2 role="alert": 許可一覧外/,
+    /App\.tsx:3 role="status": 許可一覧外/,
+    /App\.tsx:4 role="alert": 許可一覧外/,
+    /Metadata\.tsx:1 role="alert": 許可一覧外/,
+  );
+  expect(stderr).not.toMatch(/App\.tsx:1 /);
+});

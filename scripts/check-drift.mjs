@@ -764,6 +764,20 @@ exceptions.forEach((e, i) => {
     'src/features/shell/TopBar.tsx',
   ]);
 
+  // 通知 UI の基盤ファイル以外で role="alert" を許す、要素単位の許可一覧（ADR-036 §2.2(B) のインラインエラー）。
+  // ファイル全体を許可せず、静的な className が一致する要素だけに絞る。
+  const INLINE_ERROR_ALLOWLIST = [
+    { file: 'src/app/App.tsx', className: 'title-error' },
+    { file: 'src/features/frontmatter/Metadata.tsx', className: 'metadata-error' },
+  ];
+  const isAllowedInlineError = (file, element) => {
+    const cls = (element.attributes ?? []).find(
+      (a) => a.type === 'JSXAttribute' && a.name?.type === 'JSXIdentifier' && a.name.name === 'className',
+    );
+    const value = staticStringOf(cls?.value);
+    return INLINE_ERROR_ALLOWLIST.some((e) => e.file === file && e.className === value);
+  };
+
   const ALLOWED_URGENCIES = new Set([
     'action_required',
     'data_risk_supplement',
@@ -1045,7 +1059,7 @@ exceptions.forEach((e, i) => {
           }
           if (attr.name.name === 'role') {
             const role = hasAlertOrStatusRole(attr.value);
-            if (role) {
+            if (role && !(role === 'alert' && isAllowedInlineError(file, node))) {
               errors.push(`${file}:${lineOf(attr)} role="${role}": 許可一覧外のファイルで通知ロールを新設できない（ADR-036 §3.2、G-003）`);
             }
           }

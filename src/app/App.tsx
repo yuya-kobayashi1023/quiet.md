@@ -1741,7 +1741,7 @@ export function App() {
                         })}
                         ref={titleInput}
                       />
-                      {titleError ? <p className="title-error">{titleError}</p> : null}
+                      {titleError ? <p className="title-error" role="alert">{titleError}</p> : null}
                       {slice.raw != null ? (
                         <Suspense
                           fallback={
