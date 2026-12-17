@@ -381,6 +381,27 @@ mod tests {
                 to
             );
         }
+
+        /// AC-S-3: Archive の前に最後に保存した内容を残す。Archive はファイルを動かさないので鍵は変わらない。
+        #[test]
+        fn ac_s_3_archive_keeps_last_save_under_the_same_key() {
+            let fx = Fixture::new("archive");
+            fx.state.set_workspace(fx.workspace.clone(), None).unwrap();
+            let note = fx.note("a.md", b"opened");
+            fx.save(&note, "saved");
+            fx.tick(1000);
+
+            crate::commands::workspace::set_archived(fx.state.clone(), vec!["a.md".into()], true)
+                .unwrap();
+
+            assert_eq!(
+                fx.versions(&note),
+                vec![
+                    (Trigger::Open, b"opened".to_vec()),
+                    (Trigger::Leave, b"\xef\xbb\xbfsaved".to_vec())
+                ]
+            );
+        }
     }
 
     #[test]
