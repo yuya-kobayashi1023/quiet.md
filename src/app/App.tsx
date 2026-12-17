@@ -1243,8 +1243,9 @@ export function App() {
       setConflictView(null);
       if (outcome !== "resolved") return;
       // 部分的な取り込みは、原本に書けてから Editor に 1 回の変更として入れる（Ctrl+Z で決める前に戻せる）。
+      // content は書いたあとに読み直していないときだけ届く（decideConflict の apply）。今の本文と違えば流さない。
       const view = editorView.current;
-      if (content != null && view) {
+      if (content != null && view && documentService.session?.text === content) {
         const { bodyOffset } = detectFrontmatter(content);
         const body = content.slice(bodyOffset);
         frontmatterPrefix.current = content.slice(0, bodyOffset);

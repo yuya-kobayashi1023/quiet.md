@@ -186,6 +186,62 @@ describe("競合の差分（ADR-038）", () => {
     expect(host.querySelector(".toast")).toBeNull();
   });
 
+  it("AC-T-4: Alt+↓ でフォーカスしたボタンで Enter（ネイティブの click）しても、フォーカスが比べる画面に残り、続けて移れる", async () => {
+    await openConflictCompare();
+    const key = async (target: Element, init: KeyboardEventInit) => {
+      await act(async () => {
+        target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+      });
+    };
+    await key(compare()!, { key: "ArrowDown", altKey: true });
+    const first = document.activeElement as HTMLButtonElement;
+    expect(first.closest(".compare-hunk")?.getAttribute("data-hunk")).toBe("0");
+    // 実際の Enter はフォーカスされたボタンに届き、ブラウザが click にする。
+    await key(first, { key: "Enter" });
+    await act(async () => {
+      first.click();
+    });
+    expect(hunkStates()).toEqual(["外部の版を使う", "自分の版を使う"]);
+    const after = document.activeElement as HTMLElement;
+    expect(after.closest(".compare-hunk")?.getAttribute("data-hunk")).toBe("0");
+    expect(after.textContent).toBe("自分の版に戻す");
+    // 続けて Alt+↓ で次のかたまりへ、Esc で閉じられる。
+    await key(after, { key: "ArrowDown", altKey: true });
+    expect((document.activeElement as HTMLElement).closest(".compare-hunk")?.getAttribute("data-hunk")).toBe("1");
+    await key(document.activeElement!, { key: "Escape" });
+    expect(compare()).toBeNull();
+  });
+
+  it("P0: 部分的な取り込みのあと控えの削除待ちに外部の版で読み直したら、古い結果を Editor に流さず、autosave でも外部の版を上書きしない", async () => {
+    await openConflictCompare();
+    const external = "# A\n前\n外部の一\n1\n2\n3\n4\n5\n6\n7\n8\n外部の二\n後\n外で再び";
+    let release!: () => void;
+    const reloaded = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const realClear = native.clearRecoverySnapshot;
+    vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      externalWrite(PATH, external);
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+      // 読み直した Editor を描画してから、削除待ちを解放する。
+      await reloaded;
+      return realClear(path);
+    });
+    await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
+    await click(button(compare()!, "この内容で決める"));
+    await until(() => documentService.session?.text === external, "外部の版の読み直し");
+    await tick(50);
+    release();
+    await until(() => compare() == null, "比べる画面が閉じる");
+
+    expect(host.querySelector(".cm-content")?.textContent).toContain("外で再び");
+    expect(documentService.session?.saveState).toBe("clean");
+    await tick(1500);
+    expect((await native.readDocument(PATH)).content).toBe(external);
+    expect(documentService.session?.saveState).toBe("clean");
+  });
+
   it("AC-T-9: 閉じると何も決めずに Editor に戻り、banner は残り、autosave は止まったまま", async () => {
     await openConflictCompare();
     await click(button(compare()!, "閉じる（Esc）"));

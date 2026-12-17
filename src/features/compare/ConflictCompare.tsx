@@ -11,7 +11,7 @@
 import { useCallback, useState } from "react";
 import { assembleFromModel, type CompareModel } from "@/domain/document/compare-view";
 import { countTheirs, toggleChoice, type HunkChoice } from "@/domain/document/conflict-diff";
-import { documentService, type ConflictCompare as ConflictVersions, type ConflictOutcome } from "@/services/document-service";
+import { documentService, type ConflictCompare as ConflictVersions, type ConflictDecision, type ConflictOutcome } from "@/services/document-service";
 import CompareView from "./CompareView";
 
 export interface ConflictCompareProps {
@@ -41,22 +41,18 @@ export default function ConflictCompare({ versions, notice, onDecided, onClose }
   const decide = async (decision: "mine" | "theirs" | "selected") => {
     if (busy || !model) return;
     let target: "mine" | "theirs" | { content: string } = decision === "selected" ? "mine" : decision;
-    let content: string | null = null;
     if (decision === "selected") {
       const theirs = countTheirs(choices);
       if (theirs === model.count && theirs > 0) target = "theirs";
-      else if (theirs > 0) {
-        content = assembleFromModel(model, choices);
-        target = { content };
-      }
+      else if (theirs > 0) target = { content: assembleFromModel(model, choices) };
     }
     setBusy(true);
-    let outcome: ConflictOutcome = "unresolved";
+    let result: ConflictDecision = { outcome: "unresolved", apply: null };
     try {
-      outcome = await documentService.decideConflict(versions.revision, target);
+      result = await documentService.decideConflict(versions.revision, target);
     } finally {
       setBusy(false);
-      onDecided(outcome, outcome === "resolved" ? content : null);
+      onDecided(result.outcome, result.apply);
     }
   };
 

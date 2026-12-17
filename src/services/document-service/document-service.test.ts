@@ -522,7 +522,7 @@ describe("DocumentService", () => {
   it("AC-T-5: 部分的な取り込みは、自分の本文を退避し、B を履歴に残してから結果を書き、成功してから本文を替える", async () => {
     const { service, compare } = await openCompare();
     const loadId = service.store.get().loadId;
-    const outcome = await service.decideConflict(compare.revision, { content: "共通\n外部の行\n末尾\n" });
+    const { outcome } = await service.decideConflict(compare.revision, { content: "共通\n外部の行\n末尾\n" });
 
     expect(outcome).toBe("resolved");
     expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾\n");
@@ -541,13 +541,16 @@ describe("DocumentService", () => {
   ] as const)("AC-T-5: %s に失敗したら、原本も本文も変えず競合のまま", async (_step, fail) => {
     const { service, compare } = await openCompare();
     fail();
-    const outcome = await service.decideConflict(compare.revision, { content: "結果" });
+    const { outcome } = await service.decideConflict(compare.revision, { content: "結果" });
     await settle();
 
     expect(outcome).toBe("unresolved");
     expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n外部の行\n末尾");
     expect(service.session?.text).toBe("共通\n自分の行\n末尾");
-    expect(service.session?.saveState).not.toBe("clean");
+    // 書き込みの失敗でも save_error にせず、競合と B を保つ（差分の入口を残す。PR #117 レビュー P1）。
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.store.get().incoming?.revision.contentHash).toBe(compare.revision.contentHash);
+    expect(service.session?.problem?.message).toBeTruthy();
     setFallbackRecoveryWriteError(null);
     setFallbackExternalKeepError(null);
     setFallbackSaveError(null);
@@ -562,7 +565,7 @@ describe("DocumentService", () => {
       await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
 
       const decision = kind === "partial" ? { content: "結果" } : kind;
-      expect(await service.decideConflict(compare.revision, decision)).toBe("changed");
+      expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("changed");
       expect((await native.readDocument("/notes/a.md")).content).toBe("C");
       expect(service.session?.text).toBe("共通\n自分の行\n末尾");
       expect(service.session?.saveState).toBe("conflict");
@@ -581,7 +584,7 @@ describe("DocumentService", () => {
       externalWrite("/notes/a.md", "C");
 
       const decision = kind === "partial" ? { content: "結果" } : kind;
-      expect(await service.decideConflict(compare.revision, decision)).toBe("changed");
+      expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("changed");
       expect((await native.readDocument("/notes/a.md")).content).toBe("C");
       expect(service.session?.text).toBe("共通\n自分の行\n末尾");
       expect(service.session?.saveState).toBe("conflict");
@@ -599,15 +602,59 @@ describe("DocumentService", () => {
       externalWrite("/notes/a.md", "C");
       return realDiscard(path);
     });
-    expect(await service.decideConflict(compare.revision, { content: "結果" })).toBe("changed");
+    expect((await service.decideConflict(compare.revision, { content: "結果" })).outcome).toBe("changed");
     expect((await native.readDocument("/notes/a.md")).content).toBe("C");
     expect(service.session?.saveState).toBe("conflict");
+  });
+
+  it.each([
+    ["theirs", false],
+    ["theirs", true],
+    ["partial", false],
+    ["partial", true],
+  ] as const)(
+    "AC-T-8: 退避の書き込み中に C に替わったら（%s・通知 %s）、入れも書きもせず選び直させ、live の snapshot を残す",
+    async (kind, notify) => {
+      const { service, compare } = await openCompare();
+      const realDiscard = native.discardRecoverySnapshot;
+      vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+        vi.setSystemTime(Date.now() + 1000);
+        externalWrite("/notes/a.md", "C");
+        if (notify) await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        return realDiscard(path);
+      });
+      const decision = kind === "partial" ? { content: "結果" } : kind;
+      expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("changed");
+      await settle();
+
+      expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+      expect(service.session?.text).toBe("共通\n自分の行\n末尾");
+      expect(service.session?.saveState).toBe("conflict");
+      expect(service.session?.problem?.message).toBe("ファイルが外で再び変更されました。もう一度選んでください。");
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["共通\n自分の行\n末尾"]);
+      expect((await service.openConflictCompare())?.theirs).toBe("C");
+    },
+  );
+
+  it("P0: 部分的な取り込みのあと、控えの削除待ちに外部変更で読み直したら、組み立てた結果を Editor に流さない", async () => {
+    const { service, compare } = await openCompare();
+    const realClear = native.clearRecoverySnapshot;
+    vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "共通\n外部の行\n末尾");
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      return realClear(path);
+    });
+    const decided = await service.decideConflict(compare.revision, { content: "結果" });
+    expect(decided).toEqual({ outcome: "resolved", apply: null });
+    expect(service.session?.text).toBe("共通\n外部の行\n末尾");
+    expect(service.session?.saveState).toBe("clean");
   });
 
   it("AC-T-7: すべて外部の版は読み直すだけで原本を書かず、先に自分の本文を discarded へ退避する", async () => {
     const { service, compare } = await openCompare();
     const save = vi.spyOn(native, "saveDocument");
-    expect(await service.decideConflict(compare.revision, "theirs")).toBe("resolved");
+    expect((await service.decideConflict(compare.revision, "theirs")).outcome).toBe("resolved");
     expect(save).not.toHaveBeenCalled();
     expect(service.session?.text).toBe("共通\n外部の行\n末尾");
     expect(recoveryState().discarded.map((s) => s.content)).toEqual(["共通\n自分の行\n末尾"]);
@@ -615,9 +662,33 @@ describe("DocumentService", () => {
 
   it("AC-T-6: すべて自分の版は B を履歴に残してから自分の本文を書く", async () => {
     const { service, compare } = await openCompare();
-    expect(await service.decideConflict(compare.revision, "mine")).toBe("resolved");
+    expect((await service.decideConflict(compare.revision, "mine")).outcome).toBe("resolved");
     expect((await native.readDocument("/notes/a.md")).content).toBe("共通\n自分の行\n末尾");
     expect(fallbackKeptExternals()).toEqual([{ path: "/notes/a.md", content: "共通\n外部の行\n末尾" }]);
+  });
+
+  it("#116: 保存 command の応答前に届いた、B と同じ本文の書き直しは競合にせず、保存の成功を捨てない", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("mine");
+    externalWrite("/notes/a.md", "B");
+    const b = await native.documentRevision("/notes/a.md");
+    await service.handleExternalChange("/notes/a.md", b);
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      // 書く直前に、外で B と同じ本文が mtime だけ進めて書き直された。Rust は本文のハッシュで照合して書く。
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite("/notes/a.md", "B");
+      await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+      return real(input);
+    });
+
+    await service.keepMine();
+    await settle();
+
+    expect((await native.readDocument("/notes/a.md")).content).toBe("mine");
+    expect(service.session?.saveState).toBe("clean");
+    expect(service.session?.text).toBe("mine");
   });
 
   it("#116: 保存成功後の控え削除待ちに届いた、B と同じ本文の新しい外部変更を見逃さない", async () => {

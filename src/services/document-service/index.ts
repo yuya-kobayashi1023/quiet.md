@@ -74,6 +74,15 @@ export interface ConflictCompare {
  */
 export type ConflictOutcome = "resolved" | "changed" | "unresolved";
 
+export interface ConflictDecision {
+  outcome: ConflictOutcome;
+  /**
+   * Editor に 1 回の変更として入れる本文（部分的な取り込みで原本に書いた結果）。
+   * 書いたあとに外部変更で読み直した（Editor を作り直した）・本文が替わったときは null。古い結果を流さない（PR #117 レビュー P0）。
+   */
+  apply: string | null;
+}
+
 /** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
 export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
@@ -139,7 +148,11 @@ export class DocumentService {
   private reloadRequest = 0;
   private lastNotification: { revision: DiskRevision } | null = null;
   /** 競合の解消で外部の版 B に対して保存している間だけ持つ（ADR-038 §3）。B の重複通知を見分ける。 */
-  private resolving: { path: string; revision: DiskRevision } | null = null;
+  /**
+   * 競合の解消で B に対して保存している間の B。`saved` は保存 command が成功を返したあと（控えの削除待ち）。
+   * 応答前は Rust が本文のハッシュで照合して書くので、同じ本文の通知は重複として捨てる。応答後は版全体（mtime 含む）で照合する（#116）。
+   */
+  private resolving: { path: string; revision: DiskRevision; saved: boolean } | null = null;
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -375,7 +388,10 @@ export class DocumentService {
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
    * 終了・再読込の確定までを同じキューに入れ、後続の即時・定期書込が旧版を復活させる隙を作らない。
    */
-  private setAside(session: DocumentSession, commit: () => boolean): Promise<boolean> {
+  private setAside(
+    session: DocumentSession,
+    commit: (unchanged: () => boolean) => boolean | Promise<boolean>,
+  ): Promise<boolean> {
     return this.queueRecovery(async () => {
       // conflict / recovered 中の IME 入力は、同期するまで session の参照が変わらない。
       const unchanged = () => {
@@ -388,8 +404,8 @@ export class DocumentService {
       if (!unchanged()) return false;
       await native.discardRecoverySnapshot(session.path);
       this.snapshotMayExist = false;
-      if (unchanged()) return commit();
-      // 退避後に追記や IME 入力が見つかって中止した。live の snapshot は空なので、定期書込を待たずに残す。
+      if (unchanged() && (await commit(unchanged))) return true;
+      // 退避後に追記や IME 入力・外部変更が見つかって中止した。live の snapshot は空なので、定期書込を待たずに残す。
       const latest = this.session;
       if (latest?.path === session.path && latest.saveState !== "clean") {
         await this.writeSnapshot(latest.path, latest.text, latest.revision).catch(() => {
@@ -595,7 +611,7 @@ export class DocumentService {
         }));
         // 基準版は A のまま、解消中の外部の版 B を別に覚える。incoming を消したあとに届く B の重複通知を
         // A と比べて新しい変更と誤り、保存の結果（成功・記録失敗の理由）を競合で覆わないようにする。
-        const resolving = { path: backup.session.path, revision: backup.revision };
+        const resolving = { path: backup.session.path, revision: backup.revision, saved: false };
         this.resolving = resolving;
         return this.performSave(backup).finally(() => {
           if (this.resolving === resolving) this.resolving = null;
@@ -666,6 +682,7 @@ export class DocumentService {
         expectedRevision: backedUpRevision ?? session.revision,
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
       });
+      if (resolution && this.resolving?.path === session.path) this.resolving.saved = true;
 
       const current = currentSave();
       if (!current) return;
@@ -701,7 +718,7 @@ export class DocumentService {
       const notKept = externalNotKept(error.code);
       const revision = error.code === "CONFLICT"
         ? await native.documentRevision(session.path).catch(() => null)
-        : notKept ? backedUpRevision ?? null : null;
+        : (notKept || resolution) && error.code !== "NOT_FOUND" ? backedUpRevision ?? null : null;
       const current = currentSave();
       if (!current || current.saveState === "missing") return;
       // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
@@ -713,7 +730,11 @@ export class DocumentService {
             ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
             : error.code === "NOT_FOUND"
               ? { kind: "missing", message: error.message }
-              : { kind: "save_error", message: error.message };
+              // 競合の解消の保存が失敗した。外部の版 B は原本に残っている。save_error にすると差分の入口が消え、
+              // 再試行が B を知らない通常の保存になる。競合と B を保ち、理由を出す（PR #117 レビュー P1）。
+              : resolution
+                ? { kind: "conflict", message: error.message }
+                : { kind: "save_error", message: error.message };
 
         this.cancelAutosave();
         this.store.set((prev) => ({
@@ -792,7 +813,14 @@ export class DocumentService {
     // 競合の解消で B に対して保存している間の B の重複通知。新しい C は下で競合にする。
     // 本文だけでなく mtime・大きさまで同じ版に限る。保存の成功後（控えの削除待ち）に外で B と同じ本文が
     // 書き直された本物の変更まで捨てると、画面が古いまま残る（#116）。
-    if (this.resolving?.path === path && sameRevision(this.resolving.revision, revision)) return;
+    // 保存 command の応答前は本文のハッシュで照合する（Rust の照合と同じ。同じ本文の書き直しも上書きして保存は成功する）。
+    if (
+      this.resolving?.path === path &&
+      (this.resolving.saved
+        ? sameRevision(this.resolving.revision, revision)
+        : this.resolving.revision.contentHash === revision.contentHash)
+    )
+      return;
     // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
     if (this.staleFor(session)?.contentHash === revision.contentHash) return;
 
@@ -932,8 +960,40 @@ export class DocumentService {
    * - 文字列: 部分的に取り込んだ結果。(1) 自分の本文を `discarded/` へ退避 → (2) 書く直前にディスクを B と照合
    *   → (3) 保存 command が B を履歴に残し、同じ command の中で結果を書く。成功するまで Editor の本文は変えない
    */
-  async decideConflict(b: DiskRevision, decision: "mine" | "theirs" | { content: string }): Promise<ConflictOutcome> {
+  async decideConflict(
+    b: DiskRevision,
+    decision: "mine" | "theirs" | { content: string },
+  ): Promise<ConflictDecision> {
+    const outcome = await this.runDecision(b, decision);
+    const { session, loadId } = this.store.get();
+    const content = typeof decision === "object" ? decision.content : null;
+    return {
+      outcome,
+      apply:
+        outcome === "resolved" && content != null && loadId === this.decidingLoadId && session?.text === content
+          ? content
+          : null,
+    };
+  }
+
+  /** decideConflict を始めたときの loadId。書いたあとに読み直したら、組み立てた結果を Editor に入れない。 */
+  private decidingLoadId = -1;
+
+  /** 同じ文書が競合のままで、外部の版が B から替わった（通知が届いた）か。 */
+  private movedFrom(path: string, b: DiskRevision): boolean {
+    const { session, incoming } = this.store.get();
+    return session?.path === path && session.saveState === "conflict" && incoming?.revision.contentHash !== b.contentHash;
+  }
+
+  /** 今の session で選び直させる（markChanged の、参照が替わったあと版）。 */
+  private markChangedLatest(revision: DiskRevision | null): void {
+    const latest = this.session;
+    if (latest?.saveState === "conflict") this.markChanged(latest, revision);
+  }
+
+  private async runDecision(b: DiskRevision, decision: "mine" | "theirs" | { content: string }): Promise<ConflictOutcome> {
     this.syncPendingEdit(false);
+    this.decidingLoadId = this.store.get().loadId;
     const session = this.session;
     if (session?.saveState !== "conflict") return "unresolved";
     const path = session.path;
@@ -947,6 +1007,11 @@ export class DocumentService {
       await this.reloadFromDisk(b);
     } else {
       const setAside = await this.setAside(session, () => true).catch(() => false);
+      // 退避の間に C の通知が届くと session の参照が替わる。失敗ではなく、選び直させる（PR #117 レビュー P1）。
+      if (this.movedFrom(path, b)) {
+        this.markChangedLatest(null);
+        return "changed";
+      }
       if (!setAside) {
         if (this.session === session) {
           this.patchSession({
@@ -957,6 +1022,14 @@ export class DocumentService {
       }
       // 退避の書き込み中にディスクが変わっていないか、書く直前に確かめる。
       const now = await native.documentRevision(path).catch(() => null);
+      if (this.movedFrom(path, b)) {
+        this.markChangedLatest(null);
+        await this.queueRecovery(async () => {
+          const latest = this.session;
+          if (latest?.path === path) await this.writeSnapshot(path, latest.text, latest.revision);
+        }).catch(() => {});
+        return "changed";
+      }
       if (this.session !== session) return "unresolved";
       if (!now || now.contentHash !== b.contentHash || this.store.get().incoming?.revision.contentHash !== b.contentHash) {
         if (now) this.markChanged(session, now);
@@ -970,6 +1043,7 @@ export class DocumentService {
     if (after.session?.path !== path) return "unresolved";
     if (after.session.saveState === "clean") return "resolved";
     if (after.session.saveState === "conflict" && after.incoming?.revision.contentHash !== b.contentHash) {
+      this.markChangedLatest(null);
       return "changed";
     }
     return "unresolved";
@@ -1026,8 +1100,27 @@ export class DocumentService {
       });
       return true;
     };
-    if (session.saveState === "clean") finishReload();
-    else if (stillCurrent()) await this.setAside(session, finishReload);
+    if (session.saveState === "clean") {
+      finishReload();
+      return;
+    }
+    if (!stillCurrent()) return;
+    let movedTo: DiskRevision | null = null;
+    await this.setAside(session, async (unchanged) => {
+      if (expected) {
+        // 退避の書き込み中に、通知の届かない C に替わっていないか。替わっていたら読んだ B を入れない（AC-T-7 / AC-T-8）。
+        const now = await native.documentRevision(session.path).catch(() => null);
+        if (!now || now.contentHash !== doc.revision.contentHash) {
+          movedTo = now;
+          return false;
+        }
+        if (!unchanged()) return false;
+      }
+      return finishReload();
+    });
+    if (movedTo && this.session?.path === session.path && this.session.saveState === "conflict") {
+      this.markChangedLatest(movedTo);
+    }
   }
 
   /** save_error からの再試行。 */

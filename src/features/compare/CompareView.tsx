@@ -141,6 +141,9 @@ export default function CompareView({
         extensions: [
           compareExtensions(status.model, theirsLabel, heading),
           hunkField(status.model, (i) => {
+            // ボタンは選択が替わると作り直される。押したボタン（Enter のネイティブの click を含む）へフォーカスを戻し、
+            // 続く Alt+↑ / Alt+↓・Esc が比べる画面に届くようにする（PR #117 レビュー P2）。
+            focusHunk.current = true;
             selectionRef.current?.onCurrent(i);
             selectionRef.current?.onToggle(i);
           }),
