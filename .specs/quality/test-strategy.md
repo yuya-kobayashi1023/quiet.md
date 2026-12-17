@@ -244,7 +244,7 @@ AC に項目の無い ADR 由来の挙動は `ADR-011:` のように ADR 番号�
 | ブラウザ | `e2e/` | `npm run dev` と同じ vite dev server（IO はメモリ上のフォールバック）。UI の流れ | `npm run e2e` |
 | 実アプリ | `e2e-native/` | デバッグ版の Quiet（Windows / WebView2）。ディスク上の結果・外部変更 | `npm run e2e:native:build` → `npm run e2e:native` |
 
-どちらも CI（`.github/workflows/e2e.yml`、windows-latest）で pull request と master への push に回る。
+どちらも CI（`.github/workflows/e2e.yml`。ブラウザ版は `ubuntu-latest`、実アプリ版は `windows-latest`）で pull request と master への push に回る。
 固定時間の待ちは使わない。時間そのものを確かめる場合（Autosave delay）は Playwright の clock で時計を止めて進める。
 
 実アプリの E2E は、手元で回しても利用者が使っている画面のフォーカスを奪わない（AUTO-110、`guards.md` G-027）。

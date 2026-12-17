@@ -21,7 +21,8 @@ defaults:
 jobs:
   web:
     name: Playwright (vite dev)
-    runs-on: windows-latest
+    # ブラウザ版 E2E はメモリ上のフォールバック（browser-fallback.ts）だけを扱うため Linux で回す。
+    runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
@@ -33,6 +34,16 @@ jobs:
           cache: npm
 
       - run: npm ci
+
+      - name: Playwright の版を取得
+        id: playwright-version
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+
+      - name: Playwright ブラウザのキャッシュ
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Playwright のブラウザを入れる
         run: npx playwright install chromium
@@ -55,6 +66,10 @@ jobs:
     name: Playwright (実アプリ + 実ファイル IO)
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      # CI では incremental と巨大な MSVC PDB を省き、デバッグ版ビルドとキャッシュ展開を縮める。
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
 
     steps:
       - uses: actions/checkout@v4
@@ -64,16 +79,34 @@ jobs:
           node-version: 24
           cache: npm
 
+      # Swatinem/rust-cache は CARGO_* を環境ハッシュに含めるため、キャッシュ前に高速リンカ（lld-link）を設定する。
+      - name: 高速リンカ（lld-link）の設定
+        run: |
+          if command -v lld-link >/dev/null 2>&1; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+
+      # rustc の版をキーに含め、依存クレートの成果物だけをキャッシュする（target/ 丸ごとの肥大化を防ぐ）。
       - name: Cargo のキャッシュ
+        id: rust-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: e2e-native-debug0-v2
+
+      # Swatinem/rust-cache は registry/index を掃除するため、sparse index だけ別保存して毎回の取得を省く。
+      - name: Cargo registry index のキャッシュ
+        id: cargo-index
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            src-tauri/target
-          key: cargo-e2e-debug-${{ hashFiles('src-tauri/Cargo.lock') }}
-          restore-keys: cargo-e2e-debug-
+          path: ~/.cargo/registry/index
+          key: cargo-index-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: キャッシュヒット時のオフライン設定
+        run: |
+          if [ "${{ steps.rust-cache.outputs.cache-hit }}" = "true" ] && [ "${{ steps.cargo-index.outputs.cache-hit }}" = "true" ]; then
+            echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+          fi
 
       - run: npm ci
 
