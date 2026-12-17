@@ -11,7 +11,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,6 +27,7 @@ import {
   diffStringSequence,
   expectedNormalControls,
   expectedSettingsSection,
+  installClickListenerProbe,
 } from "@/domain/quietness/allowlist";
 import { App } from "./App";
 import { SettingsModal } from "@/features/settings/SettingsModal";
@@ -47,6 +48,16 @@ type MissingSettingKey = Exclude<keyof AppSettings, AllowedSettingKey>;
 type ExtraSettingKey = Exclude<AllowedSettingKey, keyof AppSettings>;
 const _assertNoMissingSettingKey: MissingSettingKey extends never ? true : never = true;
 const _assertNoExtraSettingKey: ExtraSettingKey extends never ? true : never = true;
+
+// addEventListener で付けたクリック系のリスナーを数えるため、アプリを描く前に記録の仕組みを入れる（G-062）。
+installClickListenerProbe();
+
+/** 設定の照合は背景から集める（dialog の外で背景の中にある部品も数える）。 */
+function backdropOf(dialog: Element): Element {
+  const backdrop = dialog.closest(".settings-backdrop");
+  if (!backdrop) throw new Error("設定の背景（.settings-backdrop）が見つかりません");
+  return backdrop;
+}
 
 // jsdom の Range には getClientRects が無く、CodeMirror の計測 rAF が未処理例外になる。
 if (!("getClientRects" in Range.prototype)) {
@@ -358,6 +369,68 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
       };
     }, "statusbar:clickable:履歴 3");
 
+    // PR #115 の独立レビュー指摘 1: onClick を持つ label、React の捕捉フェーズ、ref で付けた addEventListener。
+    const renderIntoStatusbar = (node: ReactNode) => () => {
+      const container = document.createElement("span");
+      host.querySelector("footer.statusbar")!.appendChild(container);
+      const inner = createRoot(container);
+      act(() => {
+        inner.render(node);
+      });
+      return () => {
+        act(() => inner.unmount());
+        container.remove();
+      };
+    };
+    expectRejected(
+      renderIntoStatusbar(
+        <label className="history-link" onClick={() => {}}>
+          履歴 3
+        </label>,
+      ),
+      "statusbar:label:履歴 3",
+    );
+    expectRejected(renderIntoStatusbar(<span onClickCapture={() => {}}>履歴 4</span>), "statusbar:clickable:履歴 4");
+    expectRejected(renderIntoStatusbar(<span onPointerDownCapture={() => {}}>履歴 4</span>), "statusbar:clickable:履歴 4");
+    expectRejected(
+      renderIntoStatusbar(<span ref={(el) => el?.addEventListener("click", () => {})}>履歴 5</span>),
+      "statusbar:clickable:履歴 5",
+    );
+    // React を通さず、エフェクトなどで付けたリスナー（捕捉フェーズも）。外せば数えない。
+    {
+      const span = document.createElement("span");
+      span.textContent = "履歴 5";
+      const listener = () => {};
+      span.addEventListener("mousedown", listener, { capture: true });
+      host.querySelector(".top-actions")!.appendChild(span);
+      const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), collapsed);
+      expect(diff.unexpected).toContain("topbar:clickable:履歴 5");
+      span.removeEventListener("mousedown", listener, true);
+      const after = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), collapsed);
+      span.remove();
+      expect(after.ok, after.summary).toBe(true);
+    }
+    // 指摘 4: 祖先の hidden を style の display で打ち消し、visibility を子で visible に戻したボタン。
+    expectRejected(
+      appendTo(
+        ".top-actions",
+        '<span hidden style="display: inline; visibility: hidden"><button type="button" style="visibility: visible">履歴 6</button></span>',
+      ),
+      "topbar:button:履歴 6",
+    );
+    // 本当に見えないものは数えない（hidden・display: none・visibility: hidden・input type=hidden）。
+    for (const html of [
+      '<span hidden><button type="button">履歴</button></span>',
+      '<span style="display: none"><button type="button">履歴</button></span>',
+      '<span style="visibility: hidden"><button type="button">履歴</button></span>',
+      '<input type="hidden" name="history">',
+    ]) {
+      const restore = appendTo(".top-actions", html)();
+      const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), collapsed);
+      restore();
+      expect(diff.ok, `${html}\n${diff.summary}`).toBe(true);
+    }
+
     // 指摘 3: セレクタの抜け。
     const missed: [string, string][] = [
       ['<a onclick="void 0">履歴</a>', "topbar:clickable:履歴"],
@@ -390,6 +463,23 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
 
     // 指摘 4: アプリが CodeMirror の本文に足したボタンは数える（本文由来の目印が無い）。
     expectRejected(appendTo(".cm-content", '<button type="button">履歴</button>'), "workspace:button:履歴");
+    // PR #115 の独立レビュー指摘 2: Live のウィジェットの中にアプリが足したボタン（例: コードブロックの「コピー」）も数える。
+    for (const html of [
+      '<div class="live-widget"><button type="button">履歴</button></div>',
+      '<span class="preview-body live-widget"><button type="button">履歴</button></span>',
+    ]) {
+      expectRejected(appendTo(".cm-content", html), "workspace:button:履歴");
+    }
+    // renderMarkdown が出しうる部品（href を外したリンク・タスク・details）は本文として数えない。
+    {
+      const restore = appendTo(
+        ".cm-content",
+        '<span class="preview-body live-widget"><a>履歴</a><input type="checkbox" data-task-line="1"><details><summary>履歴</summary></details></span>',
+      )();
+      const diff = diffControlSequence(collectNormalScreenControls(host, { checkLayout: false }), collapsed);
+      restore();
+      expect(diff.ok, diff.summary).toBe(true);
+    }
 
     // 指摘 4: ノート行のクラスを借りたボタン（Markdown のファイル名でない）はノート一覧にまとめない。
     await act(async () => {
@@ -411,6 +501,8 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
       '<button type="button" class="tree-row tree-row--file">履歴を見る</button>',
       '<button type="button" class="tree-row tree-row--file"><span class="tree-label">履歴を見る</span></button>',
       '<button type="button" class="tree-row tree-row--folder"><span class="tree-label">履歴を見る</span></button>',
+      // PR #115 の独立レビュー指摘 3: aria-expanded まで借りても、実フォルダの名前でなければまとめない。
+      '<button type="button" class="tree-row tree-row--folder" aria-expanded="false"><span class="tree-label">履歴を見る</span></button>',
     ]) {
       expectRejected(
         () => {
@@ -502,7 +594,7 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
         });
         await flushRender(2);
 
-        const snap = collectSettingsModalSnapshot(dialog, { checkLayout: false });
+        const snap = collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false });
         const headerDiff = diffStringSequence(
           snap.headerControls.map((c) => `${c.kind}:${c.label}`),
           expectedHeader,
@@ -563,7 +655,7 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     dialog.querySelector(".settings-content")!.appendChild(extraRow);
     const rowDiff = diffSettingsSection(
       "general",
-      collectSettingsModalSnapshot(dialog, { checkLayout: false }).section,
+      collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).section,
       expectedGeneral,
     );
     expect(rowDiff.ok).toBe(false);
@@ -578,7 +670,7 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     dialog.querySelector(".settings-content")!.appendChild(rawBtn);
     const rawBtnDiff = diffSettingsSection(
       "general",
-      collectSettingsModalSnapshot(dialog, { checkLayout: false }).section,
+      collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).section,
       expectedGeneral,
     );
     expect(rawBtnDiff.ok).toBe(false);
@@ -591,7 +683,7 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     extraTab.textContent = "履歴";
     dialog.querySelector(".settings-nav")!.appendChild(extraTab);
     const navDiff = diffStringSequence(
-      collectSettingsModalSnapshot(dialog, { checkLayout: false }).navTabs,
+      collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).navTabs,
       ALLOWED_SETTINGS_SECTIONS.map((s) => s.navLabel),
       "設定セクションの一覧が許可一覧と一致しません（AC-R-2）",
     );
@@ -600,16 +692,28 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     extraTab.remove();
 
     // (d) 3 区画の外（コンテンツの手前・ダイアログの直下）に置いたボタン（PR #111 の独立レビュー指摘 1）
-    expect(collectSettingsModalSnapshot(dialog, { checkLayout: false }).strayControls).toEqual([]);
+    expect(collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).strayControls).toEqual([]);
     const strayBtn = document.createElement("button");
     strayBtn.type = "button";
     strayBtn.style.position = "absolute";
     strayBtn.textContent = "履歴をすべて消す";
     dialog.querySelector(".settings-content")!.insertAdjacentElement("beforebegin", strayBtn);
-    expect(collectSettingsModalSnapshot(dialog, { checkLayout: false }).strayControls).toEqual([
+    expect(collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).strayControls).toEqual([
       { kind: "button", label: "履歴をすべて消す" },
     ]);
     strayBtn.remove();
+
+    // (e) 設定の背景の中で dialog の外に置いたボタン（PR #115 の独立レビュー指摘 1）
+    const backdropBtn = document.createElement("button");
+    backdropBtn.type = "button";
+    backdropBtn.className = "settings-reset";
+    backdropBtn.textContent = "初期設定に戻す";
+    dialog.insertAdjacentElement("afterend", backdropBtn);
+    expect(collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).strayControls).toEqual([
+      { kind: "button", label: "初期設定に戻す（dialog の外）" },
+    ]);
+    backdropBtn.remove();
+    expect(collectSettingsModalSnapshot(backdropOf(dialog), { checkLayout: false }).strayControls).toEqual([]);
   });
 
   it("AC-R-1 AC-R-2: 許可一覧の全項目が実在する ADR・U 決定・AUTO 決定・仕様書を根拠に持つ", () => {

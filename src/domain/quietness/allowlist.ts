@@ -257,7 +257,12 @@ export interface SequenceDiffResult {
 export function diffControlSequence(
   actual: readonly ControlDescriptor[],
   allowed: readonly ControlDescriptor[],
-  guidance = "新しい常設 UI を足すには ADR または IMPLEMENTATION-DECISIONS.md に記録したうえで許可一覧を更新してください（AC-R-1）",
+  guidance = [
+    "新しい常設 UI を足すには ADR または IMPLEMENTATION-DECISIONS.md に記録したうえで許可一覧を更新してください（AC-R-1）",
+    "直し方: 部品そのものに aria-label を付けると、ラベルが文書の中身で変わらなくなり許可一覧に載せられます。",
+    "容器（main.workspace など）にクリック系のハンドラを付けて落ちたときは、ハンドラを押す部品の側へ移すか、",
+    "どうしても容器に要るなら aria-label を付けて決定を残し一覧に載せてください（docs/knowledge/dom-control-scan.md）",
+  ].join("\n"),
 ): SequenceDiffResult {
   const actualKeys = actual.map(formatControl);
   const allowedKeys = allowed.map(formatControl);
@@ -590,6 +595,60 @@ export interface QuietnessScanArgs {
   /** 計算済みスタイルと配置で可視を判定するか（jsdom は CSS を読まないので false）。 */
   checkLayout: boolean;
   selector: string;
+  /**
+   * 「ノート」区分でノート一覧にまとめてよいフォルダ行の名前（workspace のスナップショットにある実フォルダ）。
+   * 無ければフォルダ行は 1 行ずつ数える（クラスと aria-expanded を借りただけの部品をまとめない）。
+   */
+  noteFolderNames?: readonly string[];
+}
+
+/**
+ * `addEventListener` で付けたクリック系のリスナーを、要素のプロパティ（`__quietClickListeners`）に記録する。
+ *
+ * ref やエフェクトで付けたリスナーは React の props にも `onclick` にも出ないので、DOM からは見えない。
+ * アプリより先に `EventTarget.prototype` を包んで記録し、`scanQuietness` が読む（PR #115 の独立レビュー指摘 1）。
+ * 単体テストはテストファイルの先頭で、E2E は `page.addInitScript(installClickListenerProbe)` で入れる。
+ * Playwright がブラウザへ渡すため、外側の識別子を一切参照しない。テスト・E2E 専用で本番から呼ばない。
+ */
+export function installClickListenerProbe(): void {
+  const KEY = "__quietClickListeners";
+  const TYPES = ["click", "dblclick", "auxclick", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend"];
+  type Entry = { type: string; listener: unknown; capture: boolean };
+  const proto = EventTarget.prototype as EventTarget & { __quietClickProbe?: boolean };
+  if (proto.__quietClickProbe) return;
+  Object.defineProperty(proto, "__quietClickProbe", { value: true });
+  // 元のメソッドは this を付けて呼び直す（descriptor から取り、束縛しないまま持つ）。
+  type Method = (this: EventTarget, type: string, listener: unknown, options?: unknown) => void;
+  const add = Object.getOwnPropertyDescriptor(EventTarget.prototype, "addEventListener")!.value as Method;
+  const remove = Object.getOwnPropertyDescriptor(EventTarget.prototype, "removeEventListener")!.value as Method;
+  const captureOf = (options: unknown) =>
+    typeof options === "boolean" ? options : Boolean((options as { capture?: boolean } | undefined)?.capture);
+  const listOf = (target: EventTarget, create: boolean): Entry[] | undefined => {
+    const holder = target as unknown as Record<string, Entry[] | undefined>;
+    if (!Object.prototype.hasOwnProperty.call(target, KEY) && create) {
+      Object.defineProperty(target, KEY, { value: [], configurable: true });
+    }
+    return Object.prototype.hasOwnProperty.call(target, KEY) ? holder[KEY] : undefined;
+  };
+  proto.addEventListener = function (this: EventTarget, type: string, listener: unknown, options?: unknown) {
+    if (listener && TYPES.includes(type) && typeof Element !== "undefined" && this instanceof Element) {
+      const capture = captureOf(options);
+      const list = listOf(this, true)!;
+      if (!list.some((e) => e.type === type && e.listener === listener && e.capture === capture)) {
+        list.push({ type, listener, capture });
+      }
+    }
+    add.call(this, type, listener, options);
+  } as typeof proto.addEventListener;
+  proto.removeEventListener = function (this: EventTarget, type: string, listener: unknown, options?: unknown) {
+    const list = listOf(this, false);
+    if (list) {
+      const capture = captureOf(options);
+      const index = list.findIndex((e) => e.type === type && e.listener === listener && e.capture === capture);
+      if (index >= 0) list.splice(index, 1);
+    }
+    remove.call(this, type, listener, options);
+  } as typeof proto.removeEventListener;
 }
 
 export interface SettingsModalSnapshot {
@@ -616,11 +675,26 @@ export type QuietnessScanResult =
  * - セレクタに当たらない要素でも、クリック系のハンドラ（React の onClick 等・`onclick` 属性・プロパティ）を持てば数える。
  * - 対応するコントロールが見えていない `<label>`、summary の無い `<details>` も数える。
  * - 開いた Shadow DOM の中も、ホストの位置で数える。
- * - `.cm-content` の中は、本文由来の目印（`.live-widget` の中、`input.live-task`）だけを除く。
- * - 「ノート」区分の行は、ラベルが Markdown のファイル名のファイル行と、`aria-expanded` を持つフォルダ行だけを 1 項目にまとめる。
+ * - `.cm-content` の中は、本文由来の部品だけを除く。Live のウィジェットの根（`span.preview-body.live-widget`）と、
+ *   その中で `renderMarkdown` が出しうる部品（リンク・タスクのチェックボックス・details / summary）のうち
+ *   ハンドラを持たないもの、`input.live-task` だけ。ウィジェットの中にアプリが足したボタンは数える。
+ * - 「ノート」区分の行は、ラベルが Markdown のファイル名のファイル行と、`args.noteFolderNames` にある
+ *   フォルダ行だけを 1 項目にまとめる。
+ *
+ * PR #115 の独立レビューを受けて足した規則:
+ * - クリック系のハンドラは label でも見る。React の捕捉フェーズ（`onClickCapture` など）と、
+ *   `installClickListenerProbe` が記録した `addEventListener` のリスナーも数える。記録の仕組みが入っていなければ例外にする。
+ * - 設定画面は dialog ではなく背景（`.settings-backdrop`）を起点に集め、dialog の外は印を付けて `strayControls` に入れる。
+ * - 実ブラウザの `visibility` は要素自身の計算済みスタイルだけで判定する（子で `visible` に戻せるため）。
  */
 export function scanQuietness(root: Element, args: QuietnessScanArgs): QuietnessScanResult {
   const { selector, checkLayout } = args;
+  const CLICK_LISTENER_KEY = "__quietClickListeners";
+  if (!(EventTarget.prototype as EventTarget & { __quietClickProbe?: boolean }).__quietClickProbe) {
+    throw new Error(
+      "installClickListenerProbe が入っていません。アプリより先に入れないと addEventListener のリスナーを数えられません（G-062）",
+    );
+  }
   const CLICK_PROPS = [
     "onClick",
     "onDoubleClick",
@@ -629,7 +703,9 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
     "onMouseUp",
     "onPointerDown",
     "onPointerUp",
-  ];
+    "onTouchStart",
+    "onTouchEnd",
+  ].flatMap((name) => [name, `${name}Capture`]);
   const ROLE_KINDS = [
     "button",
     "tab",
@@ -671,15 +747,29 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
   const isVisible = (el: Element): boolean => {
     if (closest(el, "[inert]")) return false;
     if (!checkLayout) {
-      if (closest(el, "[hidden]")) return false;
+      // jsdom は CSS を読まない。hidden 属性と、style 属性の display / visibility だけで判定する。
+      // hidden は style の display で打ち消せ、visibility は子で visible に戻せる（PR #115 の独立レビュー指摘 4）。
+      if (el.matches("input[type='hidden' i]")) return false;
+      let visibility = "";
+      for (let cur: Element | null = el; cur; cur = parentOf(cur)) {
+        const inline = (cur as HTMLElement).style as CSSStyleDeclaration | undefined;
+        const display = inline?.display ?? "";
+        if (display === "none") return false;
+        if (cur.hasAttribute("hidden") && display === "") return false;
+        if (!visibility && inline?.visibility) visibility = inline.visibility;
+      }
+      if (visibility === "hidden" || visibility === "collapse") return false;
       // Write モードの preview-pane は CSS で display: none になる（jsdom では CSS が読まれないため明示除外）。
       const workspace = closest(el, "main.workspace");
       if (workspace?.getAttribute("data-mode") === "write" && closest(el, ".preview-pane")) return false;
       return true;
     }
+    // visibility は継承され、子で visible に戻せる。要素自身の計算済みスタイルだけを見る。
+    const own = getComputedStyle(el);
+    if (own.visibility === "hidden" || own.visibility === "collapse") return false;
     for (let cur: Element | null = el; cur && cur !== document.documentElement; cur = parentOf(cur)) {
       const style = getComputedStyle(cur);
-      if (style.display === "none" || style.visibility === "hidden") return false;
+      if (style.display === "none") return false;
       const opacity = parseFloat(style.opacity);
       if (opacity === 0 && (cur !== el || style.pointerEvents === "none")) return false;
     }
@@ -698,6 +788,11 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
       const props = (el as unknown as Record<string, Record<string, unknown> | null>)[key];
       if (props && CLICK_PROPS.some((name) => typeof props[name] === "function")) return true;
     }
+    // ref やエフェクトで付けたリスナー（installClickListenerProbe の記録）。React のルートは全イベントを委譲で受けるので除く。
+    const listeners = Object.prototype.hasOwnProperty.call(el, CLICK_LISTENER_KEY)
+      ? (el as unknown as Record<string, unknown[]>)[CLICK_LISTENER_KEY]
+      : undefined;
+    if (!isReactRoot && Array.isArray(listeners) && listeners.length > 0) return true;
     return false;
   };
 
@@ -711,6 +806,7 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
     const tag = el.tagName.toLowerCase();
     if (el.matches(selector) || isTabbable(el)) return true;
     if (tag === "label") {
+      if (hasClickHandler(el)) return true;
       const control = (el as HTMLLabelElement).control;
       return control !== null && !isVisible(control);
     }
@@ -778,6 +874,9 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
   const controls = ordered.filter((el) => isVisible(el) && isControl(el));
 
   if (args.mode === "settings") {
+    // 走査の起点は背景（root）。dialog の外で背景の中にある部品も strayControls に入れる。
+    const dialog = root.querySelector("[role='dialog']");
+    if (!dialog) throw new Error("設定の dialog が背景の中に見つかりません（G-062）");
     const titlebar = root.querySelector(".settings-titlebar");
     const nav = root.querySelector(".settings-nav");
     const content = root.querySelector(".settings-content");
@@ -799,18 +898,33 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
       if (within(el, titlebar)) snapshot.headerControls.push(control);
       else if (within(el, nav)) snapshot.navTabs.push(control.label);
       else if (within(el, content)) snapshot.section.controls.push(control);
-      else snapshot.strayControls.push(control);
+      else if (within(el, dialog)) snapshot.strayControls.push(control);
+      else snapshot.strayControls.push({ ...control, label: `${control.label}（dialog の外）` });
     }
     return { mode: "settings", snapshot };
   }
 
   const out: ControlDescriptor[] = [];
   for (const el of controls) {
-    // 本文由来の部品（Markdown を描いたウィジェットの中・タスクのチェックボックス）だけを除く。Editor 本体と、
-    // アプリがウィジェットとして足した部品は数える。
+    // 本文由来の部品（Markdown を描いたウィジェットの根と、その中で renderMarkdown が出しうる部品・タスクのチェックボックス）
+    // だけを除く。Editor 本体と、アプリがウィジェットとして・ウィジェットの中に足した部品は数える。
     const cmContent = closest(el, ".cm-content");
     if (cmContent && cmContent !== el) {
-      if (closest(el, ".live-widget", cmContent)) continue;
+      const parent = parentOf(el);
+      const isWidgetRoot =
+        el.matches("span.preview-body.live-widget") && !!parent && (parent === cmContent || parent.matches(".cm-line"));
+      if (isWidgetRoot) continue;
+      const widget = closest(el, ".live-widget", cmContent);
+      if (
+        widget &&
+        widget !== el &&
+        !hasClickHandler(el) &&
+        !isTabbable(el) &&
+        !el.hasAttribute("role") &&
+        el.matches("a, input[type='checkbox'][data-task-line], details, summary")
+      ) {
+        continue;
+      }
       if (el.matches("input.live-task[type='checkbox']") && el.getAttribute("aria-label") === "タスクの完了を切り替える") {
         continue;
       }
@@ -832,7 +946,9 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
       !el.hasAttribute("aria-haspopup") &&
       !closest(el, "[aria-hidden='true']") &&
       ((el.matches(".tree-row--file") && /\.(md|markdown)$/i.test(treeLabel)) ||
-        (el.matches(".tree-row--folder[aria-expanded]") && treeLabel !== ""));
+        (el.matches(".tree-row--folder[aria-expanded]") &&
+          treeLabel !== "" &&
+          (args.noteFolderNames ?? []).includes(treeLabel)));
     if (isNoteRow) {
       const prev = out[out.length - 1];
       if (!(prev && prev.region === "sidebar" && prev.kind === "data-rows" && prev.label === "ノート一覧")) {
@@ -871,18 +987,23 @@ export function scanQuietness(root: Element, args: QuietnessScanArgs): Quietness
 /** ふだんの画面で見えている全操作要素を DOM 順に収集する（jsdom 用の入口。規則は `scanQuietness`）。 */
 export function collectNormalScreenControls(
   root: Element,
-  options: { checkLayout: boolean },
+  options: { checkLayout: boolean; noteFolderNames?: readonly string[] },
 ): ControlDescriptor[] {
-  const result = scanQuietness(root, { mode: "normal", checkLayout: options.checkLayout, selector: INTERACTIVE_SELECTOR });
+  const result = scanQuietness(root, {
+    mode: "normal",
+    checkLayout: options.checkLayout,
+    selector: INTERACTIVE_SELECTOR,
+    noteFolderNames: options.noteFolderNames,
+  });
   return result.mode === "normal" ? result.controls : [];
 }
 
-/** 設定モーダルの 3 区画（タイトルバー・ナビ・コンテンツ）と、その外の操作部品を収集する。 */
+/** 設定モーダルの 3 区画（タイトルバー・ナビ・コンテンツ）と、その外（背景の中を含む）の操作部品を収集する。 */
 export function collectSettingsModalSnapshot(
-  dialog: Element,
+  backdrop: Element,
   options: { checkLayout: boolean },
 ): SettingsModalSnapshot {
-  const result = scanQuietness(dialog, { mode: "settings", checkLayout: options.checkLayout, selector: INTERACTIVE_SELECTOR });
+  const result = scanQuietness(backdrop, { mode: "settings", checkLayout: options.checkLayout, selector: INTERACTIVE_SELECTOR });
   if (result.mode !== "settings") throw new Error("unreachable");
   return result.snapshot;
 }
