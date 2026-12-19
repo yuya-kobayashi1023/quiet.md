@@ -444,7 +444,7 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     'export function good(showToast: ShowToast, target: unknown, ready: boolean) {',
     '  if (target) open(); else { showToast({ urgency: "action_required", message: "見つかりません" }); }',
     '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
-    '  useThing(showToast);',
+    '  open({ showToast });',
     '}',
     'export const onDone = (path: string, error: unknown) => { if (!error) return; showToast({ urgency: "action_required", message: "失敗" }); };',
     'export const forget = (error: unknown) => { if (!(error instanceof NativeError && error.code === "NOT_FOUND")) return false; showToast({ urgency: "action_required", message: "無い" }); return true; };',
@@ -561,6 +561,111 @@ it('通知の統一ルール（G-003）の data_risk_supplement の流用・空�
     /Loop\.ts:17 showToast: 名前を文字列で渡して/,
     /Loop\.ts:18 showToast: メソッドや Reflect へ渡して/,
   );
+});
+
+it('通知の統一ルール（G-003）の、実行時の名前での取り出し・値としての持ち出し・型や部品の別名を検出する（PR #119 の後続）', () => {
+  mkdirSync(join(root, 'src/app'), { recursive: true });
+  mkdirSync(join(root, 'src/features/custom'), { recursive: true });
+
+  // 正当な形: 添字の値を読む・静的な名前で呼ぶ・同じ名前で受け渡す。
+  const app = [
+    'import { Toast, type ShowToast, type ToastState } from "@/ui/components/Banner";',
+    'const [toast, setToast] = useState<ToastState | null>(null);',
+    'const { closeDocument } = useDocumentClose(cursorRef, showToast);',
+    'export function App() {',
+    '  if (!ready) return null;',
+    '  return (<div><Toast toast={toast} onDismiss={() => setToast(null)} /></div>);',
+    '}',
+  ].join('\n');
+  write('src/app/App.tsx', app);
+  write('src/features/custom/Fine.tsx', [
+    'import type { ShowToast } from "@/ui/components/Banner";',
+    'interface Deps { showToast: ShowToast }',
+    'export const read = (rows: string[], i: number) => { const row = rows[i]; use(row); return rows[i + 1]; };',
+    'const OPEN = "open"; export const call = (deps: Deps) => { deps[OPEN](); deps["open"](); };',
+    'export const pass = ({ showToast }: Deps) => <Child showToast={showToast} open={() => run({ showToast })} />;',
+    // 別のスコープの同名は別の変数。値を読むだけの fn と、呼び出す fn を混ぜない。
+    'export function element(items: string[], i: number) { const fn = items[i]; return fn; }',
+    'export const subscribe = () => { let fn: (() => void) | null = null; void listen().then((f) => { fn = f; }); return () => fn?.(); };',
+    'export const shadow = (rows: Fn[], i: number) => { const fn = rows[i]; use(fn); return run((fn: Fn) => fn()); };',
+    'export const k1 = (deps: Deps) => { const KEY = "open"; deps[KEY](); }; export const k2 = (deps: Deps) => { const KEY = "close"; deps[KEY](); };',
+    'const retry = () => run(); export const act = ({ showToast }: Deps) => showToast({ urgency: "action_required", message: "x", actions: [{ label: "再試行", onClick: retry }] });',
+  ].join('\n'));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  const cases = [
+    // 実行時に組み立てた名前で取り出し、引数も変数で渡す形。
+    ['export const a = (deps, name, req) => deps[name](req);', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, name, req) => { const send = deps[name]; send(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, name, req) => { let send; send = deps[name]; send(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, name, req) => { const { [name]: send } = deps; send(req); };', '実行時に決まる名前で分割代入'],
+    ['export const a = (deps, name, req) => deps[name].call(null, req);', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, ok, name, req) => (ok ? deps[name] : other)(req);', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, req) => deps[["show", "Toast"].join("")](req);', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, req) => Object.values(deps)[0](req);', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, name, req) => Reflect.get(deps, name)(req);', 'Reflect: '],
+    // 別名・条件式・代入式をまたいで渡す形。
+    ['export const a = (deps, key, req) => { const picked = deps[key]; const send = picked; send(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => { const picked = deps[key]; (picked ?? fallback)(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, ok, req) => { const picked = deps[key]; const send = ok ? picked : other; send.call(null, req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => { let x, y; x = y; y = x; y = deps[key]; x(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => { let send; (send = deps[key])(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => { const send = deps[key]; return () => { send(req); }; };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => { if (key) { var send = deps[key]; } send(req); };', '実行時に決まる名前で取り出した関数'],
+    ['export const a = (deps, key, req) => globalThis.Reflect.get(deps, key)(req);', 'Reflect: '],
+    ['export const a = (deps, key, req) => window["Reflect"].get(deps, key)(req);', 'Reflect: '],
+    ['export const a = (deps, key, req) => { const { Reflect: r } = globalThis; return r.get(deps, key)(req); };', 'Reflect: '],
+    // 引数で隠した同名の const に畳んで、別の名前と取り違えない。
+    ['const name = "open"; export const a = (deps, name, req) => deps[name](req);', '実行時に決まる名前で取り出した関数'],
+    // 値としての持ち出し。
+    ['export const a = (showToast, send, req) => { send(showToast, req); };', 'showToast: メソッドや Reflect へ渡して'],
+    ['export const a = (showToast, req) => { const get = () => showToast; get()(req); };', 'showToast: 値として持ち出せない'],
+    ['export function a({ showToast }) { return showToast; }', 'showToast: 値として持ち出せない'],
+    ['export const a = (deps, ok, req) => (ok ? deps.showToast : other)(req);', 'showToast: 値として持ち出せない'],
+    ['export const a = (showToast, req) => { const send = showToast ?? other; send(req); };', 'showToast: 値として持ち出せない'],
+    ['export const a = ({ showToast }) => <Child notify={showToast} />;', 'showToast: 値として持ち出せない'],
+    ['export const a = (showToast) => new Sender(showToast);', 'showToast: 値として持ち出せない'],
+    ['export class A { notify = deps.showToast; }', 'showToast: 値として持ち出せない'],
+    // 型と部品の別名。
+    ['interface Deps { notify: ShowToast }', 'ShowToast: 型は'],
+    ['type Notify = ShowToast;', 'ShowToast: 型は'],
+    ['export const a = (send: typeof showToast) => send(req);', 'showToast: 値として持ち出せない'],
+    ['import type { ToastRequest } from "@/ui/components/Banner";', 'ToastRequest: 別名や許可外'],
+    ['import { Toast as T } from "@/ui/components/Banner";', 'Toast: 別名や許可外'],
+    ['import * as banner from "@/ui/components/Banner";', 'Banner\\.tsx をまとめて'],
+    ['export const a = () => import("@/ui/components/Banner");', 'Banner\\.tsx をまとめて'],
+    ['const [note, push] = useState<ToastState | null>(null);', 'ToastState: '],
+    ['export const a = () => <Toast toast={{ id: 1, message: "保存しました", actions: [] }} />;', '<Toast>: '],
+    // 何もしない操作を変数に置いても actions と数えない。
+    ['const noop = () => {}; export const a = (showToast) => showToast({ urgency: "action_required", message: "完了", actions: [{ label: "閉じる", onClick: noop }] });', 'showToast: 押せる actions の無い'],
+    ['const NONE = ""; export const a = (showToast) => showToast({ urgency: "action_required", message: "完了", actions: [{ label: NONE, onClick: () => run() }] });', 'showToast: 押せる actions の無い'],
+  ];
+  // 1 行 1 ファイルに分ける（同じ名前の束縛が互いの判定に影響しないように）。
+  cases.forEach(([code], i) => write(`src/features/custom/Case${i}.tsx`, code));
+  const stderr = expectErrors(...cases.map(([, message], i) => new RegExp(`Case${i}\\.tsx:1 ${message}`)));
+  expect(stderr).not.toMatch(/Fine\.tsx|App\.tsx/);
+  cases.forEach((_, i) => rmSync(join(root, `src/features/custom/Case${i}.tsx`)));
+
+  // <Toast> は App の return に 1 つだけ。同じ JSX の複製・部品の別名・繰り返しで 2 件同時に出させない（U-026）。
+  const element = '<Toast toast={toast} onDismiss={() => setToast(null)} />';
+  const only = '<Toast>: 描画は App の return の JSX に直接 1 つだけ';
+  const asValue = 'Toast: 部品を値として持ち出せない';
+  const extra = [
+    [`export const Other = () => ${element};`, only],
+    ['const T = Toast; export const again = () => <T toast={{ id: 1, message: "done", actions: [] }} onDismiss={() => {}} />;', asValue],
+    ['const parts = { Toast };', asValue],
+    ['const created = createElement(Toast, { toast, onDismiss });', asValue],
+    ['export { Toast };', asValue],
+  ];
+  const first = app.split('\n').length + 1;
+  write('src/app/App.tsx', [app.replace(element, `${element}\n${element}`), ...extra.map(([code]) => code)].join('\n'));
+  const doubled = app.slice(0, app.indexOf(element)).split('\n').length + 1;
+  expectErrors(new RegExp(`App\\.tsx:${doubled} ${only}`),
+    ...extra.map(([, message], i) => new RegExp(`App\\.tsx:${first + 1 + i} ${message}`)));
+  // 1 つだけでも、繰り返しの中や return の式以外には置けない。
+  write('src/app/App.tsx', app.replace(element, `{[1, 2].map(() => ${element})}`));
+  expectErrors(new RegExp(`App\\.tsx:\\d+ ${only}`));
 });
 
 it('インラインエラーの role="alert" は要素単位の許可一覧（ファイル＋静的 className）だけ通す（ADR-036 §2.2(B)、G-003）', () => {
