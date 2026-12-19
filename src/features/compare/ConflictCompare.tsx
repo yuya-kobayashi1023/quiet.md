@@ -6,27 +6,27 @@
  *   （すべて自分なら「自分の変更を残す」、すべて外部なら「外部の版にする」と同じ経路。混ざっていれば部分的な取り込み）
  * - 決めるのは開いたときの外部の版 B に対してだけ（documentService.decideConflict）。B 以降に外で変わったら
  *   何もせず、呼び出し元が C で作り直す（AC-T-8）
- * - 決めている間は操作を止める（二重に決めない）。閉じるのは止めない（何も決めずに戻るだけ）
+ * - 決めている間は操作を止める（二重に決めない）。閉じるのは止めない（書込の応答が返らなくても戻れる。
+ *   部分的な取り込みの結果が Editor に入るまで、Editor は読み取り専用）
  */
 import { useCallback, useState } from "react";
 import { assembleFromModel, type CompareModel } from "@/domain/document/compare-view";
 import { countTheirs, toggleChoice, type HunkChoice } from "@/domain/document/conflict-diff";
-import { documentService, type ConflictCompare as ConflictVersions, type ConflictDecision, type ConflictOutcome } from "@/services/document-service";
+import { documentService, type ConflictCompare as ConflictVersions, type ConflictOutcome, type ShowDecided } from "@/services/document-service";
 import CompareView from "./CompareView";
 
 export interface ConflictCompareProps {
   versions: ConflictVersions;
   /** 見出しの下に出す一文（作り直したとき）。 */
   notice?: string;
-  /**
-   * 決め終えた。`content` は部分的な取り込みで原本に書いた本文（Editor に 1 回の変更として入れる）。
-   * 自分の版・外部の版のときは null。
-   */
-  onDecided: (outcome: ConflictOutcome, content: string | null) => void;
+  /** 部分的な取り込みで原本に書いた本文を Editor に入れる（1 回の変更）。決着と同じ同期区間で、決め終える前に呼ばれる。 */
+  onShow: ShowDecided;
+  /** 決め終えた。 */
+  onDecided: (outcome: ConflictOutcome) => void;
   onClose: () => void;
 }
 
-export default function ConflictCompare({ versions, notice, onDecided, onClose }: ConflictCompareProps) {
+export default function ConflictCompare({ versions, notice, onShow, onDecided, onClose }: ConflictCompareProps) {
   const [model, setModel] = useState<CompareModel | null>(null);
   const [choices, setChoices] = useState<HunkChoice[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
@@ -47,12 +47,12 @@ export default function ConflictCompare({ versions, notice, onDecided, onClose }
       else if (theirs > 0) target = { content: assembleFromModel(model, choices) };
     }
     setBusy(true);
-    let result: ConflictDecision = { outcome: "unresolved", apply: null };
+    let outcome: ConflictOutcome = "unresolved";
     try {
-      result = await documentService.decideConflict(versions.revision, target);
+      ({ outcome } = await documentService.decideConflict(versions.revision, target, onShow));
     } finally {
       setBusy(false);
-      onDecided(result.outcome, result.apply);
+      onDecided(outcome);
     }
   };
 

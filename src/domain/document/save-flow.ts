@@ -49,7 +49,7 @@ export type SaveFlow =
   | { phase: "failed"; write: PendingWrite; notice: DiskRevision | null }
   /** 書けた（`written`）が、画面にはまだ出していない。 */
   | { phase: "verifying"; write: PendingWrite; notice: DiskRevision | null; written: DiskRevision }
-  /** 決着を画面に出した。控えの片付けを待っている。 */
+  /** 決着を session と Editor の両方に出した。控えの片付けを待っている。 */
   | { phase: "settled"; write: PendingWrite; written: DiskRevision };
 
 export const IDLE: SaveFlow = { phase: "idle" };
@@ -189,7 +189,8 @@ export type Settlement =
 /**
  * 書けた本文をどう画面に移すかを決める。
  *
- * `orphan` は、書けたのに画面にも原本にも残らない本文（部分決定の途中に追記があった）。捨てずに退避する。
+ * `orphan` は、書けたのに画面に出さない本文（部分決定の途中に追記があった）。今は原本にあっても、あとで外から
+ * 上書きされうる。捨てずに退避する。
  */
 export function settleWrite(
   write: PendingWrite,
@@ -214,6 +215,6 @@ export function settleWrite(
   }
   if (session.saveState === "conflict") return { kind: "conflict", why: "shown", text, incoming: null, orphan: null };
   // 組み立てた本文が原本にあり、画面には決める前の本文への追記がある。どちらかを黙って選ばない。
-  if (unshown) return { kind: "conflict", why: "edited", text, incoming: written, orphan: null };
+  if (unshown) return { kind: "conflict", why: "edited", text, incoming: written, orphan: write.content };
   return { kind: "saved", text, edited };
 }

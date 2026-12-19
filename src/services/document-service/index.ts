@@ -55,6 +55,11 @@ export interface DocumentState {
    * Editor を作り直すことで反映する。
    */
   loadId: number;
+  /**
+   * 比べる画面で組み立てた本文を書いていて、まだ Editor に出していない。このあいだ Editor は読み取り専用にする
+   * （いまの本文はこれから置き換わる）。決着すると、Editor への反映と同じ同期区間で外れる。
+   */
+  deciding?: boolean;
 }
 
 const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
@@ -70,7 +75,15 @@ interface ConflictResolution {
    * 省くと session.text を書く（「自分の変更を残す」）。
    */
   content?: string;
+  /** 組み立てた本文を画面に出す。決着と同じ同期区間で呼ぶ。 */
+  show?: ShowDecided;
 }
+
+/**
+ * 部分的な取り込みの結果を Editor に入れる（同期）。session が結果になった瞬間に Editor もそろえ、
+ * 「session は結果、Editor は決める前の本文」で入力を受け付ける隙を作らない（PR #117 の f198554 への独立レビュー P1）。
+ */
+export type ShowDecided = (content: string) => void;
 
 /** 比べる画面を開くときに固定する 2 つの版（ADR-038 §3 / §4）。 */
 export interface ConflictCompare {
@@ -94,9 +107,8 @@ export type ConflictOutcome = "resolved" | "changed" | "unresolved";
 export interface ConflictDecision {
   outcome: ConflictOutcome;
   /**
-   * Editor に 1 回の変更として入れる本文（部分的な取り込みで原本に書いた結果）。結果（outcome）に関わらず、
-   * 本文がこの結果になっていれば返す（書けたあとで競合に戻ったときも、Editor・本文・控えをそろえる）。
-   * 書いたあとに外部変更で読み直した（Editor を作り直した）・本文が替わったときは null。古い結果を流さない（PR #117 レビュー P0）。
+   * 部分的な取り込みで原本に書いた結果が、いまの本文になっていれば返す。Editor へは決着のときに `show` で入れてあり、
+   * これは確認用。書いたあとに外部変更で読み直した・追記したときは null（PR #117 レビュー P0）。
    */
   apply: string | null;
 }
@@ -732,7 +744,7 @@ export class DocumentService {
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
       });
       this.flow = answerWrite(this.flow, key, written);
-      await this.publishWritten(key, written, await this.checkDisk(key, written));
+      await this.publishWritten(key, written, await this.checkDisk(key, written), resolution?.show);
     } catch (raw) {
       await this.publishFailure(key, raw instanceof NativeError ? raw : new NativeError("IO_ERROR"), resolution);
     } finally {
@@ -783,13 +795,33 @@ export class DocumentService {
     }
   }
 
-  /** 書けた本文の決着を、画面・控えへ移す。session の公開と flow の決着は同じ同期区間で行う。 */
-  private async publishWritten(key: FlowKey, written: DiskRevision, check: DiskCheck): Promise<void> {
+  /**
+   * 書けた本文の決着を、画面・控えへ移す。session の公開・Editor への反映・flow の決着は同じ同期区間で行う。
+   * あいだに await を入れない（入れると、決める前の本文への追記が結果を上書きする）。
+   */
+  private async publishWritten(
+    key: FlowKey,
+    written: DiskRevision,
+    check: DiskCheck,
+    show?: ShowDecided,
+  ): Promise<void> {
     // 未同期の入力は、組み立てた本文を画面に出す前に取り込む（あとから古い Editor の本文で覆わない）。
     if (this.flow.phase === "verifying" && this.flow.write.composed) this.syncPendingEdit(false);
     const current = this.sessionFor(key);
     if (!current || this.flow.phase !== "verifying") return;
-    const result = settleWrite(this.flow.write, written, current, check);
+    const { write } = this.flow;
+    const result = settleWrite(write, written, current, check);
+    const reveal = () => {
+      if (!write.composed) return;
+      this.store.set((prev) => ({ ...prev, deciding: false }));
+      if (result.text !== write.content) return;
+      try {
+        show?.(write.content);
+      } catch {
+        // Editor に入れられなかった。決める前の本文を残さず、結果の本文で作り直す。
+        this.store.set((prev) => ({ ...prev, loadId: ++this.loads }));
+      }
+    };
     this.flow = settled(this.flow, key);
 
     if (result.kind === "saved") {
@@ -804,6 +836,7 @@ export class DocumentService {
         saveState: result.edited || hasPending ? "dirty" : "clean",
         problem: null,
       });
+      reveal();
       if (result.edited) this.scheduleAutosave();
       // 控えを消すのは、確かめたうえで clean のときだけ。
       else if (!hasPending) await this.queueRecovery(() => native.clearRecoverySnapshot(key.path)).catch(() => {});
@@ -832,6 +865,7 @@ export class DocumentService {
         },
       }));
     }
+    reveal();
     const { orphan } = result;
     await this.queueRecovery(async () => {
       if (orphan != null) {
@@ -1121,16 +1155,18 @@ export class DocumentService {
    * - `"mine"`: すべて自分の版。「自分の変更を残す」と同じく、B を履歴に残してから自分の本文を書く
    * - `"theirs"`: すべて外部の版。自分の本文を `discarded/` へ退避してから読み直す。読んだ版が B でなければ入れない
    * - 文字列: 部分的に取り込んだ結果。(1) 自分の本文を `discarded/` へ退避 → (2) 書く直前にディスクを B と照合
-   *   → (3) 保存 command が B を履歴に残し、同じ command の中で結果を書く。成功するまで Editor の本文は変えない
+   *   → (3) 保存 command が B を履歴に残し、同じ command の中で結果を書く。成功するまで Editor の本文は変えない。
+   *   決着した瞬間に `show` で Editor へ入れる。それまで Editor は読み取り専用（`deciding`）
    */
   async decideConflict(
     b: DiskRevision,
     decision: "mine" | "theirs" | { content: string },
+    show?: ShowDecided,
   ): Promise<ConflictDecision> {
     const startedLoadId = this.store.get().loadId;
     let outcome: ConflictOutcome;
     try {
-      outcome = await this.runDecision(b, decision);
+      outcome = await this.runDecision(b, decision, show);
     } catch {
       // ディスクを読めない・照合できない。決めずに競合のまま（原本も本文も変えていない）。
       outcome = "unresolved";
@@ -1138,6 +1174,9 @@ export class DocumentService {
       if (latest?.saveState === "conflict") {
         this.patchSession({ problem: { kind: "conflict", message: "ファイルの今の内容を確かめられないため、決めませんでした。" } });
       }
+    } finally {
+      // 書かずに戻ったときも、読み取り専用のまま残さない。
+      if (this.store.get().deciding) this.store.set((prev) => ({ ...prev, deciding: false }));
     }
     // 決まらずに戻るなら、どの段で止まっても（C の通知・削除・照合や保存の失敗）live の控えを今の本文にする。
     // 部分決定は先に退避するので、live が空のことがある。
@@ -1145,7 +1184,6 @@ export class DocumentService {
     if (undecided && outcome !== "resolved") await this.queueRecovery(() => this.writeLatest(undecided.path));
     const { session, loadId } = this.store.get();
     const content = typeof decision === "object" ? decision.content : null;
-    // 書いたあとに読み直したら（loadId が進む）、組み立てた結果を Editor に入れない。
     return {
       outcome,
       apply:
@@ -1167,7 +1205,11 @@ export class DocumentService {
     if (latest?.saveState === "conflict") this.markChanged(latest, revision);
   }
 
-  private async runDecision(b: DiskRevision, decision: "mine" | "theirs" | { content: string }): Promise<ConflictOutcome> {
+  private async runDecision(
+    b: DiskRevision,
+    decision: "mine" | "theirs" | { content: string },
+    show?: ShowDecided,
+  ): Promise<ConflictOutcome> {
     this.syncPendingEdit(false);
     const session = this.session;
     if (session?.saveState !== "conflict") return "unresolved";
@@ -1181,6 +1223,7 @@ export class DocumentService {
     } else if (decision === "theirs") {
       await this.reloadFromDisk(b);
     } else {
+      this.store.set((prev) => ({ ...prev, deciding: true }));
       const setAside = await this.setAside(session, () => true).catch(() => false);
       // 退避の間に C の通知が届くと session の参照が替わる。失敗ではなく、選び直させる（PR #117 レビュー P1）。
       if (this.movedFrom(path, b)) {
@@ -1206,11 +1249,12 @@ export class DocumentService {
         if (now) this.markChanged(session, now);
         return now ? "changed" : "unresolved";
       }
-      await this.enqueueSave({ session, revision: b, keepExternal: true, content: decision.content });
+      await this.enqueueSave({ session, revision: b, keepExternal: true, content: decision.content, show });
     }
     const after = this.store.get();
     if (after.session?.path !== path) return "unresolved";
-    if (after.session.saveState === "clean") return "resolved";
+    // 決着のあと（控えの片付けを待つあいだ）に追記があっても、競合は解けている。
+    if (after.session.saveState !== "conflict" && after.session.saveState !== "missing") return "resolved";
     if (after.session.saveState === "conflict" && after.incoming?.revision.contentHash !== b.contentHash) {
       this.markChangedLatest(null);
       return "changed";

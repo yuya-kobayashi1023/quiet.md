@@ -112,7 +112,7 @@ describe("保存確認と離脱の状態機械（G-063）", () => {
       // 書けた M が画面にも原本にも残らない。捨てずに退避する。
       expect(settle("追記", "dirty", kind)).toMatchObject({ kind: "conflict", text: "追記", orphan: "M" });
     }
-    expect(settle("追記", "dirty", "same")).toMatchObject({ kind: "conflict", why: "edited", incoming: rev("M"), orphan: null });
+    expect(settle("追記", "dirty", "same")).toMatchObject({ kind: "conflict", why: "edited", incoming: rev("M"), orphan: "M" });
     expect(settle("自分", "missing", "changed")).toEqual({ kind: "missing", text: "M", orphan: null });
     expect(settle("追記", "missing", "same")).toEqual({ kind: "missing", text: "追記", orphan: "M" });
   });

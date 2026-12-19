@@ -978,7 +978,7 @@ describe("DocumentService", () => {
   });
 
   it.each([false, true])(
-    "部分決定 M を書いているあいだに追記したら、M を追記で黙って上書きせず競合で選び直させる（外で上書き %s なら M を退避する）",
+    "部分決定 M を書いているあいだに追記したら、M を追記で黙って上書きせず競合で選び直させる（外で上書き %s。M は退避もする）",
     async (overwritten) => {
       const { service, compare } = await openCompare();
       const real = native.saveDocument;
@@ -994,7 +994,7 @@ describe("DocumentService", () => {
       expect(service.session).toMatchObject({ text: "追記", saveState: "conflict" });
       expect((await service.openConflictCompare())?.theirs).toBe(overwritten ? "C" : "M");
       expect(recoveryState().live.map((r) => r.content)).toEqual(["追記"]);
-      expect(recoveryState().discarded.some((r) => r.content === "M")).toBe(overwritten);
+      expect(recoveryState().discarded.some((r) => r.content === "M")).toBe(true);
     },
   );
 
@@ -1015,6 +1015,49 @@ describe("DocumentService", () => {
     externalWrite("/notes/a.md", "B");
     await expect(service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"))).rejects.toThrow();
     await expect(second).rejects.toThrow();
+  });
+
+  it("部分決定の決着では、session が結果になるのと同じ同期区間で Editor に渡し、控えの片付けを待たない", async () => {
+    const { service, compare } = await openCompare();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const realClear = native.clearRecoverySnapshot;
+    vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+      await held;
+      return realClear(path);
+    });
+    const shown: unknown[] = [];
+    const show = vi.fn((content: string) => shown.push([content, service.session?.text, service.session?.saveState]));
+    const deciding = service.decideConflict(compare.revision, { content: "M" }, show);
+    expect(service.store.get().deciding).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown).toEqual([["M", "M", "clean"]]);
+    expect(service.store.get().deciding).toBe(false);
+    service.edit("M!");
+    release();
+    expect(await deciding).toEqual({ outcome: "resolved", apply: null });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("M!");
+    expect(show).toHaveBeenCalledTimes(1);
+  });
+
+  it("Editor に渡せなかったら、決める前の本文を残さずに結果で作り直す", async () => {
+    const { service, compare } = await openCompare();
+    const { loadId } = service.store.get();
+    await service.decideConflict(compare.revision, { content: "M" }, () => {
+      throw new Error("破棄済みの Editor");
+    });
+    expect(service.store.get().loadId).toBe(loadId + 1);
+    expect(service.session).toMatchObject({ text: "M", saveState: "clean" });
+  });
+
+  it("部分決定を書けなかったら、Editor に渡さず、読み取り専用も解く", async () => {
+    const { service, compare } = await openCompare();
+    setFallbackSaveError("PERMISSION_DENIED");
+    const show = vi.fn();
+    expect((await service.decideConflict(compare.revision, { content: "M" }, show)).outcome).toBe("unresolved");
+    expect(show).not.toHaveBeenCalled();
+    expect(service.store.get().deciding).toBe(false);
   });
 
   it("決着のあとに遅れて届いた B の重複通知では読み直さず、mtime ごと B に戻されていたら読み直す", async () => {

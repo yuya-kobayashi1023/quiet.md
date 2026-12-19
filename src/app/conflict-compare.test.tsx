@@ -335,6 +335,69 @@ describe("競合の差分（ADR-038）", () => {
     expect(documentService.session?.saveState).toBe("clean");
   });
 
+  /** 部分決定（先頭だけ外部）の結果 M。 */
+  const PARTIAL = MINE.replace("自分の一", "外部の一");
+  const editorOf = () => EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
+  const typeAtEnd = (text: string) =>
+    act(async () => {
+      const view = editorOf();
+      view.dispatch({ changes: { from: view.state.doc.length, insert: text }, userEvent: "input.type" });
+    });
+  const hold = () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    return { held, release };
+  };
+  const decidePartial = async () => {
+    await act(async () => editorOf().dispatch({ changes: { from: 0, to: editorOf().state.doc.length, insert: MINE } }));
+    await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
+    await click(button(compare()!, "この内容で決める"));
+  };
+
+  it("P1: 部分決定のあと控えの削除待ちに追記しても、決めた結果に足され、自動保存で決める前の本文に戻らない", async () => {
+    await openConflictCompare();
+    const { held, release } = hold();
+    const realClear = native.clearRecoverySnapshot;
+    vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+      await held;
+      return realClear(path);
+    });
+    await decidePartial();
+    // 控えの削除が返らなくても、比べる画面は閉じ、Editor は結果になっていて入力できる。
+    await until(() => compare() == null, "比べる画面が閉じる");
+    expect(editorOf().state.doc.toString()).toBe(PARTIAL);
+    await typeAtEnd("!");
+    release();
+    await until(() => documentService.session?.saveState === "clean", "自動保存");
+    expect((await native.readDocument(PATH)).content).toBe(`${PARTIAL}!`);
+    expect(editorOf().state.doc.toString()).toBe(`${PARTIAL}!`);
+  });
+
+  it("P1: 書込の応答が返らないあいだも比べる画面は閉じられる。結果が Editor に入るまで入力を受け付けない", async () => {
+    await openConflictCompare();
+    const { held, release } = hold();
+    const realSave = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await realSave(input);
+      await held;
+      return written;
+    });
+    await decidePartial();
+    await click(button(compare()!, "閉じる（Esc）"));
+    expect(compare()).toBeNull();
+    await typeAtEnd("!");
+    expect(editorOf().state.readOnly).toBe(true);
+    expect(editorOf().state.doc.toString()).toBe(MINE);
+    release();
+    await until(() => documentService.session?.saveState === "clean", "決着");
+    expect(editorOf().state.doc.toString()).toBe(PARTIAL);
+    await tick();
+    expect(editorOf().state.readOnly).toBe(false);
+    await typeAtEnd("!");
+    await until(() => documentService.session?.saveState === "clean", "自動保存");
+    expect((await native.readDocument(PATH)).content).toBe(`${PARTIAL}!`);
+  });
+
   it("AC-T-9: 閉じると何も決めずに Editor に戻り、banner は残り、autosave は止まったまま", async () => {
     await openConflictCompare();
     await click(button(compare()!, "閉じる（Esc）"));

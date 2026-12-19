@@ -1239,21 +1239,22 @@ export function App() {
     if (versions) setConflictView((c) => ({ versions, notice, seq: (c?.seq ?? 0) + 1 }));
   }, []);
 
+  // 部分的な取り込みの結果が本文になった瞬間に、Editor を同じ本文にそろえる（1 回の変更なので Ctrl+Z で決める前に
+  // 戻せる）。documentService が決着と同じ同期区間で呼ぶ。書けたあとで競合に戻った（外で変わった・確かめられない）ときも
+  // 呼ばれる。決める操作の完了（控えの片付けのあと）まで遅らせると、そのあいだの追記が結果を上書きする。
+  const showDecided = useCallback((content: string) => {
+    const view = editorView.current;
+    const { bodyOffset } = detectFrontmatter(content);
+    const body = content.slice(bodyOffset);
+    frontmatterPrefix.current = content.slice(0, bodyOffset);
+    if (view && view.state.doc.toString() !== body) {
+      // 読み取り専用（locked）のあいだも、この変更だけは通す。
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body }, filter: false });
+    }
+  }, []);
+
   const onConflictDecided = useCallback(
-    (outcome: ConflictOutcome, content: string | null) => {
-      // 部分的な取り込みの結果が本文になったら、結果に関わらず Editor を同じ本文にそろえる（1 回の変更なので
-      // Ctrl+Z で決める前に戻せる）。書けたあとで競合に戻った（外で変わった・確かめられない）ときも、
-      // 本文と控えは結果なので、画面だけ古い本文のままにしない（PR #117 再々々レビュー P1）。
-      // content は読み直していないときだけ届く（decideConflict の apply）。今の本文と違えば流さない。
-      const view = editorView.current;
-      if (content != null && view && documentService.session?.text === content) {
-        const { bodyOffset } = detectFrontmatter(content);
-        const body = content.slice(bodyOffset);
-        frontmatterPrefix.current = content.slice(0, bodyOffset);
-        if (view.state.doc.toString() !== body) {
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body } });
-        }
-      }
+    (outcome: ConflictOutcome) => {
       if (outcome === "changed") {
         // B 以降に外で変わった。差分を今のディスクの版で作り直し、選び直させる（AC-T-8）。
         // 作り直しに失敗したら古い比較を閉じ、競合の banner に理由を残す（例外を外へ出さない）。
@@ -1558,6 +1559,7 @@ export function App() {
                       halfWidthSeparators={settings.halfWidthSeparators}
                       focusMode={settings.focusMode}
                       typewriterMode={settings.typewriterMode}
+                      locked={docState.deciding}
                       onChange={(body) =>
                         documentService.edit(frontmatterPrefix.current + body)
                       }
@@ -1646,6 +1648,7 @@ export function App() {
                       key={conflictView.seq}
                       versions={conflictView.versions}
                       notice={conflictView.notice}
+                      onShow={showDecided}
                       onDecided={onConflictDecided}
                       onClose={() => setConflictView(null)}
                     />

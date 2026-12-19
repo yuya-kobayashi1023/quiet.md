@@ -34,7 +34,7 @@
  * - I2 確かめていないのに保存済みとしない: clean なら、ディスクに原本があり、画面の本文と同じ
  *   （通知の無い外部の書き込みのあとと、読み直しに失敗して「古い内容の可能性」の banner が出ているあいだは除く。
  *   前者は、サービスがその文書のディスクを読む・書くのどれかに成功した時点で解除する。後者は App と同じ条件で消える）
- * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ（毎手、時間を進めずに確かめる）。
+ * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ（毎手と、入力する瞬間に、時間を進めずに確かめる）。
  *   時間を進めたあと、clean でも recovered でもなく、画面の本文が利用者の書いたまだ確かめていない本文なら live の控えも同じ（控えの書き込みに失敗したあとは、
  *   次に時間を進めて書き直せるまで除く。失敗は持続 banner で伝わる）
  * - I4 決定は例外を外へ出さない
@@ -347,7 +347,10 @@ async function walk(
   const type = () => {
     if (service.session?.path !== PATH) return false;
     if (partial != null && mustKeep === partial && service.session.text !== partial) unshown = partial;
-    editor = `自分${++unique}`;
+    // 利用者は画面に見えている本文に足す。決着した本文と Editor が食い違っているあいだに入力できたら、
+    // その入力は決着した本文を上書きする（PR #117 の f198554 への独立レビュー P1）。
+    if (editor !== service.session.text) broken ??= "I3 決着した本文と食い違う Editor に入力できた";
+    editor = `${editor}+自分${++unique}`;
     service.edit(editor);
     mustKeep = editor;
     fresh = true;
@@ -506,7 +509,7 @@ async function walk(
       return "I1 本文を失った";
     }
     const kept = fallbackKeptExternals().map((s) => s.content);
-    if (unshown != null && ![disk, session?.text, ...live, ...discarded, ...verified, ...kept].includes(unshown)) {
+    if (unshown != null && ![disk, session?.text, ...live, ...discarded, ...kept].includes(unshown)) {
       return "I1 決めて書けた本文を、画面に出す前に失った";
     }
     if (session?.path === PATH && session.saveState === "clean" && !silent && !warned && disk !== session.text) return "I2 確かめていないのに保存済み";
@@ -588,18 +591,22 @@ async function walk(
           deciding = compare.revision;
           let decided;
           try {
-            decided = await service.decideConflict(compare.revision, decision);
+            // App と同じ: 決着した瞬間に Editor に入れる。
+            decided = await service.decideConflict(compare.revision, decision, (content) => {
+              editor = content;
+              // 画面に出た。ここからは「書けたのに出していない本文」ではない。
+              partial = null;
+            });
           } catch (error) {
             trace.push(`  threw ${String(error)}`);
             return `I4 decideConflict が例外を外へ出した\n${trace.join("\n")}`;
           } finally {
             deciding = null;
             compare = null;
+            partial = null;
           }
           trace.push(`  decided ${JSON.stringify(decided)}`);
           reached.add(`decide ${op} ${decided.outcome}`);
-          // App と同じ: apply が届き、今の本文と同じなら Editor に入れる。
-          if (decided.apply != null && service.session?.text === decided.apply) editor = decided.apply;
           // 退避で live の控えは空になる。決めずに戻ったら、定期の控えを待たずに書き直してある。
           const undecided = service.session;
           if (
@@ -701,7 +708,7 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
   });
 
   const FAILURES = APIS.flatMap((api) => [`${api} before`, `${api} after`]);
-  const INTERRUPTIONS = [...NOTICES, "close"] as const;
+  const INTERRUPTIONS = [...NOTICES, "close", "edit"] as const;
 
   it(`固定シードの ${SEEDS} 通りの順序で、本文を失わず、確かめずに保存済みとせず、Editor・本文・控えが食い違わず、B 以外に書かない`, async () => {
     const failures: string[] = [];
@@ -793,6 +800,22 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
       return super.handleExternalChange(path, revision);
     }
   }
+  /** Editor への反映を、控えの片付けが済むまで遅らせる誤り（f198554 まで）。 */
+  class ShowsLate extends DocumentService {
+    override async decideConflict(...[b, decision, show]: Parameters<DocumentService["decideConflict"]>) {
+      const decided = await super.decideConflict(b, decision);
+      if (decided.apply != null) show?.(decided.apply);
+      return decided;
+    }
+  }
+  it("モデルが見逃さない: Editor への反映が控えの片付けまで遅れる誤りを、待ちのあいだの入力で検出する", async () => {
+    const ops = FLOWS["比べて部分"]!;
+    const before = reachedCalls(await run("前", { ops: ops.slice(0, ops.indexOf("decidePartial")), hooks: [] }), "clearRecoverySnapshot");
+    const late = { ops, hooks: [{ api: "clearRecoverySnapshot", nth: before, phase: "after", action: "edit" }] satisfies Hook[] };
+    expect((await run("遅れる", late, () => new ShowsLate())).broken).toMatch(/^I3 決着した本文と食い違う/);
+    expect((await run("遅れない", late)).broken).toBe(null);
+  });
+
   it.each<[string, Op[], string]>([
     ["そのまま", ["notice:change", "compare", "decidePartial"], "I2"],
     ["古い silent が残りうる", ["notice:silent", "notice:change", "compare", "decidePartial"], "I2"],
