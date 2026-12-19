@@ -69,8 +69,7 @@ expectedRevision?: {
 ```
 
 hashは最後に読み書きした内容のものをメモリに保持し、
-ディスク側はwatcherイベント時にだけ再計算する。
-保存のたびにファイル全体を読み直さない（Box Drive等のオンデマンド同期対策）。
+ディスク側は watcher イベント時と、保存の置換直前に読み直して計算する（AUTO-080。保証の範囲は `domain/file-lifecycle.md` §5）。
 
 古い控えの競合で「自分の変更を残す」を選ぶと、保存前に
 `backupExternalRevision(path: string, expected: DiskRevision): Promise<void>`（`backup_external_revision`）を呼ぶ。
