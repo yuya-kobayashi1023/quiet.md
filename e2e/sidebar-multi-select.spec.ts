@@ -2,7 +2,7 @@
  * Sidebar の複数選択と一括操作（ADR-024）。
  * acceptance-criteria.md B-29〜B-32。
  */
-import { expect, test } from "./fixtures";
+import { expect, pauseClock, test } from "./fixtures";
 
 test("AC-B-29 AC-B-30: Ctrl+クリックで 2 件選び Active 行と区別でき、範囲内の右クリックで一括メニュー・範囲外で 1 件のメニューになる", async ({
   app,
@@ -62,6 +62,7 @@ test("AC-B-31: 複数のノートを一括アーカイブでき、Toast の元�
   app,
   page,
 }) => {
+  await pauseClock(page);
   await app.noteRow("scratch.md").click({ modifiers: ["Control"] });
   await app.noteRow("editor-principles.md").click({ modifiers: ["Control"] });
   await app.noteRow("scratch.md").click({ button: "right" });
@@ -128,6 +129,7 @@ test("ADR-036: 複数選択のピン止め・解除・パスコピーは Toast �
   page,
   context,
 }) => {
+  await pauseClock(page);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
 

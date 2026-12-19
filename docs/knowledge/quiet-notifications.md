@@ -1,13 +1,13 @@
 # 静かな通知の作り方（ADR-036 の緊急度と、check-drift が止めるもの）
 
-- 最終確認日: 2026-12-17
+- 最終確認日: 2026-12-19
 
 ## 要点
 
 - 通知は **緊急度で表示を決める**。`データが失われそう` は持続する Inline banner（`ProblemBanner`、`role="alert"`、色に頼らないアイコン、解消の導線）。
   `利用者の操作が必要` は Toast（`action_required`）かインライン表示。`知らせるだけ` は Toast を使わず、画面の変化そのもの・Status bar 端の約 2 秒の表示・
   Sidebar 行の明度遷移・`.sr-only` の polite ライブリージョンで伝える（ADR-036 §2）。
-- `showToast` は `ToastRequest` 型で `urgency` を静的なオブジェクトリテラルで書く（G-004）。Toast の明示例外は「利用者の操作への直接の応答」の 2 か所だけ（読了時間・PDF 書き出し完了）。
+- `showToast` は `ToastRequest` 型で `urgency` を静的なオブジェクトリテラルで書く（G-004）。Toast の明示例外は「利用者の操作への直接の応答」の 2 か所だけ（読了時間・PDF 書き出し完了）。バナーの補足（`data_risk_supplement`）も固定の 2 か所（`handleProblem`・`closeDocument`）だけで、どちらも増やすには check-drift の許可リストを変える（#107）。
 - 新しい `role="alert"` / `role="status"` / `aria-live` / `<dialog>` は許可一覧のファイル（インラインエラーは要素単位の許可）でしか書けない。
   スクリーンリーダー向けのライブリージョンは App 外側の 1 つ（集中表示でも消えない位置）にまとめる。
 - 色・明度だけの表現は `知らせるだけ` に限る。明度の遷移でもコントラスト 4.5:1 を割らず、`prefers-reduced-motion` では動きを止める（§2.3）。

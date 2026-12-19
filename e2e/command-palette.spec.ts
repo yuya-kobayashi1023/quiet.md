@@ -1,5 +1,5 @@
 /** Ctrl+K のコマンドパレット（U-029。acceptance-criteria.md L「Keyboard shortcut」）。 */
-import { expect, test } from "./fixtures";
+import { expect, pauseClock, test } from "./fixtures";
 
 test("AC-L-7: Ctrl+K で開き、Esc で閉じる", async ({ app, page }) => {
   await app.editor.click();
@@ -41,6 +41,7 @@ test("AC-C-27: コマンドパレットから「文字数と読了時間」を�
   app,
   page,
 }) => {
+  await pauseClock(page);
   // ふだんの画面には読了時間の常設 UI やボタンを出さない。
   await expect(page.locator(".statusbar")).not.toContainText("読了");
   await expect(page.getByRole("button", { name: /文字数と読了時間|読了/ })).toHaveCount(0);
@@ -76,7 +77,9 @@ test("AC-C-27: コマンドパレットから「文字数と読了時間」を�
   await expect(app.toast).toContainText("選択範囲: 7 文字 · 読了目安 1 分未満");
 
   // 一時的な通知であり、数秒後に自動で消える。
-  await expect(app.toast).toHaveCount(0, { timeout: 6000 });
+  // 自動保存などの再描画で 3 秒を数え直すので、余裕を持って進める。
+  await page.clock.runFor(10_000);
+  await expect(app.toast).toHaveCount(0);
   await expect(page.locator(".statusbar")).not.toContainText("読了");
 });
 

@@ -841,6 +841,17 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
       "フォーカスモードをオンにしました",
     );
 
+    // Write モードでも F9 は次の入力まで本文が動かないので、Status bar 端に出す（#107）
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    });
+    expect(host.querySelector(".toast")).toBeNull();
+    expect(host.querySelector(".statusbar .status-cue")?.textContent).toBe("タイプライターモード オン");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    });
+    expect(host.querySelector(".statusbar .status-cue")?.textContent).toBe("タイプライターモード オフ");
+
     // Read モード: 本文の見た目が変わらないため Status bar 端に約 2 秒間だけ表示する
     await act(async () => {
       settingsService.update({ viewMode: "read" });
@@ -924,9 +935,23 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
       "コピーを保存しました",
     );
 
+    // 途中で別の静かな通知が出ても、Check は先に消えず自分の 2 秒を保つ（#107）
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", bubbles: true }));
+    });
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).toContain("フォーカスモードを");
+    expect(copyBtn.classList.contains("is-done")).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(1499);
+    });
+    expect(copyBtn.classList.contains("is-done")).toBe(true);
+
     // 2 秒後にボタン文言が元に戻る（accessible name は終始変わらない）
     await act(async () => {
-      vi.advanceTimersByTime(2000);
+      vi.advanceTimersByTime(1);
     });
     expect(copyBtn.classList.contains("is-done")).toBe(false);
     expect(copyBtn.getAttribute("aria-label")).toBeNull();
