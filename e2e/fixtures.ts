@@ -151,6 +151,15 @@ export class QuietApp {
   }
 }
 
+/**
+ * ページの時計を止める。約 2 秒で消える静かな通知（`srStatus` / `statusCue`）と Toast は、
+ * 遅いランナーだと確かめる前に消えるので、操作の前に止め、消えるところは `page.clock.runFor` で進める。
+ */
+export async function pauseClock(page: Page): Promise<void> {
+  await page.clock.install({ time: new Date("2026-12-01T09:00:00") });
+  await page.clock.pauseAt(new Date("2026-12-01T10:00:00"));
+}
+
 /** ブラウザ版の保存先で書き込みエラーを再現する。null で解除する。 */
 export async function setSaveError(page: Page, code: string | null): Promise<void> {
   await page.evaluate((value) => {

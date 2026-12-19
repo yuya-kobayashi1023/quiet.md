@@ -24,11 +24,22 @@ describe("フォーカス・タイプライター・集中表示の静かな通�
     expect(focusToggleFeedback("focusMode", true, "write", true)).toEqual([
       "フォーカスモードをオンにしました",
     ]);
-    expect(focusToggleFeedback("typewriterMode", false, "split", true)).toEqual([
-      "タイプライターモードをオフにしました",
+    expect(focusToggleFeedback("focusMode", false, "split", true)).toEqual([
+      "フォーカスモードをオフにしました",
     ]);
     expect(focusToggleFeedback("zenMode", true, "write", true)).toEqual([
       "集中表示をオンにしました",
+    ]);
+  });
+
+  it("タイプライターモードは次の入力まで本文が動かないので、Write / Split でも短い文字を返す（#107）", () => {
+    expect(focusToggleFeedback("typewriterMode", true, "write", true)).toEqual([
+      "タイプライターモードをオンにしました",
+      "タイプライターモード オン",
+    ]);
+    expect(focusToggleFeedback("typewriterMode", false, "split", true)).toEqual([
+      "タイプライターモードをオフにしました",
+      "タイプライターモード オフ",
     ]);
   });
 
