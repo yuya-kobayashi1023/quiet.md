@@ -288,10 +288,9 @@ export class DocumentService {
           }
         : null,
     }));
-    if (scheduleSave) {
-      this.scheduleAutosave();
-      this.scheduleRecovery();
-    }
+    if (scheduleSave) this.scheduleAutosave();
+    // 取り込んだ本文は、確定時の edit では「同じ本文」になり控えを予約しない。ここで必ず予約する。
+    this.scheduleRecovery();
   }
 
   /* ---------------------------------------------------------------- *
@@ -395,14 +394,16 @@ export class DocumentService {
   /**
    * まだ保存できていない今の本文を、定期書込を待たずに live の snapshot へ書く。queueRecovery の中から呼ぶ。
    * 書けなければ次の周期で書き直す（recovery は補助機能なので、呼び出し元の処理は止めない）。
+   * 書こうとした本文を返す。
    */
-  private async writeLatest(path: string): Promise<void> {
+  private async writeLatest(path: string): Promise<string | undefined> {
     const latest = this.session;
     if (latest?.path !== path || latest.saveState === "clean") return;
     await this.writeSnapshot(path, latest.text, latest.revision).catch(() => {
       this.recoveryWarning?.(RECOVERY_WARNING);
       this.scheduleRecovery();
     });
+    return latest.text;
   }
 
   /**
@@ -1182,22 +1183,29 @@ export class DocumentService {
    *
    * 開く直前の入力は、4 秒の周期を待たずに recovery snapshot へ書く（AC-T-11）。書けなくても開く
    * （比べる画面は原本も Editor も変えない。定期書込が再試行する）。
+   *
+   * 読み込みや控えの書込を待つあいだも入力できる。控えに書いた本文と今の原稿が同じになるまで書き直し、その本文を
+   * 「自分」として渡す。比べる画面に出した本文は、その瞬間に停止しても復元できる。
    */
   async openConflictCompare(): Promise<ConflictCompare | null> {
     this.syncPendingEdit(false);
-    const opening = this.session;
-    if (opening?.saveState !== "conflict") return null;
-    // 順番を待つあいだに進んだ原稿を古い本文で上書きしないよう、書くときの本文を使う。
-    await this.queueRecovery(() => this.writeLatest(opening.path));
-    const doc = await native.readDocument(opening.path);
-    this.syncPendingEdit(false);
-    const session = this.session;
-    if (session?.path !== opening.path || session.saveState !== "conflict") return null;
-    // 通知より先にディスクが進んでいたら、見せる版を B として覚える（決定はこの版に対してだけ行う）。
-    if (this.store.get().incoming?.revision.contentHash !== doc.revision.contentHash) {
-      this.store.set((prev) => ({ ...prev, incoming: { revision: doc.revision } }));
+    if (this.session?.saveState !== "conflict") return null;
+    const { path } = this.session;
+    const keep = () => this.queueRecovery(() => this.writeLatest(path));
+    let kept = await keep();
+    const { content: theirs, revision } = await native.readDocument(path);
+    for (let first = true; ; first = false) {
+      this.syncPendingEdit(false);
+      const { session, incoming } = this.store.get();
+      if (session?.path !== path || session.saveState !== "conflict") return null;
+      // 通知より先にディスクが進んでいたら、見せる版を B として覚える（決定はこの版に対してだけ行う）。
+      // 読んだ直後だけ。控えを書き直すあいだに届いた、より新しい版の通知は消さない。
+      if (first && incoming?.revision.contentHash !== revision.contentHash) {
+        this.store.set((prev) => ({ ...prev, incoming: { revision } }));
+      }
+      if (session.text === kept) return { path, mine: kept, theirs, revision };
+      kept = await keep();
     }
-    return { path: session.path, mine: session.text, theirs: doc.content, revision: doc.revision };
   }
 
   /**

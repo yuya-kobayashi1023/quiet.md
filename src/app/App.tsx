@@ -1230,15 +1230,26 @@ export function App() {
    * 開く直前の入力は documentService が recovery snapshot にすぐ書く（AC-T-11）。
    */
   const openConflictDiff = useCallback(async (notice?: string) => {
-    const view = editorView.current;
-    if (view?.composing) {
-      await new Promise<void>((resolve) =>
-        view.contentDOM.addEventListener("compositionend", () => setTimeout(resolve, 0), { once: true }),
-      );
-    }
-    const versions = await documentService.openConflictCompare();
+    let versions: ConflictVersions | null;
+    let view = editorView.current;
+    do {
+      const { contentDOM } = view ?? {};
+      if (view?.compositionStarted) {
+        await new Promise<void>((resolve) =>
+          contentDOM!.addEventListener("compositionend", () => setTimeout(resolve, 0), { once: true }),
+        );
+      }
+      versions = await documentService.openConflictCompare();
+      // 読み込みを待つあいだに変換が始まったら、確定してから開き直す。
+      view = editorView.current;
+    } while (versions && view?.compositionStarted);
     if (versions) setConflictView((c) => ({ versions, notice, seq: (c?.seq ?? 0) + 1 }));
   }, []);
+
+  /** 開いている比較を作り直す。失敗したら古い比較を閉じ、競合の banner に理由を残す（例外を外へ出さない）。 */
+  const reopenConflictDiff = useCallback((notice?: string) => {
+    openConflictDiff(notice).catch(() => setConflictView(null));
+  }, [openConflictDiff]);
 
   // 部分的な取り込みの結果が本文になった瞬間に、Editor を同じ本文にそろえる（1 回の変更なので Ctrl+Z で決める前に
   // 戻せる）。documentService が決着と同じ同期区間で呼ぶ。書けたあとで競合に戻った（外で変わった・確かめられない）ときも
@@ -1258,8 +1269,7 @@ export function App() {
     (outcome: ConflictOutcome) => {
       if (outcome === "changed") {
         // B 以降に外で変わった。差分を今のディスクの版で作り直し、選び直させる（AC-T-8）。
-        // 作り直しに失敗したら古い比較を閉じ、競合の banner に理由を残す（例外を外へ出さない）。
-        openConflictDiff(CONFLICT_CHANGED_MESSAGE).catch(() => setConflictView(null));
+        reopenConflictDiff(CONFLICT_CHANGED_MESSAGE);
         return;
       }
       // 失敗したときは閉じて、競合の banner に理由を見せる。
@@ -1268,7 +1278,7 @@ export function App() {
       // 決めたあとの通知は出さない。支援技術にだけ伝える（ADR-038 §3・AC-R-6）。
       notifyQuiet("競合を解決しました");
     },
-    [openConflictDiff, notifyQuiet],
+    [reopenConflictDiff, notifyQuiet],
   );
 
   // 比べている文書が替わった・ほかの経路で競合が解けたら閉じる（決めずに閉じても両方の本文は残っている）。
@@ -1650,6 +1660,7 @@ export function App() {
                       versions={conflictView.versions}
                       notice={conflictView.notice}
                       onShow={showDecided}
+                      onStale={reopenConflictDiff}
                       onDecided={onConflictDecided}
                       onClose={() => setConflictView(null)}
                     />

@@ -9,7 +9,7 @@
  * - 決めている間は操作を止める（二重に決めない）。閉じるのは止めない（書込の応答が返らなくても戻れる。
  *   部分的な取り込みの結果が Editor に入るまで、Editor は読み取り専用）
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { assembleFromModel, type CompareModel } from "@/domain/document/compare-view";
 import { countTheirs, toggleChoice, type HunkChoice } from "@/domain/document/conflict-diff";
 import { documentService, type ConflictCompare as ConflictVersions, type ConflictOutcome, type ShowDecided } from "@/services/document-service";
@@ -21,16 +21,32 @@ export interface ConflictCompareProps {
   notice?: string;
   /** 部分的な取り込みで原本に書いた本文を Editor に入れる（1 回の変更）。決着と同じ同期区間で、決め終える前に呼ばれる。 */
   onShow: ShowDecided;
+  /** 開くまでのあいだに原稿が進み、見せている「自分」と違う。今の原稿で開き直す。 */
+  onStale: (notice?: string) => void;
   /** 決め終えた。 */
   onDecided: (outcome: ConflictOutcome) => void;
   onClose: () => void;
 }
 
-export default function ConflictCompare({ versions, notice, onShow, onDecided, onClose }: ConflictCompareProps) {
+export default function ConflictCompare({ versions, notice, onShow, onStale, onDecided, onClose }: ConflictCompareProps) {
   const [model, setModel] = useState<CompareModel | null>(null);
   const [choices, setChoices] = useState<HunkChoice[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // この画面が Editor を覆うまで（画面の遅延読み込み・IME の確定）に入った追記を、見せないまま決めさせない。
+  const settled = useRef(false);
+  useEffect(() => {
+    const check = () => {
+      const { session } = documentService;
+      if (settled.current || session?.path !== versions.path || session.saveState !== "conflict") return;
+      if (session.text === versions.mine) return;
+      settled.current = true;
+      onStale(notice);
+    };
+    check();
+    return documentService.store.subscribe(check);
+  }, [versions, notice, onStale]);
 
   const onModel = useCallback((m: CompareModel) => {
     setModel(m);
@@ -46,6 +62,7 @@ export default function ConflictCompare({ versions, notice, onShow, onDecided, o
       if (theirs === model.count && theirs > 0) target = "theirs";
       else if (theirs > 0) target = { content: assembleFromModel(model, choices) };
     }
+    settled.current = true;
     setBusy(true);
     let outcome: ConflictOutcome = "unresolved";
     try {

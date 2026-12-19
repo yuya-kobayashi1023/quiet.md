@@ -398,6 +398,51 @@ describe("競合の差分（ADR-038）", () => {
     expect((await native.readDocument(PATH)).content).toBe(`${PARTIAL}!`);
   });
 
+  const mineShown = () => documentService.session!.text;
+  const live = () => recoveryState().live.map((r) => r.content);
+
+  it.each(["通常の入力", "IME の変換"])("AC-T-11: 外部の版を読み込むあいだの追記（%s）を、比べる画面と控えの両方に出す", async (how) => {
+    await openConflictCompare();
+    await click(button(compare()!, "閉じる（Esc）"));
+    const { held, release } = hold();
+    const realRead = native.readDocument;
+    vi.spyOn(native, "readDocument").mockImplementationOnce(async (path) => {
+      const doc = await realRead(path);
+      await held;
+      return doc;
+    });
+    await click(button(conflictBanner()!, "差分を見る"));
+    const ime = how === "IME の変換";
+    const view = editorOf();
+    if (ime) {
+      await act(async () => {
+        view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        view.dispatch({ changes: { from: view.state.doc.length, insert: "追記" }, userEvent: "input.type.compose" });
+      });
+      expect(view.compositionStarted).toBe(true);
+    } else await typeAtEnd("追記");
+    release();
+    await tick(30);
+    if (ime) {
+      // 変換を奪わず、確定してから開く。
+      expect(compare()).toBeNull();
+      await act(async () => {
+        view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "追記" }));
+      });
+    }
+    await until(() => hunkStates().length > 0, "比べる画面");
+    expect(mineShown().endsWith("追記")).toBe(true);
+    expect(compare()!.textContent).toContain("追記");
+    expect(live()).toEqual([mineShown()]);
+  });
+
+  it("AC-T-11: 比べる画面が出るまでに原稿が進んだら、今の原稿で開き直し、控えもそろえる", async () => {
+    await openConflictCompare();
+    await act(async () => documentService.edit(`${mineShown()}追記`));
+    await until(() => compare()?.textContent?.includes("追記") ?? false, "今の原稿での比較");
+    expect(live()).toEqual([mineShown()]);
+  });
+
   it("AC-T-9: 閉じると何も決めずに Editor に戻り、banner は残り、autosave は止まったまま", async () => {
     await openConflictCompare();
     await click(button(compare()!, "閉じる（Esc）"));

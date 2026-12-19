@@ -1122,6 +1122,90 @@ describe("DocumentService", () => {
     expect(clear).toHaveBeenCalledTimes(wait === "順番を待つ" ? 0 : 1);
   });
 
+  /**
+   * PR #117 の c6f2357 への独立レビュー P1（AC-T-11）。外部版を読み込むあいだの追記は、比べる画面に出る前に控えに書く。
+   * 開いた瞬間に停止した想定で、時計を進めずに新しいサービスで開き直す。
+   */
+  it.each(["通常の入力", "IME の変換中", "控えを書き直すあいだの再編集"])(
+    "AC-T-11: 比べる画面に出した本文は、その瞬間に停止しても復元できる（%s）",
+    async (how) => {
+      const { service } = await openCompare();
+      const path = "/notes/a.md";
+      await vi.advanceTimersByTimeAsync(10_000);
+      const added = "共通\n自分の行\n末尾追記!";
+      let expected = added;
+      const realRead = native.readDocument;
+      vi.spyOn(native, "readDocument").mockImplementationOnce(async (p) => {
+        const doc = await realRead(p);
+        if (how === "IME の変換中") service.markPendingEdit(path, service.store.get().loadId, () => added);
+        else service.edit(added);
+        if (how === "控えを書き直すあいだの再編集") {
+          const realWrite = native.writeRecoverySnapshot;
+          vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (...args) => {
+            await realWrite(...args);
+            expected = `${added}もう一度`;
+            service.edit(expected);
+          });
+        }
+        return doc;
+      });
+      const compare = await service.openConflictCompare();
+      expect(compare?.mine).toBe(expected);
+      expect(service.session?.text).toBe(expected);
+      expect(recoveryState().live.map((r) => r.content)).toEqual([expected]);
+
+      vi.restoreAllMocks();
+      const restarted = new DocumentService();
+      await restarted.open(path);
+      expect(restarted.session).toMatchObject({ text: expected, saveState: "recovered" });
+    },
+  );
+
+  it("比べる画面を開く途中で控えを書けなくても開き、書き直しを繰り返さず、次の周期で残す", async () => {
+    const { service } = await openCompare();
+    const realRead = native.readDocument;
+    vi.spyOn(native, "readDocument").mockImplementationOnce(async (p) => {
+      service.edit("追記");
+      setFallbackRecoveryWriteError("IO_ERROR");
+      return realRead(p);
+    });
+    expect((await service.openConflictCompare())?.mine).toBe("追記");
+    setFallbackRecoveryWriteError(null);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["追記"]);
+  });
+
+  it("控えを書き直すあいだに届いた新しい外部版の通知を、比べる画面の版で消さない", async () => {
+    const { service } = await openCompare();
+    const path = "/notes/a.md";
+    const realRead = native.readDocument;
+    const realWrite = native.writeRecoverySnapshot;
+    vi.spyOn(native, "readDocument").mockImplementationOnce(async (p) => {
+      const doc = await realRead(p);
+      service.edit("追記");
+      vi.spyOn(native, "writeRecoverySnapshot").mockImplementationOnce(async (...args) => {
+        vi.setSystemTime(Date.now() + 1000);
+        await change(service, path, "C");
+        return realWrite(...args);
+      });
+      return doc;
+    });
+    const compare = (await service.openConflictCompare())!;
+    expect(service.store.get().incoming?.revision.contentHash).toBe((await native.documentRevision(path)).contentHash);
+    expect((await service.decideConflict(compare.revision, "mine")).outcome).toBe("changed");
+    expect((await native.readDocument(path)).content).toBe("C");
+  });
+
+  it("IME の変換中の本文を取り込んだら、同じ文字列で確定しても次の周期で控えに残す", async () => {
+    const { service } = await openCompare();
+    await vi.advanceTimersByTimeAsync(10_000);
+    service.markPendingEdit("/notes/a.md", service.store.get().loadId, () => "変換した本文");
+    expect(await service.flush()).toBe(false);
+    service.edit("変換した本文");
+    await vi.advanceTimersByTimeAsync(4_200);
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["変換した本文"]);
+  });
+
   it("保存の準備を待つあいだの追記が控えにあれば、保存する古い本文で上書きせず、停止しても復元する", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

@@ -504,6 +504,18 @@ async function walk(
     return opened;
   };
 
+  /** 比べる画面を開く。見せた本文は、その瞬間に停止しても復元できる（I8。まだ一度も控えに無かった追記を含む）。 */
+  const openCompare = async (): Promise<ConflictCompare | null> => {
+    snapshotFailed = false;
+    const opened = await service.openConflictCompare().catch(() => null);
+    if (opened) {
+      if (opened.mine !== service.session?.text) broken ??= "I8 比べる画面の本文が今の原稿と違う";
+      const live = recoveryState().live.find((s) => s.path === PATH)?.content;
+      if (!snapshotFailed && live !== opened.mine) broken ??= "I8 比べる画面に出した本文が控えに無い";
+    }
+    return opened;
+  };
+
   const check = async (afterTick: boolean): Promise<string | null> => {
     if (broken) return broken;
     // 届いた通知の読み直しが途中なら、進められるだけ進めてから確かめる。
@@ -617,13 +629,13 @@ async function walk(
           break;
         case "compare":
           if (session?.saveState !== "conflict") break;
-          compare = await service.openConflictCompare().catch(() => null);
+          compare = await openCompare();
           break;
         case "decideMine":
         case "decideTheirs":
         case "decidePartial": {
           if (service.session?.saveState !== "conflict") break;
-          compare ??= await service.openConflictCompare().catch(() => null);
+          compare ??= await openCompare();
           if (!compare) break;
           const mineBefore = service.session.text;
           snapshotFailed = false;
@@ -919,6 +931,32 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
       return decided;
     }
   }
+  it("モデルが見逃さない: 比べる画面を開くあいだの追記を控えに書かずに見せる誤りを検出する", async () => {
+    // 外部の版を読んだあとに同期した本文を、書き直さずにそのまま渡す（PR #117 の c6f2357 への独立レビュー）。
+    class OpensUnkept extends DocumentService {
+      override async openConflictCompare(): Promise<ConflictCompare | null> {
+        const inner = this as unknown as { writeLatest: (path: string) => Promise<string | undefined> };
+        const write = inner.writeLatest.bind(this);
+        let wrote = false;
+        inner.writeLatest = async (path) => {
+          if (!wrote) await write(path);
+          wrote = true;
+          return this.session?.text;
+        };
+        try {
+          return await super.openConflictCompare();
+        } finally {
+          inner.writeLatest = write;
+        }
+      }
+    }
+    const ops: Op[] = ["edit", "notice:change", "compare"];
+    const reads = reachedCalls(await run("前", { ops: ops.slice(0, 2), hooks: [] }), "readDocument");
+    const typed: Scenario = { ops, hooks: [{ api: "readDocument", nth: reads, phase: "after", action: "edit" }] };
+    expect((await run("控えに書かずに見せる", typed, () => new OpensUnkept())).broken).toMatch(/^I8 /);
+    expect((await run("正しい実装", typed)).broken).toBeNull();
+  });
+
   it("モデルが見逃さない: Editor への反映が控えの片付けまで遅れる誤りを、待ちのあいだの入力で検出する", async () => {
     const ops = FLOWS["比べて部分"]!;
     const before = reachedCalls(await run("前", { ops: ops.slice(0, ops.indexOf("decidePartial")), hooks: [] }), "clearRecoverySnapshot");
