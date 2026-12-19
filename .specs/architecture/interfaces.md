@@ -58,7 +58,7 @@ saveDocument(input: {
 
 Expected revisionが一致しない場合は`CONFLICT`を返す。
 
-[DECIDED: U-028] 競合判定は mtime + size + content hash で行う。
+[DECIDED: U-028] 版は mtime + size + content hash で表す。保存時の一致の判定は content hash だけで行う（AUTO-080）。
 
 ```ts
 expectedRevision?: {
