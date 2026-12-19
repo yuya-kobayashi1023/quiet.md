@@ -636,6 +636,19 @@ export function externalWrite(path: string, content: string): void {
   });
 }
 
+/** テスト用。外部プロセスによる削除を模す。あったら true。 */
+export function externalDelete(path: string): boolean {
+  return files.delete(path);
+}
+
+/** テスト用。外部プロセスによる名前の変更（移動）を模す。 */
+export function externalRename(from: string, to: string): void {
+  const file = files.get(from);
+  if (!file) return;
+  files.delete(from);
+  files.set(to, file);
+}
+
 /** フォールバックの file watcher。ブラウザでは外部変更が起きないので、下の模擬からだけ届く。 */
 type FallbackWatchEvent = { type: "changed"; path: string; revision: DiskRevision };
 const watchers = new Set<(event: FallbackWatchEvent) => void>();

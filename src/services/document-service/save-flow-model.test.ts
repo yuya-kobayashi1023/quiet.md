@@ -1,25 +1,54 @@
 /**
  * 保存・競合解消の流れのモデル検査（G-063。PR #117 のレビューで、毎回 1 段ずつ別の順序の隙が見つかったため）。
  *
- * 操作（編集・保存・外部の書き込みと通知・通知の無い書き込み・競合の決定・再読込・閉じる・開く・時間の経過）を
- * 固定シードの乱数で並べ、さらに native の呼び出し（保存・版の読み取り・本文の読み取り・控えの退避と削除）の
- * 前後に「外部の書き込みと通知」「通知の無い書き込み」「読み取りの失敗」「閉じる操作の開始」を差し込む。
- * どの順序でも、操作の区切りごとに次の不変条件を確かめる。
+ * 操作を固定シードの乱数で並べ、さらにネイティブの呼び出しの前後に割り込みを差し込む。どの順序でも、
+ * 操作の区切りごとに不変条件を確かめる。差し込める種類（PR #117 の返信の表と同じ）:
  *
- * - I1 本文を失わない: 利用者が最後に書いた本文（編集、または原本に書けた部分決定の結果）が、
- *   画面の本文・今のディスク・live の控え・退避した控え・ディスクと一致を確かめた保存済みの本文のどれかに残っている
- * - I2 確かめていないのに保存済みと表示しない: clean なら、ディスクは画面の本文と同じ
- *   （通知の無い外部の書き込みのあとと、読み直しに失敗して「古い内容の可能性」を表示したあとは除く）
- * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ。clean でも recovered でもないなら、
- *   live の控えも同じ本文
- * - I4 決定（decideConflict）は例外を外へ出さない
+ * - 外部の通知: 別の本文への変更 / 同じ本文の書き直し（mtime だけ新しい）/ 書き込み直前の本文への書き戻し /
+ *   通知の無い変更 / 削除（removed）/ 名前の変更（removed。新しい名前の created はサービスに届かない）/
+ *   削除してすぐ作り直し（removed だけが届き、created はサービスに届かない）/ 別のファイルの変更
+ * - ネイティブの呼び出し（open・読み込み・再読み込み・比べる画面の読み込みは readDocument、書き込みと履歴への記録は
+ *   saveDocument、古い控えの退避は backupExternalRevision、再照合は documentRevision、控えは write / read / discard /
+ *   clear RecoverySnapshot）の、前の失敗（何もせずに失敗）・中の失敗（実際には書けた・読めたのに失敗を返す）・
+ *   前後の外部の通知・閉じる操作の開始
+ * - 操作: 編集・保存・時間の経過（autosave と定期の控え）・上の外部の通知のすべて・比べる画面を開く・決定
+ *   （すべて自分 / すべて外部 / 部分）・banner の「自分の変更を残す」と再読込・閉じる操作の開始と完了・閉じる・
+ *   破棄して閉じる・開く・落ちて起動し直す・復元した控えで続ける / 捨てる。最初の open もフックの下で行う
  *
- * 決定論的: 乱数は固定シード、時刻は fake timers、待ち時間に依存しない（差し込みは呼び出しの回数で決める）。
+ * 並べ方は 3 つ。
+ * (1) 固定シードの乱数で、操作と差し込み（1〜3 個）を並べる。
+ * (2) 主な流れ（FLOWS）の全ネイティブ呼び出しの前後に、外部の通知の全種類と閉じる操作 × 呼び出しの失敗の全種類を
+ *     2 つ組で総当たりする。
+ * (3) 書き込み・照合・読み込み・退避が実際に済んでから応答が届くまでのあいだに、通知と利用者の操作（追記・離脱の要求・
+ *     確認画面・破棄の確定・再読込・別の文書を開く）を 3 つ組で総当たりする。操作は始めるだけで待たない。
+ * (2) と (3) は、組み合わせが実際に起きたことも確かめる（起きなければ失敗する）。
+ *
+ * 入れていないもの: サービスの rename()、自動保存オフ、未同期の IME 入力（pendingEdit）、移った先の文書での編集、
+ * 複数の窓、(2) で 3 つ以上重なる失敗。
+ *
+ * 不変条件:
+ * - I1 本文を失わない: 利用者が最後に書いた本文（編集、または原本に書けた部分決定の結果）が、画面の本文・今のディスク・
+ *   live の控え・退避した控え・確かめて保存できた本文のどれかにある。外部の版を選んで解決したときは、先に自分の本文が
+ *   退避されている
+ * - I2 確かめていないのに保存済みとしない: clean なら、ディスクに原本があり、画面の本文と同じ
+ *   （通知の無い外部の書き込みのあとと、読み直しに失敗して「古い内容の可能性」を出したあとは除く。
+ *   サービスがディスクを読み直したら解除する）
+ * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ（毎手、時間を進めずに確かめる）。
+ *   時間を進めたあと、clean でも recovered でもなく、画面の本文が利用者の書いたまだ確かめていない本文なら live の控えも同じ（控えの書き込みに失敗したあとは、
+ *   次に時間を進めて書き直せるまで除く。失敗は持続 banner で伝わる）
+ * - I4 決定は例外を外へ出さない
+ * - I6 先に始めた open が、あとから開いた文書の表示を切り替えない
+ * - I5 比べる画面からの決定は、開いたときの外部の版 B に対してだけ書く（履歴に残す保存の照合先が B）
+ *
+ * 決定論的: 乱数は固定シード、時刻は fake timers、差し込みは呼び出しの回数で決め、待ち時間に依存しない。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DocumentService } from "./index";
+import { DocumentService, type ConflictCompare } from "./index";
 import * as native from "@/services/native-bridge";
+import type { DiskRevision, DocumentSession } from "@/domain/document/types";
 import {
+  externalDelete,
+  externalRename,
   externalWrite,
   recoveryState,
   resetFallback,
@@ -27,8 +56,10 @@ import {
 } from "@/services/native-bridge/browser-fallback";
 
 const PATH = "/notes/a.md";
-const SEEDS = 1000;
-const STEPS = 9;
+const OTHER = "/notes/b.md";
+const RENAMED = "/notes/a-renamed.md";
+const SEEDS = 2000;
+const STEPS = 10;
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -41,11 +72,26 @@ function mulberry32(seed: number) {
   };
 }
 
-type Api = "saveDocument" | "documentRevision" | "readDocument" | "discardRecoverySnapshot" | "clearRecoverySnapshot";
-const APIS: Api[] = ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "clearRecoverySnapshot"];
-type HookAction = "ext" | "extSilent" | "writeBack" | "fail" | "close";
+const APIS = [
+  "readDocument",
+  "saveDocument",
+  "documentRevision",
+  "backupExternalRevision",
+  "writeRecoverySnapshot",
+  "readRecoverySnapshot",
+  "discardRecoverySnapshot",
+  "clearRecoverySnapshot",
+] as const;
+type Api = (typeof APIS)[number];
+const NOTICES = ["change", "same", "writeBack", "silent", "remove", "rename", "recreate", "other"] as const;
+type Notice = (typeof NOTICES)[number];
+/** 応答を待つあいだの利用者の操作。始めるだけで待たず、進めるだけ進めてから応答を返す。 */
+const USERS = ["edit", "close", "ask", "confirm", "reload", "openOther"] as const;
+type User = (typeof USERS)[number];
+type HookAction = Notice | User | "failBefore" | "failAfter";
 interface Hook {
-  api: Api;
+  /** 省くと、種類に関わらず nth 番目のネイティブの呼び出し（総当たりで使う）。 */
+  api?: Api;
   nth: number;
   phase: "before" | "after";
   action: HookAction;
@@ -53,209 +99,565 @@ interface Hook {
 type Op =
   | "edit"
   | "save"
-  | "ext"
-  | "extSilent"
+  | "tick"
+  | `notice:${Notice}`
+  | "compare"
   | "decideMine"
   | "decideTheirs"
   | "decidePartial"
   | "keepMine"
   | "reload"
+  | "ask"
+  | "confirm"
+  | "openOther"
+  | "closeStart"
+  | "closeWait"
   | "close"
+  | "discardClose"
   | "open"
-  | "tick";
+  | "restart"
+  | "acceptRecovered"
+  | "discardRecovered";
 const OPS: Op[] = [
   "edit",
   "edit",
+  "edit",
   "save",
-  "ext",
-  "extSilent",
+  "tick",
+  "tick",
+  ...NOTICES.map((n) => `notice:${n}` as const),
+  "notice:change",
+  "compare",
   "decideMine",
   "decideTheirs",
   "decidePartial",
   "decidePartial",
   "keepMine",
   "reload",
+  "ask",
+  "confirm",
+  "openOther",
+  "closeStart",
+  "closeWait",
   "close",
+  "discardClose",
   "open",
-  "tick",
+  "open",
+  "restart",
+  "acceptRecovered",
+  "discardRecovered",
 ];
 
-function scenario(seed: number) {
+interface Scenario {
+  ops: Op[];
+  hooks: Hook[];
+}
+
+function scenario(seed: number): Scenario {
   const r = mulberry32(seed);
   const pick = <T,>(xs: readonly T[]) => xs[Math.floor(r() * xs.length)]!;
-  // 最初に競合を作ることの多い並びにする（決定の経路を通すため）。
-  const ops: Op[] = r() < 0.6 ? ["edit", "ext"] : ["edit"];
+  // 競合を作ることの多い並びから始める（決定の経路を通すため）。
+  const ops: Op[] = r() < 0.6 ? ["edit", "notice:change"] : [];
   while (ops.length < STEPS) ops.push(pick(OPS));
   const hooks: Hook[] = [];
   const count = 1 + Math.floor(r() * 3);
   for (let i = 0; i < count; i += 1) {
-    const api = pick(APIS);
-    const action = pick<HookAction>(["ext", "extSilent", "writeBack", "fail", "fail", "close"]);
-    hooks.push({ api, nth: Math.floor(r() * 3), phase: action === "fail" ? "before" : pick(["before", "after"] as const), action });
+    const action = pick<HookAction>([...NOTICES, "failBefore", "failBefore", "failAfter", "failAfter", ...USERS]);
+    const phase = action === "failBefore" ? "before" : action === "failAfter" ? "after" : pick(["before", "after"] as const);
+    hooks.push({ api: pick(APIS), nth: Math.floor(r() * 4), phase, action });
   }
   return { ops, hooks };
 }
 
+/** 総当たりに使う主な流れ。すべてのネイティブの呼び出しがどれかに現れる。 */
+const FLOWS: Record<string, Op[]> = {
+  保存: ["edit", "save", "tick", "edit", "tick"],
+  きれいなままの外部変更: ["notice:change", "tick", "close", "open"],
+  自分の変更を残す: ["edit", "notice:change", "tick", "keepMine", "tick"],
+  比べてすべて自分: ["edit", "notice:change", "compare", "decideMine", "tick"],
+  比べてすべて外部: ["edit", "notice:change", "compare", "decideTheirs", "tick"],
+  // 先に時間を進め、編集で始まった定期の控えが済んだあとに決める（控えの書き直しが自分で予約されるか）。
+  比べて部分: ["edit", "notice:change", "tick", "compare", "decidePartial", "tick"],
+  再読込: ["edit", "notice:change", "reload", "tick"],
+  古い控えを残す: ["edit", "notice:change", "tick", "restart", "acceptRecovered", "save", "keepMine", "tick"],
+  開き直す: ["close", "open", "edit", "tick", "openOther", "open"],
+  破棄して閉じる: ["edit", "notice:change", "discardClose", "open", "tick"],
+  消えたあとで決める: ["edit", "notice:change", "compare", "notice:remove", "decidePartial", "save", "discardClose", "open"],
+  控えを捨てる: ["edit", "notice:change", "tick", "restart", "discardRecovered", "tick"],
+};
+
 const real = { ...native };
 
-async function run(seed: number): Promise<string | null> {
-  const { ops, hooks } = scenario(seed);
-  const trace: string[] = [`seed=${seed} hooks=${JSON.stringify(hooks)}`];
-  const service = new DocumentService();
-  await service.open(PATH);
-  let editor = service.session!.text;
-  let loadId = service.store.get().loadId;
+/** 実際に起きた差し込みと操作（到達範囲。下のテストで、表の組み合わせがすべて起きていることを確かめる）。 */
+const reached = new Set<string>();
+const diskOf = async (path: string) => (await real.readDocument(path).catch(() => null))?.content ?? null;
+
+interface RunResult {
+  broken: string | null;
+  calls: number;
+  perApi: Map<Api, number>;
+}
+const reachedCalls = (result: RunResult, api: Api) => result.perApi.get(api) ?? 0;
+
+async function run(name: string, { ops, hooks }: Scenario): Promise<RunResult> {
+  resetFallback();
+  vi.restoreAllMocks();
+  const trace: string[] = [`${name} hooks=${JSON.stringify(hooks)}`];
+  /** この順序で実際に起きた差し込み。 */
+  const fired = { notices: new Set<string>(), failures: new Set<string>() };
+  let calls = 0;
+  const counts = new Map<Api, number>();
+  const broken = await walk({ ops, hooks }, trace, fired, counts, () => calls++);
+  for (const n of fired.notices) for (const f of fired.failures) reached.add(`pair ${n} x ${f}`);
+  return { broken, calls, perApi: counts };
+}
+
+async function walk(
+  { ops, hooks }: Scenario,
+  trace: string[],
+  fired: { notices: Set<string>; failures: Set<string> },
+  counts: Map<Api, number>,
+  nextCall: () => number,
+): Promise<string | null> {
+  let service = new DocumentService();
+  let editor: string | null = null;
+  let loadId = -1;
   let mustKeep: string | null = null;
   let partial: string | null = null;
+  let compare: ConflictCompare | null = null;
+  let deciding: DiskRevision | null = null;
   let silent = false;
+  let snapshotFailed = false;
+  // 時間を進めているあいだに入力した。その入力の控えは次の周期で書かれる。
+  let fresh = false;
   let unique = 0;
+  // 画面の外（ディスク・控え）に一度でも残った本文。落ちたときに守る対象（控えの周期の前の入力は U-014 が許す窓）。
+  const stored = new Set<string>();
   const verified = new Set<string>();
   const pending: Promise<unknown>[] = [];
-  const counts = new Map<Api, number>();
-  let prevDisk = (await real.readDocument(PATH)).content;
+  // 確認画面に出した版。離脱の要求（ask）と確認（confirm）は別の操作で、あいだに何でも起きうる。
+  let asked: DocumentSession | null = null;
+  // 最後に開こうとした文書。先に始めた open が、あとから表示を切り替えない。
+  let wanted = PATH;
+  let prevDisk: string | null = await diskOf(PATH);
+  let broken: string | null = null;
 
-  const write = async (content: string, notify: boolean) => {
+  /** 外部の通知を起こす。原本が無いなどで何も起きなかったら false（網羅に数えない）。 */
+  const notice = async (kind: Notice): Promise<boolean> => {
     vi.setSystemTime(Date.now() + 1000);
-    externalWrite(PATH, content);
-    if (notify) {
-      silent = false;
-      // 読み直しに失敗したら、App は「外部の変更を読み込めませんでした。現在の表示は古い内容の可能性があります」の
-      // 持続 banner を出す（G-025）。古いかもしれないと表示しているので、I2 の対象から外す。
-      await service.handleExternalChange(PATH, await real.documentRevision(PATH)).catch(() => {
-        silent = true;
+    const notifyChange = async (path: string) => {
+      const revision = await real.documentRevision(path).catch(() => null);
+      if (!revision) return;
+      // 読み直しに失敗したら、App は「現在の表示は古い内容の可能性があります」の持続 banner を出す（G-025）。
+      await service.handleExternalChange(path, revision).catch(() => {
+        if (path === PATH) silent = true;
       });
-    } else silent = true;
+    };
+    const disk = await diskOf(PATH);
+    switch (kind) {
+      case "change":
+        externalWrite(PATH, `外部${++unique}`);
+        await notifyChange(PATH);
+        return true;
+      case "same":
+        if (disk == null) return false;
+        externalWrite(PATH, disk);
+        await notifyChange(PATH);
+        return true;
+      case "writeBack":
+        if (prevDisk == null) return false;
+        externalWrite(PATH, prevDisk);
+        await notifyChange(PATH);
+        return true;
+      case "silent":
+        externalWrite(PATH, `外部${++unique}`);
+        silent = true;
+        return true;
+      case "remove":
+        if (!externalDelete(PATH)) return false;
+        service.handleExternalDelete(PATH);
+        return true;
+      case "rename":
+        if (disk == null) return false;
+        externalRename(PATH, RENAMED);
+        service.handleExternalDelete(PATH);
+        return true;
+      case "recreate":
+        // 作り直し（created）は App が一覧を読み直すだけで、サービスには届かない。消えた通知だけが先に届く。
+        if (externalDelete(PATH)) service.handleExternalDelete(PATH);
+        externalWrite(PATH, `外部${++unique}`);
+        return true;
+      case "other":
+        externalWrite(OTHER, `別${++unique}`);
+        await notifyChange(OTHER);
+        return true;
+    }
   };
-  const runHook = async (hook: Hook) => {
-    trace.push(`  hook ${hook.api}#${hook.nth} ${hook.phase} ${hook.action}`);
-    if (hook.action === "ext") await write(`外部${++unique}`, true);
-    else if (hook.action === "extSilent") await write(`外部${++unique}`, false);
-    else if (hook.action === "writeBack") await write(prevDisk, true);
-    else if (hook.action === "close") pending.push(service.close().catch(() => false));
+  /** 進められるだけ進める（時刻は進めない）。 */
+  const flush = async () => {
+    for (let i = 0; i < 60; i += 1) await Promise.resolve();
+  };
+  const watch = () => {
+    let shown: string | null = null;
+    loadId = -1;
+    service.store.subscribe(() => {
+      const { session, loadId: currentLoad } = service.store.get();
+      // Editor は文書を読み直した（loadId が進んだ）ときだけ作り直される（App と同じ）。
+      if (!session) editor = null;
+      else if (currentLoad !== loadId) {
+        editor = session.text;
+        loadId = currentLoad;
+      }
+      const path = session?.path ?? null;
+      if (path != null && path !== shown && path !== wanted) broken ??= "I6 古い open が表示文書を切り替えた";
+      shown = path;
+    });
+  };
+  watch();
+  /** 利用者が今の本文を捨てる操作（破棄して閉じる・再読込）。捨てたなら、その本文だけが退避される。 */
+  const giveUp = async (text: string, operation: () => Promise<boolean>) => {
+    if (!(await operation().catch(() => false))) return;
+    if (mustKeep !== text) return;
+    if (!recoveryState().discarded.some((s) => s.content === text) && !verified.has(text)) broken ??= "I1 退避せずに捨てた";
+    mustKeep = null;
+  };
+  const type = () => {
+    if (service.session?.path !== PATH) return false;
+    editor = `自分${++unique}`;
+    service.edit(editor);
+    mustKeep = editor;
+    fresh = true;
+    // 追記があれば、あとで書けた部分決定の結果より追記を優先する。
+    partial = null;
+    return true;
+  };
+  const user = (action: User): boolean => {
+    const session = service.session;
+    switch (action) {
+      case "edit":
+        return type();
+      case "close":
+        pending.push(service.close().catch(() => false));
+        return true;
+      case "ask":
+        if (session?.path !== PATH || !session.problem || session.saveState === "recovered") return false;
+        asked = session;
+        return true;
+      case "confirm": {
+        const target = asked;
+        asked = null;
+        if (!target) return false;
+        pending.push(giveUp(target.text, () => service.close(target)));
+        return true;
+      }
+      case "reload": {
+        if (session?.path !== PATH || session.saveState !== "conflict") return false;
+        const load = service.store.get().loadId;
+        pending.push(
+          giveUp(session.text, async () => {
+            await service.reloadFromDisk();
+            return service.store.get().loadId !== load && service.session?.saveState === "clean";
+          }),
+        );
+        return true;
+      }
+      case "openOther":
+        wanted = OTHER;
+        pending.push(service.open(OTHER).catch(() => false));
+        return true;
+    }
+  };
+  const runHook = async (hook: Hook, api: Api, n: number) => {
+    trace.push(`  hook ${api}#${n} ${hook.phase} ${hook.action}`);
+    if (hook.action === "failBefore" || hook.action === "failAfter") return;
+    if ((USERS as readonly string[]).includes(hook.action)) {
+      if (!user(hook.action as User)) return;
+      await flush();
+    } else if (!(await notice(hook.action as Notice))) return;
+    reached.add(`hook ${api} ${hook.phase} ${hook.action}`);
+    fired.notices.add(hook.action);
   };
   for (const api of APIS) {
     vi.spyOn(native, api).mockImplementation((async (...args: unknown[]) => {
       const n = counts.get(api) ?? 0;
       counts.set(api, n + 1);
-      const mine = hooks.filter((h) => h.api === api && h.nth === n);
+      const all = nextCall();
+      const mine = hooks.filter((h) => (h.api ? h.api === api && h.nth === n : h.nth === all));
       if (api === "saveDocument") {
-        prevDisk = (await real.readDocument(PATH)).content;
+        prevDisk = await diskOf(PATH);
+        const input = args[0] as { expectedRevision: DiskRevision | null; keepExternal?: boolean };
+        if (deciding && input.keepExternal && input.expectedRevision?.contentHash !== deciding.contentHash) {
+          broken ??= "I5 比べる画面からの決定が B 以外に対して書こうとした";
+        }
       }
       for (const h of mine.filter((h) => h.phase === "before")) {
-        if (h.action === "fail") {
-          trace.push(`  hook ${api}#${n} fail`);
+        if (h.action === "failBefore") {
+          trace.push(`  hook ${api}#${n} failBefore`);
+          reached.add(`hook ${api} before failBefore`);
+          fired.failures.add(`${api} before`);
+          if (api === "writeRecoverySnapshot") snapshotFailed = true;
           throw new native.NativeError("IO_ERROR");
         }
-        await runHook(h);
+        await runHook(h, api, n);
       }
       const result = await (real[api] as (...a: unknown[]) => Promise<unknown>)(...args);
       const after = mine.filter((h) => h.phase === "after");
-      // 部分決定の結果が原本に書けたら、それが利用者の本文になる（書けなかった選択は選び直せばよい）。
-      if (api === "saveDocument" && partial != null && (args[0] as { content: string }).content === partial) {
-        mustKeep = partial;
+      if (api === "saveDocument" && args[0] != null && (args[0] as { path: string }).path === PATH) {
+        const content = (args[0] as { content: string }).content;
+        // 部分決定の結果が原本に書けて、成功を返したら、それが利用者の本文になる。書けなかった・成功を返さなかった
+        // 選択は選び直せばよい（材料の自分の本文は画面と控えに、外部の版 B は履歴に残っている）。
+        if (partial != null && content === partial && !after.some((h) => h.action === "failAfter")) mustKeep = partial;
+        // 書けて、応答までにディスクを変える通知が割り込まず、成功を返したなら、確かめて保存できた。
+        // 通知の無い上書きはサービスが知りようがないので、書けた時点で保存できたとみなす。
+        const disturbed = after.some((h) => h.action !== "silent" && h.action !== "other" && !(USERS as readonly string[]).includes(h.action));
+        if (!disturbed) verified.add(content);
       }
-      // 保存 command が書けて、応答までに何も割り込まなければ、その本文はディスクと一致を確かめて保存できた
-      // （照合つきの書き込み）。あとから外で上書きされても、利用者の本文を失ったことにはしない。
-      // 通知の無い上書きはサービスが知りようがないので、書けた時点で保存できたとみなす。
-      if (api === "saveDocument" && !after.some((h) => h.action === "ext" || h.action === "writeBack")) {
-        verified.add((args[0] as { content: string }).content);
+      for (const h of after) {
+        if (h.action === "failAfter") {
+          trace.push(`  hook ${api}#${n} failAfter（実際には済んだ）`);
+          reached.add(`hook ${api} after failAfter`);
+          fired.failures.add(`${api} after`);
+          throw new native.NativeError("IO_ERROR");
+        }
+        await runHook(h, api, n);
       }
-      for (const h of after) await runHook(h);
       return result;
     }) as never);
   }
 
-  const check = async (): Promise<string | null> => {
-    await vi.advanceTimersByTimeAsync(5000);
-    await Promise.all(pending.splice(0));
-    await vi.advanceTimersByTimeAsync(5000);
-    const { session, loadId: currentLoad } = service.store.get();
-    // Editor は文書を読み直した（loadId が進んだ）ときだけ作り直される（App と同じ）。
-    if (session && currentLoad !== loadId) editor = session.text;
-    loadId = currentLoad;
-    const disk = (await real.readDocument(PATH)).content;
+  /** 開く。開けなければ何も公開しない（古い本文だけが画面に残らない）。 */
+  const open = async (): Promise<boolean> => {
+    const quiet = silent;
+    silent = false;
+    wanted = PATH;
+    const opened = await service.open(PATH).catch(() => false);
+    if (!opened && service.session?.path === PATH && !hooks.some((h) => h.action === "openOther")) broken ??= "I2 開けなかったのに本文を公開した";
+    if (!opened) silent ||= quiet;
+    return opened;
+  };
+
+  const check = async (afterTick: boolean): Promise<string | null> => {
+    if (broken) return broken;
+    // 届いた通知の読み直しが途中なら、進められるだけ進めてから確かめる。
+    await flush();
+    // 読むあいだに保存が進むことがあるので、ディスクと session が同じ瞬間の組になるまで読み直す。
+    let disk: string | null;
+    let otherDisk: string | null;
+    let before: DocumentSession | null;
+    do {
+      before = service.session;
+      disk = await diskOf(PATH);
+      otherDisk = await diskOf(OTHER);
+      await flush();
+    } while (service.session !== before || (await diskOf(PATH)) !== disk || service.session !== before);
+    if (broken) return broken;
+    // ここから先は同期。同じ瞬間の session・Editor・控えを比べる。
+    const { session } = service.store.get();
+    if (session?.path === OTHER) {
+      // 別の文書へ移った。離れた文書の本文は、ディスクか控えに残っている。移った先は未編集なのでディスクと同じ。
+      if (session.saveState === "clean" && !silent && session.text !== otherDisk) return "I2 確かめていないのに保存済み（別の文書）";
+    }
     const recovery = recoveryState();
     const live = recovery.live.filter((s) => s.path === PATH).map((s) => s.content);
     const discarded = recovery.discarded.map((s) => s.content);
-    if (session?.saveState === "clean" && disk === session.text) verified.add(session.text);
-    const state = `state=${session?.saveState ?? "closed"} text=${JSON.stringify(session?.text)} editor=${JSON.stringify(editor)} disk=${JSON.stringify(disk)} live=${JSON.stringify(live)} mustKeep=${JSON.stringify(mustKeep)}`;
-    trace.push(`  -> ${state}`);
-    if (mustKeep != null && session?.text !== mustKeep && disk !== mustKeep && !live.includes(mustKeep) && !discarded.includes(mustKeep) && !verified.has(mustKeep)) {
+    if (session?.path === PATH && session.saveState === "clean" && disk === session.text) verified.add(session.text);
+    for (const text of [disk, ...live, ...discarded]) if (text != null) stored.add(text);
+    trace.push(
+      `  -> state=${session?.saveState ?? "closed"} text=${JSON.stringify(session?.text)} editor=${JSON.stringify(editor)} disk=${JSON.stringify(disk)} live=${JSON.stringify(live)} mustKeep=${JSON.stringify(mustKeep)}`,
+    );
+    if (
+      mustKeep != null &&
+      !(session?.path === PATH && session.text === mustKeep) &&
+      disk !== mustKeep &&
+      !live.includes(mustKeep) &&
+      !discarded.includes(mustKeep) &&
+      !verified.has(mustKeep)
+    ) {
       return "I1 本文を失った";
     }
-    if (session?.saveState === "clean" && !silent && disk !== session.text) return "I2 確かめていないのに保存済み";
+    if (session?.path === PATH && session.saveState === "clean" && !silent && disk !== session.text) return "I2 確かめていないのに保存済み";
     if (session && editor !== session.text) return "I3 Editor と画面の本文が食い違う";
-    if (session && session.saveState !== "clean" && session.saveState !== "recovered" && live[0] !== session.text) {
+    if (
+      afterTick &&
+      !snapshotFailed &&
+      session?.path === PATH &&
+      session.saveState !== "clean" &&
+      session.saveState !== "recovered" &&
+      // 控えが要るのは、利用者が書いてまだ確かめて保存できていない本文。外から読んだ本文や、確かめて保存できた本文
+      // （外で消されただけ・未編集）は控えが無くてよい。
+      session.text === mustKeep &&
+      !verified.has(session.text) &&
+      live[0] !== session.text
+    ) {
       return "I3 控えと画面の本文が食い違う";
     }
     return null;
   };
 
+  /** 外部の版を選んで解決する前に、自分の本文が退避されていること（I1）。 */
+  const settledToTheirs = (before: string | null) => {
+    if (service.session?.path !== PATH || service.session.saveState !== "clean") return null;
+    const { discarded } = recoveryState();
+    if (before != null && mustKeep === before && !discarded.some((s) => s.content === before) && !verified.has(before)) {
+      return "I1 退避せずに外部の版にした";
+    }
+    mustKeep = null;
+    return null;
+  };
+
+  // 最初の open もフックの下で行う。
+  trace.push("op open（最初）");
+  await open();
+  let result = await check(false);
+  if (result) return `${result}\n${trace.join("\n")}`;
+
   for (const op of ops) {
     trace.push(`op ${op}`);
     const session = service.session;
-    switch (op) {
-      case "edit":
-        if (!session) break;
-        editor = `自分${++unique}`;
-        service.edit(editor);
-        mustKeep = editor;
-        break;
-      case "save":
-        await service.save();
-        break;
-      case "ext":
-        await write(`外部${++unique}`, true);
-        break;
-      case "extSilent":
-        await write(`外部${++unique}`, false);
-        break;
-      case "decideMine":
-      case "decideTheirs":
-      case "decidePartial": {
-        if (session?.saveState !== "conflict") break;
-        const compare = await service.openConflictCompare().catch(() => null);
-        if (!compare) break;
-        partial = op === "decidePartial" ? `${compare.mine}\n部分${++unique}` : null;
-        const decision = op === "decideMine" ? "mine" : op === "decideTheirs" ? "theirs" : { content: partial! };
-        let decided;
-        try {
-          decided = await service.decideConflict(compare.revision, decision);
-        } catch (error) {
-          trace.push(`  threw ${String(error)}`);
-          return `I4 decideConflict が例外を外へ出した\n${trace.join("\n")}`;
+    let afterTick = false;
+    if (op.startsWith("notice:")) await notice(op.slice("notice:".length) as Notice);
+    else
+      switch (op) {
+        case "edit":
+          type();
+          break;
+        case "ask":
+        case "confirm":
+        case "openOther":
+          user(op);
+          await flush();
+          break;
+        case "save":
+          await service.save();
+          break;
+        case "tick":
+          snapshotFailed = false;
+          fresh = false;
+          await vi.advanceTimersByTimeAsync(5000);
+          afterTick = !snapshotFailed && !fresh;
+          break;
+        case "compare":
+          if (session?.saveState !== "conflict") break;
+          compare = await service.openConflictCompare().catch(() => null);
+          break;
+        case "decideMine":
+        case "decideTheirs":
+        case "decidePartial": {
+          if (service.session?.saveState !== "conflict") break;
+          compare ??= await service.openConflictCompare().catch(() => null);
+          if (!compare) break;
+          const mineBefore = service.session.text;
+          snapshotFailed = false;
+          fresh = false;
+          partial = op === "decidePartial" ? `${compare.mine}\n部分${++unique}` : null;
+          const decision = op === "decideMine" ? "mine" : op === "decideTheirs" ? "theirs" : { content: partial! };
+          deciding = compare.revision;
+          let decided;
+          try {
+            decided = await service.decideConflict(compare.revision, decision);
+          } catch (error) {
+            trace.push(`  threw ${String(error)}`);
+            return `I4 decideConflict が例外を外へ出した\n${trace.join("\n")}`;
+          } finally {
+            deciding = null;
+            compare = null;
+          }
+          trace.push(`  decided ${JSON.stringify(decided)}`);
+          reached.add(`decide ${op} ${decided.outcome}`);
+          // App と同じ: apply が届き、今の本文と同じなら Editor に入れる。
+          if (decided.apply != null && service.session?.text === decided.apply) editor = decided.apply;
+          // 退避で live の控えは空になる。決めずに戻ったら、定期の控えを待たずに書き直してある。
+          const undecided = service.session;
+          if (
+            !snapshotFailed &&
+            !fresh &&
+            (undecided?.saveState === "conflict" || undecided?.saveState === "missing") &&
+            undecided.text === mustKeep &&
+            !verified.has(undecided.text) &&
+            recoveryState().live.find((s) => s.path === PATH)?.content !== undecided.text
+          ) {
+            return `I3 決めた直後に控えと画面の本文が食い違う\n${trace.join("\n")}`;
+          }
+          if (op === "decideTheirs" && decided.outcome === "resolved") {
+            const wrong = settledToTheirs(mineBefore);
+            if (wrong) return `${wrong}\n${trace.join("\n")}`;
+          }
+          break;
         }
-        trace.push(`  decided ${JSON.stringify(decided)}`);
-        // App と同じ: apply が届き、今の本文と同じなら Editor に入れる。
-        if (decided.apply != null && service.session?.text === decided.apply) editor = decided.apply;
-        if (op === "decideTheirs" && decided.outcome === "resolved") mustKeep = null;
-        break;
+        case "keepMine":
+          await service.keepMine().catch(() => {});
+          break;
+        case "reload": {
+          if (session?.saveState !== "conflict") break;
+          const mineBefore = session.text;
+          const quiet: boolean = silent;
+          silent = false;
+          const ok = await service.reloadFromDisk().then(
+            () => true,
+            () => false,
+          );
+          if (!ok) silent = quiet;
+          const wrong = settledToTheirs(mineBefore);
+          if (wrong) return `${wrong}\n${trace.join("\n")}`;
+          break;
+        }
+        case "closeStart":
+          pending.push(service.close().catch(() => false));
+          break;
+        case "closeWait":
+          await Promise.all(pending.splice(0));
+          break;
+        case "close":
+          await service.close().catch(() => false);
+          break;
+        case "discardClose": {
+          // 確認画面で「破棄して閉じる」。捨てた本文は退避してから閉じる。
+          if (!session?.problem || session.saveState === "recovered") break;
+          if (session.path === PATH) await giveUp(session.text, () => service.close(session));
+          break;
+        }
+        case "restart": {
+          // 落ちて起動し直す（閉じる確認も保存も無い）。控えとディスクだけが残る。古い本文の時計は止める。
+          await Promise.all(pending.splice(0));
+          (service as unknown as { clearTimers: () => void }).clearTimers();
+          service = new DocumentService();
+          asked = null;
+          watch();
+          editor = null;
+          if (mustKeep != null && !stored.has(mustKeep)) mustKeep = null;
+          await open();
+          break;
+        }
+        case "acceptRecovered":
+          service.acceptRecovered();
+          break;
+        case "discardRecovered": {
+          if (session?.saveState !== "recovered") break;
+          const mineBefore = session.text;
+          await service.discardRecovered().catch(() => null);
+          const wrong = settledToTheirs(mineBefore);
+          if (wrong) return `${wrong}\n${trace.join("\n")}`;
+          break;
+        }
+        case "open": {
+          if (session?.path === PATH) break;
+          // サービスがディスクを読む。読めたなら、それまでの通知の無い変更はもう知っている。
+          await open();
+          break;
+        }
       }
-      case "keepMine":
-        await service.keepMine().catch(() => {});
-        break;
-      case "reload":
-        if (session?.saveState !== "conflict") break;
-        await service.reloadFromDisk().catch(() => {});
-        if (service.session?.saveState === "clean") mustKeep = null;
-        break;
-      case "close":
-        await service.close().catch(() => false);
-        break;
-      case "open":
-        if (session) break;
-        if (await service.open(PATH).catch(() => false)) {
-          editor = service.session!.text;
-          loadId = service.store.get().loadId;
-        }
-        break;
-      case "tick":
-        break;
-    }
-    const broken = await check();
-    if (broken) return `${broken}\n${trace.join("\n")}`;
+    reached.add(`op ${op} ${service.session?.saveState ?? "closed"}`);
+    result = await check(afterTick);
+    if (result) return `${result}\n${trace.join("\n")}`;
   }
-  return null;
+  // 最後に、始めた閉じる操作を待ち、時間を進めて落ち着いたところでも確かめる。
+  trace.push("op 終わり（closeWait + tick）");
+  await Promise.all(pending.splice(0));
+  snapshotFailed = false;
+  fresh = false;
+  await vi.advanceTimersByTimeAsync(5000);
+  result = await check(!snapshotFailed && !fresh);
+  return result ? `${result}\n${trace.join("\n")}` : null;
 }
 
 describe("保存・競合解消の流れのモデル検査（G-063）", () => {
@@ -270,15 +672,79 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     vi.useRealTimers();
   });
 
-  it(`固定シードの ${SEEDS} 通りの順序で、本文を失わず、確かめずに保存済みとせず、Editor・本文・控えが食い違わない`, async () => {
+  const FAILURES = APIS.flatMap((api) => [`${api} before`, `${api} after`]);
+  const INTERRUPTIONS = [...NOTICES, "close"] as const;
+
+  it(`固定シードの ${SEEDS} 通りの順序で、本文を失わず、確かめずに保存済みとせず、Editor・本文・控えが食い違わず、B 以外に書かない`, async () => {
     const failures: string[] = [];
-    for (let seed = 1; seed <= SEEDS; seed += 1) {
-      resetFallback();
-      vi.restoreAllMocks();
-      const broken = await run(seed);
+    for (let seed = 1; seed <= SEEDS && failures.length < 3; seed += 1) {
+      const { broken } = await run(`seed=${seed}`, scenario(seed));
       if (broken) failures.push(broken);
-      if (failures.length >= 3) break;
     }
     expect(failures.join("\n\n")).toBe("");
   });
+
+  it("主な流れの全ネイティブ呼び出しで、外部の通知の全種類と、呼び出しの失敗の全種類を総当たりしても、不変条件が成り立つ", async () => {
+    const before = new Set(reached);
+    reached.clear();
+    const failures: string[] = [];
+    let runs = 0;
+    const attempt = async (name: string, s: Scenario) => {
+      runs += 1;
+      const result = await run(name, s);
+      if (result.broken) failures.push(result.broken);
+      return result.calls;
+    };
+    for (const [name, ops] of Object.entries(FLOWS)) {
+      const total = await attempt(name, { ops, hooks: [] });
+      const fails: Hook[] = [];
+      const notices: Hook[] = [];
+      for (let nth = 0; nth < total; nth += 1) {
+        fails.push({ nth, phase: "before", action: "failBefore" }, { nth, phase: "after", action: "failAfter" });
+        for (const action of INTERRUPTIONS) notices.push({ nth, phase: "before", action }, { nth, phase: "after", action });
+      }
+      for (const hook of [...fails, ...notices]) await attempt(name, { ops, hooks: [hook] });
+      for (const notice of notices) for (const fail of fails) await attempt(name, { ops, hooks: [notice, fail] });
+    }
+    if (process.env.MODEL_COVERAGE) {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(process.env.MODEL_COVERAGE, [`runs ${runs} broken ${failures.length}`, ...[...reached].sort(), "---random", ...[...before].sort(), "---", ...failures].join("\n"));
+    }
+    expect(failures.slice(0, 3).join("\n\n")).toBe("");
+    // 網羅の表明: 起きなかった組み合わせがあれば、通ったことにしない（呼び出しや通知の種類を足したら流れも足す）。
+    const expected = [
+      ...APIS.flatMap((api) => INTERRUPTIONS.flatMap((n) => [`hook ${api} before ${n}`, `hook ${api} after ${n}`])),
+      ...INTERRUPTIONS.flatMap((n) => FAILURES.map((f) => `pair ${n} x ${f}`)),
+    ];
+    expect(expected.filter((x) => !reached.has(x))).toEqual([]);
+  }, 120_000);
+
+  it("書き込み・照合・読み込みの応答を待つあいだに、外部の通知と利用者の操作を 3 つまで続けても、不変条件が成り立つ", async () => {
+    reached.clear();
+    const failures: string[] = [];
+    const during = ["change", "same", "remove", "other", ...USERS] as const;
+    for (const name of ["保存", "自分の変更を残す", "比べてすべて外部", "比べて部分", "開き直す"]) {
+      const ops = FLOWS[name]!;
+      for (const api of ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot"] as const) {
+        for (let nth = 0; nth < 4; nth += 1) {
+          const at = (action: HookAction): Hook => ({ api, nth, phase: "after", action });
+          const called = reachedCalls(await run(name, { ops, hooks: [at("other")] }), api);
+          if (called <= nth) break;
+          for (const a of during) for (const b of during) for (const c of during) {
+            const { broken } = await run(name, { ops, hooks: [at(a), at(b), at(c)] });
+            if (broken) failures.push(broken);
+          }
+        }
+      }
+    }
+    if (process.env.MODEL_COVERAGE) {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(`${process.env.MODEL_COVERAGE}.3`, [`broken ${failures.length}`, "---", ...failures].join("\n"));
+    }
+    expect(failures.slice(0, 3).join("\n\n")).toBe("");
+    const expected = ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot"].flatMap((api) =>
+      during.map((action) => `hook ${api} after ${action}`),
+    );
+    expect(expected.filter((x) => !reached.has(x))).toEqual([]);
+  }, 120_000);
 });

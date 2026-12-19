@@ -165,8 +165,12 @@ export class DocumentService {
    * （書き込みのあとに同じ本文が書き戻されていたら外部変更として扱い直す。PR #117 再レビュー P1）。
    */
   private inFlight: { path: string; deferred: DiskRevision | null } | null = null;
-  /** 開いている文書の無いパスに届いた最後の通知。open() の読み込み中に届いた変更を取りこぼさない。 */
-  private unopened: { path: string; revision: DiskRevision } | null = null;
+  /**
+   * 開いている途中の open() ごとの、読み込み中にその文書へ最後に届いた通知（変更の版・削除）。
+   * 読んだ版と違えば、公開する前に読み直す。ほかのファイルの通知や、同じ文書を続けて開いた別の open() の
+   * 後始末で失わない（PR #117 再々々々レビュー P1）。
+   */
+  private opening = new Set<{ path: string; missed: DiskRevision | "removed" | null }>();
   private loads = 0;
   private renaming: Promise<void> | null = null;
   private autosave = true;
@@ -264,9 +268,28 @@ export class DocumentService {
 
   async open(path: string): Promise<boolean> {
     const request = ++this.openRequest;
+    const pending = { path, missed: null as DiskRevision | "removed" | null };
+    this.opening.add(pending);
+    try {
+      for (let attempt = 0; ; attempt += 1) {
+        const result = await this.openOnce(path, request, pending);
+        if (result !== "again") return result;
+        // 読んでいる間に外で変わった。読み直す（変わり続けるなら開かない。古い本文を保存済みとして出さない）。
+        if (attempt >= 3) throw new NativeError("IO_ERROR");
+      }
+    } finally {
+      this.opening.delete(pending);
+    }
+  }
+
+  private async openOnce(
+    path: string,
+    request: number,
+    pending: { missed: DiskRevision | "removed" | null },
+  ): Promise<boolean | "again"> {
     if (!(await this.flush()) || request !== this.openRequest) return false;
     if (this.session?.path === path) return true;
-    this.unopened = null;
+    pending.missed = null;
     const doc = await native.readDocument(path);
     const snapshot = await this.queueRecovery(() => this.findRecovery(doc.path, doc.content));
     // IO の間も編集できる。最後に選んだ文書だけを、保存完了後に反映する。
@@ -286,6 +309,10 @@ export class DocumentService {
         : recovered.base ??
           (recovered.savedAt < doc.revision.modifiedAt ? UNKNOWN_BASE(recovered.savedAt) : null);
     const stale = base != null && base.contentHash !== doc.revision.contentHash;
+    // 公開する直前（同期）に、読んでいる間に届いた通知を確かめる。読んだ版と違えば公開せずに読み直す。
+    // 消えていれば読み直しが NOT_FOUND になる（削除のあとすぐ作り直されていれば、その版を開く）。
+    const { missed } = pending;
+    if (missed === "removed" || (missed && !sameRevision(missed, doc.revision))) return "again";
     this.stale = stale ? { path: doc.path, loadId: this.loads + 1, disk: doc.revision } : null;
     this.store.set({
       loadId: ++this.loads,
@@ -302,12 +329,6 @@ export class DocumentService {
       },
       incoming: null,
     });
-    // 読み込みのあいだ（まだ文書が無いあいだ）に届いた通知が、読んだ版と違えば扱い直す（黙って古い本文を保存済みにしない）。
-    const missed = this.unopened as { path: string; revision: DiskRevision } | null;
-    this.unopened = null;
-    if (missed?.path === doc.path && !sameRevision(missed.revision, doc.revision)) {
-      await this.handleExternalChange(doc.path, missed.revision);
-    }
     return true;
   }
 
@@ -337,6 +358,19 @@ export class DocumentService {
   private writeSnapshot(path: string, content: string, base: DiskRevision | null): Promise<void> {
     this.snapshotMayExist = true;
     return native.writeRecoverySnapshot(path, content, base);
+  }
+
+  /**
+   * まだ保存できていない今の本文を、定期書込を待たずに live の snapshot へ書く。queueRecovery の中から呼ぶ。
+   * 書けなければ次の周期で書き直す（recovery は補助機能なので、呼び出し元の処理は止めない）。
+   */
+  private async writeLatest(path: string): Promise<void> {
+    const latest = this.session;
+    if (latest?.path !== path || latest.saveState === "clean") return;
+    await this.writeSnapshot(path, latest.text, latest.revision).catch(() => {
+      this.recoveryWarning?.(RECOVERY_WARNING);
+      this.scheduleRecovery();
+    });
   }
 
   /**
@@ -408,11 +442,16 @@ export class DocumentService {
    * ユーザーが手元の本文を捨てた。snapshot は消さずに退避する（ADR-035）。
    * 最後の入力がまだ snapshot に無いこともあるので、先に今の本文で書き直す。
    * 終了・再読込の確定までを同じキューに入れ、後続の即時・定期書込が旧版を復活させる隙を作らない。
+   *
+   * 原本へ書いている途中なら、先に決着を待つ。応答が返るまでは、もう原本に書けたかもしれない本文（部分決定の M）が
+   * 画面に出ていない。今見えている本文への破棄の許可を M に流用しない。決着で session が替われば捨てずに戻り、
+   * 新しい本文で選び直させる（PR #117。保存の後始末も同じキューを使うので、キューに入る前に待つ）。
    */
-  private setAside(
+  private async setAside(
     session: DocumentSession,
     commit: (unchanged: () => boolean) => boolean | Promise<boolean>,
   ): Promise<boolean> {
+    while (this.inFlight) await this.saveChain;
     return this.queueRecovery(async () => {
       // conflict / recovered 中の IME 入力は、同期するまで session の参照が変わらない。
       const unchanged = () => {
@@ -423,17 +462,17 @@ export class DocumentService {
       if (!unchanged()) return false;
       await this.writeSnapshot(session.path, session.text, session.revision);
       if (!unchanged()) return false;
-      await native.discardRecoverySnapshot(session.path);
-      this.snapshotMayExist = false;
-      if (unchanged() && (await commit(unchanged))) return true;
-      // 退避後に追記や IME 入力・外部変更が見つかって中止した。live の snapshot は空なので、定期書込を待たずに残す。
-      const latest = this.session;
-      if (latest?.path === session.path && latest.saveState !== "clean") {
-        await this.writeSnapshot(latest.path, latest.text, latest.revision).catch(() => {
-          // 書けなくても定期書込が再試行する。退避した本文は discarded に残っている。
-        });
+      let committed = false;
+      try {
+        await native.discardRecoverySnapshot(session.path);
+        this.snapshotMayExist = false;
+        committed = unchanged() && (await commit(unchanged));
+        return committed;
+      } finally {
+        // 退避後に追記や IME 入力・外部変更が見つかって中止した、または失敗した（失敗の応答でも退避は済んで
+        // いることがある）。live の snapshot は空かもしれないので、定期書込を待たずに残す。
+        if (!committed) await this.writeLatest(session.path);
       }
-      return false;
     });
   }
 
@@ -575,7 +614,9 @@ export class DocumentService {
             await this.writeSnapshot(session.path, session.text, session.revision);
           }
         }).catch(() => {
-          // recovery は補助機能。失敗しても本編集を止めない。
+          // recovery は補助機能。失敗しても本編集を止めない。ただし次の入力を待たずに、次の周期でもう一度書く
+          // （書けないまま入力が止まると、控えが無いままになる。G-063 のモデル検査で見つけた）。
+          if (this.session?.path === session.path && this.session.saveState !== "clean") this.scheduleRecovery();
         });
       }
     }, RECOVERY_INTERVAL);
@@ -722,12 +763,20 @@ export class DocumentService {
       if (this.inFlight === flight) this.inFlight = null;
 
       const current = currentSave();
-      if (!current || current.saveState === "missing") return;
+      if (!current) return;
 
       // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
       const textChanged = current.text !== (resolution?.content != null ? session.text : snapshot);
       // 書けた結果（部分決定なら組み立てた本文）。保存中の追記があればそちらを残す。
       const writtenText = resolution?.content != null && !textChanged ? snapshot : current.text;
+
+      // 書けたあとに原本が消えた（削除・名前の変更）。原本は作り直さず missing のまま、書いた本文を
+      // 本文・控えに残す（Editor は部分決定の apply でそろう。PR #117 再々々々レビュー P1）。
+      if (current.saveState === "missing") {
+        if (writtenText !== current.text) this.patchSession({ text: writtenText });
+        await this.queueRecovery(() => this.writeLatest(session.path));
+        return;
+      }
 
       // 書けたが、そのあと外で変わった・確かめられない・競合の通知が届いた。保存済みにせず、
       // 書いた本文（と保存中の追記）で競合にし、Editor・本文・控えを同じ本文にそろえる。黙って読み直さない
@@ -748,10 +797,7 @@ export class DocumentService {
                 : { kind: "conflict", message: after?.message ?? CONFLICT_CHANGED_MESSAGE },
           },
         }));
-        await this.queueRecovery(async () => {
-          const latest = this.session;
-          if (latest?.path === session.path) await this.writeSnapshot(latest.path, latest.text, latest.revision);
-        }).catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
+        await this.queueRecovery(() => this.writeLatest(session.path));
         return;
       }
       const hasPending = this.hasPendingEditFor(current.path);
@@ -871,7 +917,7 @@ export class DocumentService {
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
     const { session, incoming } = this.store.get();
     if (!session || session.path !== path) {
-      this.unopened = { path, revision };
+      this.noteOpening(path, revision);
       return;
     }
     // 同じ版に戻った通知も、再読込の開始後に届いたことが分かるようにする。
@@ -930,9 +976,17 @@ export class DocumentService {
     }));
   }
 
+  /** まだ公開していない文書への通知を、開いている途中の open() に覚える。 */
+  private noteOpening(path: string, missed: DiskRevision | "removed"): void {
+    for (const pending of this.opening) if (pending.path === path) pending.missed = missed;
+  }
+
   handleExternalDelete(path: string): void {
     const { session } = this.store.get();
-    if (!session || session.path !== path) return;
+    if (!session || session.path !== path) {
+      this.noteOpening(path, "removed");
+      return;
+    }
     this.syncPendingEdit(false);
     this.cancelAutosave();
     this.patchSession({
@@ -1051,6 +1105,10 @@ export class DocumentService {
         this.patchSession({ problem: { kind: "conflict", message: "ファイルの今の内容を確かめられないため、決めませんでした。" } });
       }
     }
+    // 決まらずに戻るなら、どの段で止まっても（C の通知・削除・照合や保存の失敗）live の控えを今の本文にする。
+    // 部分決定は先に退避するので、live が空のことがある。
+    const undecided = this.session;
+    if (undecided && outcome !== "resolved") await this.queueRecovery(() => this.writeLatest(undecided.path));
     const { session, loadId } = this.store.get();
     const content = typeof decision === "object" ? decision.content : null;
     return {
@@ -1110,17 +1168,11 @@ export class DocumentService {
       const now = await native.documentRevision(path).catch(() => null);
       if (this.movedFrom(path, b)) {
         this.markChangedLatest(null);
-        await this.queueRecovery(async () => {
-          const latest = this.session;
-          if (latest?.path === path) await this.writeSnapshot(path, latest.text, latest.revision);
-        }).catch(() => {});
         return "changed";
       }
       if (this.session !== session) return "unresolved";
       if (!now || now.contentHash !== b.contentHash || this.store.get().incoming?.revision.contentHash !== b.contentHash) {
         if (now) this.markChanged(session, now);
-        // 退避で live の snapshot は空になった。決めずに競合へ戻るので、定期書込を待たずに書き直す。
-        await this.queueRecovery(() => this.writeSnapshot(session.path, session.text, session.revision)).catch(() => {});
         return now ? "changed" : "unresolved";
       }
       await this.enqueueSave({ session, revision: b, keepExternal: true, content: decision.content });

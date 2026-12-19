@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DocumentService, AUTOSAVE_DELAY } from "./index";
 import {
+  externalDelete,
   externalWrite,
   fallbackKeptExternals,
   resetFallback,
@@ -846,6 +847,180 @@ describe("DocumentService", () => {
       expect(recoveryState().live.map((r) => r.content)).toEqual([written]);
     },
   );
+
+  /** PR #117 再々々々レビュー P1(1): 書けた直後・再照合中に原本が消えた。 */
+  it.each(["saveDocument", "documentRevision"] as const)(
+    "部分決定を書けたあと（%s の応答の前）に原本が消えたら、作り直さず missing のまま、書いた結果を本文・控えに残す",
+    async (at) => {
+      const { service, compare } = await openCompare();
+      const remove = () => {
+        externalDelete("/notes/a.md");
+        service.handleExternalDelete("/notes/a.md");
+      };
+      const real = native.saveDocument;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        const written = await real(input);
+        if (at === "saveDocument") remove();
+        else {
+          vi.setSystemTime(Date.now() + 1000);
+          externalWrite("/notes/a.md", compare.theirs);
+          await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+          const revision = native.documentRevision;
+          vi.spyOn(native, "documentRevision").mockImplementationOnce(async (path) => {
+            const now = await revision(path);
+            remove();
+            return now;
+          });
+        }
+        return written;
+      });
+      expect(await service.decideConflict(compare.revision, { content: "結果" })).toEqual({
+        outcome: "unresolved",
+        apply: "結果",
+      });
+      expect(service.session?.saveState).toBe("missing");
+      expect(service.session?.text).toBe("結果");
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["結果"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(native.readDocument("/notes/a.md")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    },
+  );
+
+  it("部分決定の退避のあと、書く前に原本が消えたら、何も書かずに自分の本文を live の控えへすぐ戻す", async () => {
+    const { service, compare } = await openCompare();
+    const revision = native.documentRevision;
+    vi.spyOn(native, "documentRevision").mockImplementationOnce(async (path) => {
+      const now = await revision(path);
+      externalDelete(path);
+      service.handleExternalDelete(path);
+      return now;
+    });
+    const decided = await service.decideConflict(compare.revision, { content: "結果" });
+    expect(decided).toEqual({ outcome: "unresolved", apply: null });
+    expect(service.session?.saveState).toBe("missing");
+    expect(recoveryState().live.map((r) => r.content)).toEqual([compare.mine]);
+  });
+
+  /**
+   * 部分決定の M を実際に書いたあと、応答の前に外部の版 C の通知が届き、旧原稿の確認画面で破棄を確定した。
+   * 破棄の許可は旧原稿に対するもので、まだ画面に出ていない M には流用しない（banner の「ディスクから再読込」も同じ）。
+   */
+  it.each([
+    ["破棄して閉じる", false],
+    ["破棄して閉じる", true],
+    ["ディスクから再読込", false],
+    ["ディスクから再読込", true],
+  ] as const)("保存の応答前に旧原稿の破棄を確定しても（%s・追記 %s）、書いた結果か追記を残し、C を上書きしない", async (how, typed) => {
+    const { service, compare } = await openCompare();
+    const real = native.saveDocument;
+    let leaving: Promise<unknown> | null = null;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      vi.setSystemTime(Date.now() + 1000);
+      await change(service, "/notes/a.md", "C");
+      expect(await service.close()).toBe(false);
+      const asked = service.session!;
+      expect(asked).toMatchObject({ text: compare.mine, saveState: "conflict" });
+      leaving = how === "破棄して閉じる" ? service.close(asked) : service.reloadFromDisk();
+      // 確定した破棄が進めるだけ進んでから、（追記と）応答が届く。
+      await vi.advanceTimersByTimeAsync(0);
+      if (typed) service.edit("追記");
+      return written;
+    });
+    const decided = await service.decideConflict(compare.revision, { content: "M" });
+    const left = await leaving!;
+    if (how === "破棄して閉じる") expect(left).toBe(false);
+    const kept = typed ? "追記" : "M";
+    expect(decided).toEqual({ outcome: typed ? expect.any(String) : "changed", apply: typed ? null : "M" });
+    expect(service.session).toMatchObject({ text: kept, saveState: "conflict" });
+    expect(recoveryState().live.map((r) => r.content)).toEqual([kept]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+  });
+
+  /** PR #117 再々々々レビュー P1(2): 開いている途中の通知。読み込みの直後・応答の前に interrupt を差し込む。 */
+  const openWith = (service: DocumentService, interrupt: () => Promise<void> | void) => {
+    const real = native.readDocument;
+    vi.spyOn(native, "readDocument").mockImplementationOnce(async (path) => {
+      const doc = await real(path);
+      vi.setSystemTime(Date.now() + 1000);
+      await interrupt();
+      return doc;
+    });
+    return service.open("/notes/a.md");
+  };
+  const change = async (service: DocumentService, path: string, content: string) => {
+    externalWrite(path, content);
+    await service.handleExternalChange(path, await native.documentRevision(path));
+  };
+
+  it("開いている途中に対象が変わり、続けて別のファイルの通知が届いても、新しい本文で開く", async () => {
+    const service = new DocumentService();
+    const opened = await openWith(service, async () => {
+      await change(service, "/notes/a.md", "B");
+      await change(service, "/notes/b.md", "別");
+    });
+    expect(opened).toBe(true);
+    expect(service.session).toMatchObject({ text: "B", saveState: "clean" });
+  });
+
+  it("開いている途中に対象が消えたら、NOT_FOUND で開かず、古い本文を公開しない", async () => {
+    const service = new DocumentService();
+    const opening = openWith(service, () => {
+      externalDelete("/notes/a.md");
+      service.handleExternalDelete("/notes/a.md");
+    });
+    await expect(opening).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(service.session).toBeNull();
+  });
+
+  it("開いている途中に対象が変わり、読み直しに失敗したら、古い本文を一度も公開しない", async () => {
+    const service = new DocumentService();
+    const published: unknown[] = [];
+    service.store.subscribe(() => published.push(service.session));
+    const opening = openWith(service, async () => {
+      await change(service, "/notes/a.md", "B");
+      vi.spyOn(native, "readDocument").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    });
+    await expect(opening).rejects.toMatchObject({ code: "IO_ERROR" });
+    expect(service.session).toBeNull();
+    expect(published).toEqual([]);
+  });
+
+  it("同じ文書を続けて開いたとき、先の open の後始末で、あとの open に届いた通知を失わない", async () => {
+    const service = new DocumentService();
+    const real = native.readDocument;
+    const gates: (() => void)[] = [];
+    vi.spyOn(native, "readDocument").mockImplementation(async (path) => {
+      const doc = await real(path);
+      if (gates.length < 2) await new Promise<void>((resolve) => gates.push(resolve));
+      return doc;
+    });
+    const first = service.open("/notes/a.md");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = service.open("/notes/a.md");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gates).toHaveLength(2);
+    gates[0]!();
+    expect(await first).toBe(false);
+    vi.setSystemTime(Date.now() + 1000);
+    await change(service, "/notes/a.md", "B");
+    gates[1]!();
+    expect(await second).toBe(true);
+    expect(service.session?.text).toBe("B");
+  });
+
+  it("読み直しの前に別の文書を選んだら、あとから選んだ文書を開く", async () => {
+    const service = new DocumentService();
+    let other: Promise<boolean> | null = null;
+    const opened = await openWith(service, async () => {
+      await change(service, "/notes/a.md", "B");
+      other = service.open("/notes/b.md");
+    });
+    expect(opened).toBe(false);
+    expect(await other!).toBe(true);
+    expect(service.session?.path).toBe("/notes/b.md");
+  });
 
   it.each([
     ["mine", "documentRevision"],

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
-import { resetFallback } from "@/services/native-bridge/browser-fallback";
+import { recoveryState, resetFallback } from "@/services/native-bridge/browser-fallback";
 import { useDocumentClose } from "./use-document-close";
 
 // jsdom には dialog の開閉メソッドがない。フォーカスと Esc は実ブラウザで検証する。
@@ -183,4 +183,23 @@ it("破棄して閉じる退避に失敗したときは data_risk_supplement Toa
     urgency: "data_risk_supplement",
     message: "変更を退避できなかったため、ノートを開いたままにしました",
   });
+});
+
+it("確認を出しているあいだに本文が替わったら、前の本文への破棄の許可を使わず、今の本文でもう一度確かめる", async () => {
+  vi.spyOn(native, "saveDocument").mockRejectedValue(new native.NativeError("PERMISSION_DENIED"));
+  let close!: Promise<boolean>;
+  await act(async () => {
+    close = requestClose();
+  });
+  await act(async () => documentService.edit("確認のあとに替わった本文"));
+  const discard = () => document.querySelector<HTMLButtonElement>("dialog button.discard");
+  await act(async () => discard()!.click());
+
+  expect(document.querySelector("dialog")?.open).toBe(true);
+  expect(documentService.session?.text).toBe("確認のあとに替わった本文");
+  expect(showToast).not.toHaveBeenCalled();
+
+  await act(async () => discard()!.click());
+  expect(await close).toBe(true);
+  expect(recoveryState().discarded.at(-1)?.content).toBe("確認のあとに替わった本文");
 });

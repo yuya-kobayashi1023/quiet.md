@@ -11,7 +11,13 @@ import { App } from "./App";
 import { appCommands, type AppCommandActions } from "./AppCommandPalette";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
-import { externalWrite, fallbackKeptExternals, recoveryState, resetFallback } from "@/services/native-bridge/browser-fallback";
+import {
+  externalDelete,
+  externalWrite,
+  fallbackKeptExternals,
+  recoveryState,
+  resetFallback,
+} from "@/services/native-bridge/browser-fallback";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
 
@@ -239,6 +245,37 @@ describe("競合の差分（ADR-038）", () => {
     const view = EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
     expect(view.state.doc.toString()).toBe(result);
     // 1 文字足すと、決める前の本文ではなく結果に足される。
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } });
+    });
+    await tick(50);
+    expect(documentService.session?.text).toBe(`${result}!`);
+  });
+
+  it("書けた直後に原本が消えても、原本を作り直さず、Editor・本文・控えに書いた結果を残し、追記も結果に足す", async () => {
+    await openConflictCompare();
+    const result = "# A\n前\n外部の一\n1\n2\n3\n4\n5\n6\n7\n8\n自分の二\n後";
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      externalDelete(PATH);
+      documentService.handleExternalDelete(PATH);
+      // 削除の通知で比べる画面が先に閉じる。そのあとで応答が返る。
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return written;
+    });
+    await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
+    await click(button(compare()!, "この内容で決める"));
+    await until(() => documentService.session?.text === result, "書いた結果が本文になる");
+    await tick(50);
+
+    expect(compare()).toBeNull();
+    expect(documentService.session?.saveState).toBe("missing");
+    await expect(native.readDocument(PATH)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(recoveryState().live.map((r) => r.content)).toEqual([result]);
+    expect(host.querySelector('.sr-only[role="status"]')?.textContent).not.toBe("競合を解決しました");
+    const view = EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(view.state.doc.toString()).toBe(result);
     await act(async () => {
       view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } });
     });
