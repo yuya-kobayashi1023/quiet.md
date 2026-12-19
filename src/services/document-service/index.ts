@@ -19,6 +19,23 @@ import type {
   RecoverySnapshot,
 } from "@/domain/document/types";
 import { titleOf } from "@/domain/document/types";
+import {
+  IDLE,
+  answerWrite,
+  beginWrite,
+  failWrite,
+  finishWrite,
+  isUnsettled,
+  noteNotice,
+  sameRevision,
+  sendWrite,
+  settleWrite,
+  settled,
+  takeNotice,
+  type DiskCheck,
+  type FlowKey,
+  type SaveFlow,
+} from "@/domain/document/save-flow";
 import { Store } from "@/services/store";
 
 /** U-008: 最終入力から 700ms。 */
@@ -84,18 +101,17 @@ export interface ConflictDecision {
   apply: string | null;
 }
 
-/** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
 /** 保存のあとディスクを確かめられなかったときの banner の文言。保存済みとは扱わない。 */
 export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見て、残す内容を選んでください。";
 /** 保存のあと、応答が返る前に外で書き戻されたときの banner の文言。 */
 export const WRITTEN_BACK_MESSAGE = "保存したあと、ファイルが外で変更されました。差分を見て、残す内容を選んでください。";
 
+/** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
 export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
-/** 同じ版か（mtime・大きさ・本文のハッシュがすべて同じ）。 */
-function sameRevision(a: DiskRevision, b: DiskRevision): boolean {
-  return a.contentHash === b.contentHash && a.modifiedAt === b.modifiedAt && a.size === b.size;
-}
+/** 決めた内容を書いているあいだに追記されたときの文言。決めた内容はファイルに、追記は画面にある。 */
+export const EDITED_WHILE_DECIDING_MESSAGE =
+  "決めた内容を保存しているあいだに本文が変わりました。もう一度選んでください。";
 
 /** 外部の版を履歴に残せなかった理由（ADR-038 §3）。それ以外のエラーなら undefined。 */
 function externalNotKept(code: NativeErrorCode): DocumentProblem["notKept"] {
@@ -152,19 +168,15 @@ export class DocumentService {
   }
   private openRequest = 0;
   private reloadRequest = 0;
+  /** 外部変更の通知で始めた最後の読み直し。 */
+  private externalReload: Promise<void> = Promise.resolve();
   private lastNotification: { revision: DiskRevision } | null = null;
-  /** 競合の解消で外部の版 B に対して保存している間だけ持つ（ADR-038 §3）。B の重複通知を見分ける。 */
   /**
-   * 競合の解消で B に対して保存している間の B。`saved` は保存 command が成功を返したあと（控えの削除待ち）。
-   * 応答前は Rust が本文のハッシュで照合して書くので、同じ本文の通知は重複として捨てる。応答後は版全体（mtime 含む）で照合する（#116）。
+   * 原本への書込の状態機械（domain/document/save-flow.ts）。画面の saveState とは別に、書けたかどうか・書けたあと
+   * 外で変わったかが決まるまでの本文と通知を持つ。書込は saveChain で直列なので、同時に 1 つしかない。
    */
-  private resolving: { path: string; revision: DiskRevision; saved: boolean } | null = null;
-  /**
-   * 保存 command を呼んでから応答が返るまでの文書。この間に届いた「既知の版と同じ本文・違う版」の通知は、
-   * 実際の書き込みの前か後かを区別できない。捨てずに覚えておき、応答のあとでディスクと書いた版を比べる
-   * （書き込みのあとに同じ本文が書き戻されていたら外部変更として扱い直す。PR #117 再レビュー P1）。
-   */
-  private inFlight: { path: string; deferred: DiskRevision | null } | null = null;
+  private flow: SaveFlow = IDLE;
+  private ops = 0;
   /**
    * 開いている途中の open() ごとの、読み込み中にその文書へ最後に届いた通知（変更の版・削除）。
    * 読んだ版と違えば、公開する前に読み直す。ほかのファイルの通知や、同じ文書を続けて開いた別の open() の
@@ -403,6 +415,7 @@ export class DocumentService {
     const path = this.session?.path;
     return (
       !this.renaming &&
+      !isUnsettled(this.flow) &&
       (!this.session ||
         ((this.session.saveState === "clean" || this.session.saveState === "recovered") &&
           !this.hasPendingEditFor(path!)))
@@ -444,14 +457,14 @@ export class DocumentService {
    * 終了・再読込の確定までを同じキューに入れ、後続の即時・定期書込が旧版を復活させる隙を作らない。
    *
    * 原本へ書いている途中なら、先に決着を待つ。応答が返るまでは、もう原本に書けたかもしれない本文（部分決定の M）が
-   * 画面に出ていない。今見えている本文への破棄の許可を M に流用しない。決着で session が替われば捨てずに戻り、
-   * 新しい本文で選び直させる（PR #117。保存の後始末も同じキューを使うので、キューに入る前に待つ）。
+   * 画面に出ていない。今見えている本文への破棄の許可を M に流用しない。決着すると session は必ず新しくなるので、
+   * 捨てずに戻り、新しい本文で選び直させる（PR #117。保存の後始末も同じキューを使うので、キューに入る前に待つ）。
    */
   private async setAside(
     session: DocumentSession,
     commit: (unchanged: () => boolean) => boolean | Promise<boolean>,
   ): Promise<boolean> {
-    while (this.inFlight) await this.saveChain;
+    while (isUnsettled(this.flow)) await this.saveChain;
     return this.queueRecovery(async () => {
       // conflict / recovered 中の IME 入力は、同期するまで session の参照が変わらない。
       const unchanged = () => {
@@ -661,203 +674,212 @@ export class DocumentService {
   }
 
   private enqueueSave(backup?: ConflictResolution): Promise<void> {
-    const run = () => {
+    const run = async () => {
+      if (this.renaming) await this.renaming.catch(() => {});
       if (backup) {
         // 退避した版を上書きできるのは、選択時の競合に対する今回の保存だけ。
         this.syncPendingEdit(false);
         if (this.session !== backup.session) return;
+        // 基準版は A のまま。解消中の外部の版 B は flow が持つ（incoming を消したあとに届く B の通知を、
+        // A と比べて新しい変更と誤り、保存の結果を競合で覆わないようにする）。
         this.store.set((prev) => ({
           ...prev,
           incoming: null,
           session: { ...backup.session, saveState: "dirty", problem: null },
         }));
-        // 基準版は A のまま、解消中の外部の版 B を別に覚える。incoming を消したあとに届く B の重複通知を
-        // A と比べて新しい変更と誤り、保存の結果（成功・記録失敗の理由）を競合で覆わないようにする。
-        const resolving = { path: backup.session.path, revision: backup.revision, saved: false };
-        this.resolving = resolving;
-        return this.performSave(backup).finally(() => {
-          if (this.resolving === resolving) this.resolving = null;
-        });
       }
-      return this.performSave(backup);
+      await this.performSave(backup);
     };
     this.saveChain = this.saveChain.then(run, run);
     return this.saveChain as Promise<void>;
   }
 
-  private async performSave(resolution?: ConflictResolution): Promise<void> {
-    const backedUpRevision = resolution?.revision;
-    this.cancelAutosave();
-    if (this.renaming) await this.renaming.catch(() => {});
+  /** この操作の文書がまだ開いているか。応答を受け取ったら、状態を変える前に必ず確かめる。 */
+  private sessionFor(key: FlowKey): DocumentSession | null {
+    const { loadId, session } = this.store.get();
+    if (this.flow.phase === "idle" || this.flow.write.op !== key.op) return null;
+    return loadId === key.loadId && session?.path === key.path ? session : null;
+  }
 
+  private async performSave(resolution?: ConflictResolution): Promise<void> {
+    this.cancelAutosave();
     const { session, loadId } = this.store.get();
     if (!session) return;
     if (session.saveState !== "dirty" && session.saveState !== "save_error") return;
 
     // 保存する内容を先に固定する。保存中の入力は次の dirty として扱う。
-    // 比べる画面で組み立てた本文は、原本に書けてから session.text に入れる（ADR-038 §3）。
-    const snapshot = resolution?.content ?? session.text;
-
-    // 退避や競合解消で文書・保存の基準版が替わったら旧結果は使わない。
-    const currentSave = () => {
-      const { loadId: id, session: latest } = this.store.get();
-      if (id !== loadId || latest?.path !== session.path || latest.revision !== session.revision) {
-        return null;
-      }
-      return latest;
-    };
-    // 先に退避や競合解消が済んだら復活させず、未解決なら最新の追記まで残す。
-    const protectLatest = () =>
-      this.queueRecovery(async () => {
-        const latest = currentSave();
-        if (latest) await this.writeSnapshot(latest.path, latest.text, latest.revision);
-      }).catch(() => {});
+    // 比べる画面で組み立てた本文は、決着してから session.text に入れる（ADR-038 §3）。
+    const content = resolution?.content ?? session.text;
+    const key: FlowKey = { path: session.path, loadId, op: ++this.ops };
+    this.flow = beginWrite({
+      ...key,
+      content,
+      shown: session.text,
+      composed: resolution?.content != null,
+      resolves: resolution?.revision ?? null,
+    });
     this.patchSession({ saveState: "saving", problem: null });
-
     try {
-      // 原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
-      // 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
-      // この更新も削除もできなかった場合は、snapshot に残る元にした版（base）が再起動後の
-      // 上書きを止める（#76。open() を参照）。
-      // recovery は補助機能（file-lifecycle.md §14）。App Data 側の失敗では原本の保存を止めず、警告だけ出す。
-      // 保存後の削除は通常どおり試み、snapshotMayExist は立てたままにして次の保存でも確かめる。
-      await this.queueRecovery(async () => {
-        if (!this.snapshotMayExist) return;
-        const previous = await native.readRecoverySnapshot(session.path);
-        this.snapshotMayExist = previous != null;
-        if (previous && previous.content !== snapshot) {
-          await this.writeSnapshot(session.path, snapshot, session.revision);
-        }
-      }).catch(() => {
-        this.snapshotMayExist = true;
-        this.recoveryWarning?.(RECOVERY_WARNING);
-      });
-      const ready = currentSave();
-      if (!ready || ready.saveState === "missing") return;
-      if (ready.saveState === "conflict") return protectLatest();
-      const flight = { path: session.path, deferred: null as DiskRevision | null };
-      this.inFlight = flight;
-      const revision = await native.saveDocument({
+      if (!(await this.prepareSnapshot(key, session, content))) return;
+      this.flow = sendWrite(this.flow, key);
+      const written = await native.saveDocument({
         path: session.path,
-        content: snapshot,
+        content,
         lineEnding: session.lineEnding,
         hasBom: session.hasBom,
         // 退避できた外部版は保存時の照合だけに使い、原稿の基準版にはしない。
-        expectedRevision: backedUpRevision ?? session.revision,
+        expectedRevision: resolution?.revision ?? session.revision,
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
       });
-      if (resolution && this.resolving?.path === session.path) this.resolving.saved = true;
+      this.flow = answerWrite(this.flow, key, written);
+      await this.publishWritten(key, written, await this.checkDisk(key, written));
+    } catch (raw) {
+      await this.publishFailure(key, raw instanceof NativeError ? raw : new NativeError("IO_ERROR"), resolution);
+    } finally {
+      this.flow = finishWrite(this.flow, key);
+    }
+  }
 
-      // 応答待ちに「同じ本文・違う版」の通知を覚えていたら、書き込みのあとに書き戻されたかを確かめる。
-      // 確かめ終わるまで状態は saving のまま（離れられない。PR #117 再々々レビュー P1）。
-      // 版を読めなければ、違っていたのと同じに扱う（確かめていないのに保存済みにしない）。
-      // 確かめている間に届いた通知も覚え直し、新しく覚えたものが無くなるまで確かめる（状態を公開するまで inFlight を保つ）。
-      let after: { message: string; revision: DiskRevision } | null = null;
-      while (flight.deferred && !after) {
-        const deferred = flight.deferred;
-        flight.deferred = null;
-        const now = await native.documentRevision(session.path).catch(() => null);
-        if (!now) after = { message: UNVERIFIED_MESSAGE, revision: deferred };
-        else if (!sameRevision(now, revision)) after = { message: WRITTEN_BACK_MESSAGE, revision: now };
+  /**
+   * 書く前の控え。原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
+   * 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+   * この更新も削除もできなかった場合は、snapshot に残る元にした版（base）が再起動後の
+   * 上書きを止める（#76。open() を参照）。
+   * recovery は補助機能（file-lifecycle.md §14）。App Data 側の失敗では原本の保存を止めず、警告だけ出す。
+   * 保存後の削除は通常どおり試み、snapshotMayExist は立てたままにして次の保存でも確かめる。
+   *
+   * 書いてよければ true。待っているあいだに競合・削除になっていたら書かない。
+   */
+  private async prepareSnapshot(key: FlowKey, session: DocumentSession, content: string): Promise<boolean> {
+    await this.queueRecovery(async () => {
+      if (!this.snapshotMayExist) return;
+      const previous = await native.readRecoverySnapshot(session.path);
+      this.snapshotMayExist = previous != null;
+      if (previous && previous.content !== content) {
+        await this.writeSnapshot(session.path, content, session.revision);
       }
-      if (this.inFlight === flight) this.inFlight = null;
+    }).catch(() => {
+      this.snapshotMayExist = true;
+      this.recoveryWarning?.(RECOVERY_WARNING);
+    });
+    const ready = this.sessionFor(key);
+    if (ready && ready.saveState !== "missing" && ready.saveState !== "conflict") return true;
+    await this.queueRecovery(() => this.writeLatest(key.path));
+    return false;
+  }
 
-      const current = currentSave();
-      if (!current) return;
+  /**
+   * 書けたあと、応答までに届いた通知があればディスクに聞く。聞いているあいだに届いた通知もあれば、無くなるまで聞き直す。
+   * 画面は saving（または知らせ済みの競合・削除）のままで、離れられない。
+   */
+  private async checkDisk(key: FlowKey, written: DiskRevision): Promise<DiskCheck> {
+    for (;;) {
+      const taken = takeNotice(this.flow, key);
+      this.flow = taken.flow;
+      if (!taken.notice) return { kind: "same" };
+      const now = await native.documentRevision(key.path).catch(() => null);
+      if (!now) return { kind: "unknown", revision: taken.notice };
+      if (!sameRevision(now, written)) return { kind: "changed", revision: now };
+    }
+  }
 
-      // 保存中にさらに編集されていたら dirty のまま。text は絶対に上書きしない。
-      const textChanged = current.text !== (resolution?.content != null ? session.text : snapshot);
-      // 書けた結果（部分決定なら組み立てた本文）。保存中の追記があればそちらを残す。
-      const writtenText = resolution?.content != null && !textChanged ? snapshot : current.text;
+  /** 書けた本文の決着を、画面・控えへ移す。session の公開と flow の決着は同じ同期区間で行う。 */
+  private async publishWritten(key: FlowKey, written: DiskRevision, check: DiskCheck): Promise<void> {
+    // 未同期の入力は、組み立てた本文を画面に出す前に取り込む（あとから古い Editor の本文で覆わない）。
+    if (this.flow.phase === "verifying" && this.flow.write.composed) this.syncPendingEdit(false);
+    const current = this.sessionFor(key);
+    if (!current || this.flow.phase !== "verifying") return;
+    const result = settleWrite(this.flow.write, written, current, check);
+    this.flow = settled(this.flow, key);
 
-      // 書けたあとに原本が消えた（削除・名前の変更）。原本は作り直さず missing のまま、書いた本文を
-      // 本文・控えに残す（Editor は部分決定の apply でそろう。PR #117 再々々々レビュー P1）。
-      if (current.saveState === "missing") {
-        if (writtenText !== current.text) this.patchSession({ text: writtenText });
-        await this.queueRecovery(() => this.writeLatest(session.path));
-        return;
-      }
-
-      // 書けたが、そのあと外で変わった・確かめられない・競合の通知が届いた。保存済みにせず、
-      // 書いた本文（と保存中の追記）で競合にし、Editor・本文・控えを同じ本文にそろえる。黙って読み直さない
-      // （読み直すと書いたばかりの本文が画面からもディスクからも消える）。
-      if (after || current.saveState === "conflict") {
-        const incoming = current.saveState === "conflict" ? this.store.get().incoming?.revision ?? after?.revision : after!.revision;
-        this.cancelAutosave();
-        this.store.set((prev) => ({
-          ...prev,
-          incoming: incoming ? { revision: incoming } : prev.incoming,
-          session: {
-            ...current,
-            text: writtenText,
-            saveState: "conflict",
-            problem:
-              current.saveState === "conflict" && current.problem
-                ? current.problem
-                : { kind: "conflict", message: after?.message ?? CONFLICT_CHANGED_MESSAGE },
-          },
-        }));
-        await this.queueRecovery(() => this.writeLatest(session.path));
-        return;
-      }
+    if (result.kind === "saved") {
       const hasPending = this.hasPendingEditFor(current.path);
-      const stillDirty = textChanged || hasPending;
       // 未同期分（pendingEdit）を除く session.text が保存完了していれば、
       // 変換が取り消されて元の session.text へ戻ったときに clean へ戻せるよう更新する。
-      if (!textChanged && hasPending && this.pendingEdit) {
-        this.pendingEdit.wasClean = true;
-      }
+      if (!result.edited && hasPending && this.pendingEdit) this.pendingEdit.wasClean = true;
       this.stale = null;
       this.patchSession({
-        revision,
-        saveState: stillDirty ? "dirty" : "clean",
+        text: result.text,
+        revision: written,
+        saveState: result.edited || hasPending ? "dirty" : "clean",
         problem: null,
-        // 組み立てた本文を書けた。ここで初めて自分の本文を結果に替える（Editor は App が 1 回の変更として入れる）。
-        ...(resolution?.content != null && !textChanged ? { text: snapshot } : {}),
       });
-
-      if (textChanged) {
-        this.scheduleAutosave();
-      } else if (!stillDirty && this.session?.path === session.path && this.session.saveState === "clean") {
-        // 控えを消すのは、確かめたうえで clean のときだけ。
-        await this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
-      }
-    } catch (raw) {
-      if (this.inFlight?.path === session.path) this.inFlight = null;
-      const error = raw instanceof NativeError ? raw : new NativeError("IO_ERROR");
-      // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
-      // 外部の版を履歴に残せなかったときは原本を書いていない。照合した B のまま競合へ戻す（ADR-038 §3）。
-      const notKept = externalNotKept(error.code);
-      const revision = error.code === "CONFLICT"
-        ? await native.documentRevision(session.path).catch(() => null)
-        : (notKept || resolution) && error.code !== "NOT_FOUND" ? backedUpRevision ?? null : null;
-      const current = currentSave();
-      if (!current || current.saveState === "missing") return;
-      // watcher が先に競合を知らせた場合はその版を保ち、即時の snapshot は省かない。
-      if (current.saveState !== "conflict") {
-        const problem: DocumentProblem =
-          notKept
-            ? { kind: "conflict", message: error.message, notKept }
-            : error.code === "CONFLICT"
-            ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
-            : error.code === "NOT_FOUND"
-              ? { kind: "missing", message: error.message }
-              // 競合の解消の保存が失敗した。外部の版 B は原本に残っている。save_error にすると差分の入口が消え、
-              // 再試行が B を知らない通常の保存になる。競合と B を保ち、理由を出す（PR #117 レビュー P1）。
-              : resolution
-                ? { kind: "conflict", message: error.message }
-                : { kind: "save_error", message: error.message };
-
-        this.cancelAutosave();
-        this.store.set((prev) => ({
-          ...prev,
-          incoming: revision ? { revision } : null,
-          session: { ...current, saveState: problem.kind, problem },
-        }));
-      }
-
-      await protectLatest();
+      if (result.edited) this.scheduleAutosave();
+      // 控えを消すのは、確かめたうえで clean のときだけ。
+      else if (!hasPending) await this.queueRecovery(() => native.clearRecoverySnapshot(key.path)).catch(() => {});
+      return;
     }
+
+    // 保存済みにしない。原本は作り直さず・黙って読み直さず（読み直すと書いたばかりの本文が画面からもディスクからも
+    // 消える）、Editor・本文・控えを同じ本文にそろえる。
+    this.cancelAutosave();
+    if (result.kind === "missing") this.patchSession({ text: result.text });
+    else {
+      const message = {
+        shown: CONFLICT_CHANGED_MESSAGE,
+        changed: WRITTEN_BACK_MESSAGE,
+        unknown: UNVERIFIED_MESSAGE,
+        edited: EDITED_WHILE_DECIDING_MESSAGE,
+      }[result.why];
+      this.store.set((prev) => ({
+        ...prev,
+        incoming: result.incoming ? { revision: result.incoming } : prev.incoming,
+        session: {
+          ...current,
+          text: result.text,
+          saveState: "conflict",
+          problem: result.why === "shown" && current.problem ? current.problem : { kind: "conflict", message },
+        },
+      }));
+    }
+    const { orphan } = result;
+    await this.queueRecovery(async () => {
+      if (orphan != null) {
+        await this.writeSnapshot(key.path, orphan, current.revision)
+          .then(() => native.discardRecoverySnapshot(key.path))
+          .catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
+      }
+      await this.writeLatest(key.path);
+    });
+  }
+
+  /** 書けなかった（または書けたか分からない）。原本の今の版を知らせ、本文を控えに残す。 */
+  private async publishFailure(key: FlowKey, error: NativeError, resolution?: ConflictResolution): Promise<void> {
+    // watcher より先に保存時の照合で競合した場合も、バナーを出す時点の外部版を記録する。
+    // 外部の版を履歴に残せなかったときは原本を書いていない。照合した B のまま競合へ戻す（ADR-038 §3）。
+    const notKept = externalNotKept(error.code);
+    this.flow = failWrite(this.flow, key);
+    const read = error.code === "CONFLICT"
+      ? await native.documentRevision(key.path).catch(() => null)
+      : (notKept || resolution) && error.code !== "NOT_FOUND" ? resolution?.revision ?? null : null;
+    // 読んでいるあいだに届いた通知の方が新しい。
+    const revision = takeNotice(this.flow, key).notice ?? read;
+    const current = this.sessionFor(key);
+    if (!current) return;
+    // watcher が先に競合・削除を知らせた場合はそれを保ち、即時の snapshot は省かない。
+    if (current.saveState !== "conflict" && current.saveState !== "missing") {
+      const problem: DocumentProblem =
+        notKept
+          ? { kind: "conflict", message: error.message, notKept }
+          : error.code === "CONFLICT"
+          ? { kind: "conflict", message: this.staleFor(current) ? STALE_CONFLICT_MESSAGE : error.message }
+          : error.code === "NOT_FOUND"
+            ? { kind: "missing", message: error.message }
+            // 競合の解消の保存が失敗した。外部の版 B は原本に残っている。save_error にすると差分の入口が消え、
+            // 再試行が B を知らない通常の保存になる。競合と B を保ち、理由を出す（PR #117 レビュー P1）。
+            : resolution
+              ? { kind: "conflict", message: error.message }
+              : { kind: "save_error", message: error.message };
+
+      this.cancelAutosave();
+      this.store.set((prev) => ({
+        ...prev,
+        incoming: revision ? { revision } : null,
+        session: { ...current, saveState: problem.kind, problem },
+      }));
+    }
+    this.flow = finishWrite(this.flow, key);
+    await this.queueRecovery(() => this.writeLatest(key.path));
   }
 
   private patchSession(patch: Partial<DocumentSession>): void {
@@ -915,39 +937,50 @@ export class DocumentService {
    * dirty な内容で外部変更を上書きしない（file-lifecycle.md §11）。
    */
   async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
-    const { session, incoming } = this.store.get();
+    const { session, incoming, loadId } = this.store.get();
     if (!session || session.path !== path) {
       this.noteOpening(path, revision);
       return;
     }
     // 同じ版に戻った通知も、再読込の開始後に届いたことが分かるようにする。
     this.lastNotification = { revision };
-    // 同じ外部版の重複通知で、進行中の競合解消を中断しない。
-    const known = session.saveState === "conflict" ? incoming?.revision : session.revision;
-    const flight = this.inFlight?.path === path ? this.inFlight : null;
-    if (known?.contentHash === revision.contentHash) {
-      // 保存の応答待ちに届いた、同じ本文の違う版。書き込みの前か後か分からないので、応答のあとで確かめる。
-      if (flight && !sameRevision(known, revision)) flight.deferred = revision;
-      return;
-    }
-    // 競合の解消で B に対して保存している間の B の重複通知。新しい C は下で競合にする。
-    // 本文だけでなく mtime・大きさまで同じ版に限る。保存の成功後（控えの削除待ち）に外で B と同じ本文が
-    // 書き直された本物の変更まで捨てると、画面が古いまま残る（#116）。
-    // 同じ版なら重複。本文だけ同じで版が違うとき、保存 command の応答前は書き込みの前か後か分からないので、
-    // 捨てずに応答のあとでディスクと書いた版を比べる（Rust は本文のハッシュで照合するので、前なら上書きして成功する）。
-    // 応答のあと（控えの削除待ち）なら本物の変更として下で扱う（#116）。
-    if (this.resolving?.path === path && this.resolving.revision.contentHash === revision.contentHash) {
-      if (sameRevision(this.resolving.revision, revision)) return;
-      if (!this.resolving.saved) {
-        if (flight) flight.deferred = revision;
-        return;
+    const conflict = session.saveState === "conflict";
+    const flow = this.flow;
+    const noted = noteNotice(flow, { path, loadId }, revision, {
+      current: (conflict ? incoming?.revision : session.revision) ?? null,
+      stale: this.staleFor(session),
+      conflict,
+    });
+    this.flow = noted.flow;
+    if (noted.verdict === "ignore" || noted.verdict === "hold") return;
+    if (noted.verdict === "recheck") {
+      // 上書きした B そのものの通知が、決着のあとに届いた。遅れた重複ならディスクは書いた版のまま。
+      const now = await native.documentRevision(path).catch(() => null);
+      const latest = this.session;
+      if (latest?.path !== path || (now && now.contentHash === latest.revision?.contentHash)) return;
+      // 聞いているあいだに次の操作へ進んだ・別の版になっていたら、今の状態で照合し直す。
+      const latestRevision = now ?? revision;
+      if (this.flow !== flow || !sameRevision(latestRevision, revision)) {
+        return this.handleExternalChange(path, latestRevision);
       }
     }
-    // 古い控えの確認中は、開いたときに読んだ原本と同じ版の通知では状態を替えない。
-    if (this.staleFor(session)?.contentHash === revision.contentHash) return;
+    return this.applyExternalChange(path, revision);
+  }
 
+  /** 新しい外部変更。clean なら読み直し、未保存の本文があれば競合にする。 */
+  private async applyExternalChange(path: string, revision: DiskRevision): Promise<void> {
+    const session = this.session;
+    if (session?.path !== path) return;
     if (session.saveState === "clean" && !this.hasPendingEditFor(session.path)) {
-      await this.reloadFromDisk();
+      let reload = this.reloadFromDisk();
+      this.externalReload = reload;
+      await reload;
+      // 読込中に次の通知が読み直しを始めたら、こちらの結果は使われない。次の結果（失敗も）を自分の結果にする。
+      // 成功として返すと、次の読み直しの失敗で App が出した「古い内容の可能性」の警告を消してしまう。
+      while (reload !== this.externalReload) {
+        reload = this.externalReload;
+        await reload;
+      }
       // 読込中に編集された場合だけ競合へ。別ファイルや新しい版には触れない。
       if (
         this.session?.path !== path ||
@@ -1094,6 +1127,7 @@ export class DocumentService {
     b: DiskRevision,
     decision: "mine" | "theirs" | { content: string },
   ): Promise<ConflictDecision> {
+    const startedLoadId = this.store.get().loadId;
     let outcome: ConflictOutcome;
     try {
       outcome = await this.runDecision(b, decision);
@@ -1111,17 +1145,15 @@ export class DocumentService {
     if (undecided && outcome !== "resolved") await this.queueRecovery(() => this.writeLatest(undecided.path));
     const { session, loadId } = this.store.get();
     const content = typeof decision === "object" ? decision.content : null;
+    // 書いたあとに読み直したら（loadId が進む）、組み立てた結果を Editor に入れない。
     return {
       outcome,
       apply:
-        content != null && loadId === this.decidingLoadId && session?.text === content
+        content != null && loadId === startedLoadId && session?.text === content
           ? content
           : null,
     };
   }
-
-  /** decideConflict を始めたときの loadId。書いたあとに読み直したら、組み立てた結果を Editor に入れない。 */
-  private decidingLoadId = -1;
 
   /** 同じ文書が競合のままで、外部の版が B から替わった（通知が届いた）か。 */
   private movedFrom(path: string, b: DiskRevision): boolean {
@@ -1137,7 +1169,6 @@ export class DocumentService {
 
   private async runDecision(b: DiskRevision, decision: "mine" | "theirs" | { content: string }): Promise<ConflictOutcome> {
     this.syncPendingEdit(false);
-    this.decidingLoadId = this.store.get().loadId;
     const session = this.session;
     if (session?.saveState !== "conflict") return "unresolved";
     const path = session.path;

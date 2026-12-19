@@ -13,6 +13,7 @@ import {
   setFallbackDelay,
   setFallbackExternalKeepError,
   recoveryState,
+  seedRecovery,
   setFallbackRecoveryWriteError,
   setFallbackSaveError,
 } from "@/services/native-bridge/browser-fallback";
@@ -936,6 +937,106 @@ describe("DocumentService", () => {
     expect(recoveryState().live.map((r) => r.content)).toEqual([kept]);
     await vi.advanceTimersByTimeAsync(10_000);
     expect((await native.readDocument("/notes/a.md")).content).toBe("C");
+  });
+
+  /**
+   * PR #117 の 87e88b6 への独立レビュー P1。古い控えを開いたときの原本 B は、決定の照合先 C とも原稿の基準 A とも違う。
+   * 部分決定 M が書けた直後に B へ書き戻された通知を「開いたときの版だから」と捨てると、M が保存済みのまま消える。
+   */
+  it("古い控えを開いたときの版へ書き戻されても、書込中の通知は捨てず、部分決定 M を本文・Editor・控えに残す", async () => {
+    const path = "/notes/a.md";
+    externalWrite(path, "A");
+    const base = await native.documentRevision(path);
+    seedRecovery(path, "mine1\ncommon\nmine2", base);
+    vi.setSystemTime(Date.now() + 1000);
+    externalWrite(path, "B");
+    const service = new DocumentService();
+    await service.open(path);
+    expect(service.session?.saveState).toBe("recovered");
+    service.acceptRecovered();
+    await service.save();
+    expect(service.session?.saveState).toBe("conflict");
+    vi.setSystemTime(Date.now() + 1000);
+    await change(service, path, "C1\ncommon\nC2");
+    const compare = (await service.openConflictCompare())!;
+
+    const M = "mine1\ncommon\nC2";
+    const real = native.saveDocument;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await real(input);
+      vi.setSystemTime(Date.now() + 1000);
+      await change(service, path, "B");
+      return written;
+    });
+    expect(await service.decideConflict(compare.revision, { content: M })).toEqual({ outcome: "changed", apply: M });
+
+    expect(service.session).toMatchObject({ text: M, saveState: "conflict" });
+    expect(recoveryState().live.map((r) => r.content)).toEqual([M]);
+    expect(await service.close()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await native.readDocument(path)).content).toBe("B");
+  });
+
+  it.each([false, true])(
+    "部分決定 M を書いているあいだに追記したら、M を追記で黙って上書きせず競合で選び直させる（外で上書き %s なら M を退避する）",
+    async (overwritten) => {
+      const { service, compare } = await openCompare();
+      const real = native.saveDocument;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        const written = await real(input);
+        service.edit("追記");
+        vi.setSystemTime(Date.now() + 1000);
+        if (overwritten) await change(service, "/notes/a.md", "C");
+        return written;
+      });
+      expect((await service.decideConflict(compare.revision, { content: "M" })).apply).toBe(null);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(service.session).toMatchObject({ text: "追記", saveState: "conflict" });
+      expect((await service.openConflictCompare())?.theirs).toBe(overwritten ? "C" : "M");
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["追記"]);
+      expect(recoveryState().discarded.some((r) => r.content === "M")).toBe(overwritten);
+    },
+  );
+
+  it("読み直しが重なり、あとの読み直しが失敗したら、先の通知も失敗として返す（古い内容の警告を消さない）", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    const real = native.readDocument;
+    let second: Promise<void> | null = null;
+    vi.spyOn(native, "readDocument")
+      .mockImplementationOnce(async (path) => {
+        vi.setSystemTime(Date.now() + 1000);
+        externalWrite(path, "C");
+        second = service.handleExternalChange(path, await native.documentRevision(path));
+        await second.catch(() => {});
+        return real(path);
+      })
+      .mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+    externalWrite("/notes/a.md", "B");
+    await expect(service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"))).rejects.toThrow();
+    await expect(second).rejects.toThrow();
+  });
+
+  it("決着のあとに遅れて届いた B の重複通知では読み直さず、mtime ごと B に戻されていたら読み直す", async () => {
+    for (const restored of [false, true]) {
+      resetFallback();
+      const { service, compare } = await openCompare();
+      const realClear = native.clearRecoverySnapshot;
+      vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+        if (restored) {
+          externalWrite(path, compare.theirs);
+          // 外のツールが mtime を保って B を戻した。版は B とまったく同じ。
+          const realRevision = native.documentRevision;
+          vi.spyOn(native, "documentRevision").mockImplementationOnce(async (p) => ({ ...(await realRevision(p)), modifiedAt: compare.revision.modifiedAt }));
+        }
+        await service.handleExternalChange(path, compare.revision);
+        return realClear(path);
+      });
+      const { loadId } = service.store.get();
+      await service.decideConflict(compare.revision, { content: "M" });
+      expect(service.session).toMatchObject({ text: restored ? compare.theirs : "M", saveState: "clean" });
+      expect(service.store.get().loadId - loadId).toBe(restored ? 1 : 0);
+    }
   });
 
   /** PR #117 再々々々レビュー P1(2): 開いている途中の通知。読み込みの直後・応答の前に interrupt を差し込む。 */

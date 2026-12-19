@@ -5,6 +5,7 @@
  * 操作の区切りごとに不変条件を確かめる。差し込める種類（PR #117 の返信の表と同じ）:
  *
  * - 外部の通知: 別の本文への変更 / 同じ本文の書き直し（mtime だけ新しい）/ 書き込み直前の本文への書き戻し /
+ *   文書を開いたときの原本への書き戻し（古い控えを開いたとき、直前の外部の版とも基準の版とも違う）/
  *   通知の無い変更 / 削除（removed）/ 名前の変更（removed。新しい名前の created はサービスに届かない）/
  *   削除してすぐ作り直し（removed だけが届き、created はサービスに届かない）/ 別のファイルの変更
  * - ネイティブの呼び出し（open・読み込み・再読み込み・比べる画面の読み込みは readDocument、書き込みと履歴への記録は
@@ -31,14 +32,17 @@
  *   live の控え・退避した控え・確かめて保存できた本文のどれかにある。外部の版を選んで解決したときは、先に自分の本文が
  *   退避されている
  * - I2 確かめていないのに保存済みとしない: clean なら、ディスクに原本があり、画面の本文と同じ
- *   （通知の無い外部の書き込みのあとと、読み直しに失敗して「古い内容の可能性」を出したあとは除く。
- *   サービスがディスクを読み直したら解除する）
+ *   （通知の無い外部の書き込みのあとと、読み直しに失敗して「古い内容の可能性」の banner が出ているあいだは除く。
+ *   前者は、サービスがその文書のディスクを読む・書くのどれかに成功した時点で解除する。後者は App と同じ条件で消える）
  * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ（毎手、時間を進めずに確かめる）。
  *   時間を進めたあと、clean でも recovered でもなく、画面の本文が利用者の書いたまだ確かめていない本文なら live の控えも同じ（控えの書き込みに失敗したあとは、
  *   次に時間を進めて書き直せるまで除く。失敗は持続 banner で伝わる）
  * - I4 決定は例外を外へ出さない
  * - I6 先に始めた open が、あとから開いた文書の表示を切り替えない
  * - I5 比べる画面からの決定は、開いたときの外部の版 B に対してだけ書く（履歴に残す保存の照合先が B）
+ *
+ * 例外（silent・stored・verified）は検査を弱める。例外どうしが重なって見逃しができないことは、既知の誤りを
+ * わざと入れたサービスを同じ順序で動かし、どれも検出されることで確かめる（下の「モデルが見逃さない」）。
  *
  * 決定論的: 乱数は固定シード、時刻は fake timers、差し込みは呼び出しの回数で決め、待ち時間に依存しない。
  */
@@ -50,6 +54,7 @@ import {
   externalDelete,
   externalRename,
   externalWrite,
+  fallbackKeptExternals,
   recoveryState,
   resetFallback,
   setFallbackDelay,
@@ -83,7 +88,7 @@ const APIS = [
   "clearRecoverySnapshot",
 ] as const;
 type Api = (typeof APIS)[number];
-const NOTICES = ["change", "same", "writeBack", "silent", "remove", "rename", "recreate", "other"] as const;
+const NOTICES = ["change", "same", "writeBack", "restore", "silent", "remove", "rename", "recreate", "other"] as const;
 type Notice = (typeof NOTICES)[number];
 /** 応答を待つあいだの利用者の操作。始めるだけで待たず、進めるだけ進めてから応答を返す。 */
 const USERS = ["edit", "close", "ask", "confirm", "reload", "openOther"] as const;
@@ -169,6 +174,9 @@ function scenario(seed: number): Scenario {
   return { ops, hooks };
 }
 
+/** 原本より古い控えを復元して続け、保存で競合になるまで（#76）。 */
+const STALE_CONFLICT: Op[] = ["edit", "notice:change", "tick", "restart", "acceptRecovered", "save"];
+
 /** 総当たりに使う主な流れ。すべてのネイティブの呼び出しがどれかに現れる。 */
 const FLOWS: Record<string, Op[]> = {
   保存: ["edit", "save", "tick", "edit", "tick"],
@@ -183,6 +191,7 @@ const FLOWS: Record<string, Op[]> = {
   開き直す: ["close", "open", "edit", "tick", "openOther", "open"],
   破棄して閉じる: ["edit", "notice:change", "discardClose", "open", "tick"],
   消えたあとで決める: ["edit", "notice:change", "compare", "notice:remove", "decidePartial", "save", "discardClose", "open"],
+  古い控えから部分: [...STALE_CONFLICT, "notice:change", "compare", "decidePartial", "tick"],
   控えを捨てる: ["edit", "notice:change", "tick", "restart", "discardRecovered", "tick"],
 };
 
@@ -199,7 +208,7 @@ interface RunResult {
 }
 const reachedCalls = (result: RunResult, api: Api) => result.perApi.get(api) ?? 0;
 
-async function run(name: string, { ops, hooks }: Scenario): Promise<RunResult> {
+async function run(name: string, { ops, hooks }: Scenario, create = () => new DocumentService()): Promise<RunResult> {
   resetFallback();
   vi.restoreAllMocks();
   const trace: string[] = [`${name} hooks=${JSON.stringify(hooks)}`];
@@ -207,7 +216,7 @@ async function run(name: string, { ops, hooks }: Scenario): Promise<RunResult> {
   const fired = { notices: new Set<string>(), failures: new Set<string>() };
   let calls = 0;
   const counts = new Map<Api, number>();
-  const broken = await walk({ ops, hooks }, trace, fired, counts, () => calls++);
+  const broken = await walk({ ops, hooks }, trace, fired, counts, () => calls++, create);
   for (const n of fired.notices) for (const f of fired.failures) reached.add(`pair ${n} x ${f}`);
   return { broken, calls, perApi: counts };
 }
@@ -218,8 +227,9 @@ async function walk(
   fired: { notices: Set<string>; failures: Set<string> },
   counts: Map<Api, number>,
   nextCall: () => number,
+  create: () => DocumentService,
 ): Promise<string | null> {
-  let service = new DocumentService();
+  let service = create();
   let editor: string | null = null;
   let loadId = -1;
   let mustKeep: string | null = null;
@@ -227,6 +237,9 @@ async function walk(
   let compare: ConflictCompare | null = null;
   let deciding: DiskRevision | null = null;
   let silent = false;
+  // App が「現在の表示は古い内容の可能性があります」の持続 banner を出している。App と同じく、通知の扱いが
+  // 失敗したら出し、成功したら消す（G-025）。
+  let warned = false;
   let snapshotFailed = false;
   // 時間を進めているあいだに入力した。その入力の控えは次の周期で書かれる。
   let fresh = false;
@@ -240,6 +253,10 @@ async function walk(
   // 最後に開こうとした文書。先に始めた open が、あとから表示を切り替えない。
   let wanted = PATH;
   let prevDisk: string | null = await diskOf(PATH);
+  // 文書を開いたときにサービスが読んだ原本。
+  let openedDisk: string | null = null;
+  // 部分決定で書けたのに、画面に出る前に追記された本文。利用者が決めた本文なので、追記とは別に守る。
+  let unshown: string | null = null;
   let broken: string | null = null;
 
   /** 外部の通知を起こす。原本が無いなどで何も起きなかったら false（網羅に数えない）。 */
@@ -248,10 +265,11 @@ async function walk(
     const notifyChange = async (path: string) => {
       const revision = await real.documentRevision(path).catch(() => null);
       if (!revision) return;
-      // 読み直しに失敗したら、App は「現在の表示は古い内容の可能性があります」の持続 banner を出す（G-025）。
-      await service.handleExternalChange(path, revision).catch(() => {
-        if (path === PATH) silent = true;
-      });
+      const failed = await service.handleExternalChange(path, revision).then(
+        () => false,
+        () => true,
+      );
+      if (path === PATH) warned = failed;
     };
     const disk = await diskOf(PATH);
     switch (kind) {
@@ -267,6 +285,11 @@ async function walk(
       case "writeBack":
         if (prevDisk == null) return false;
         externalWrite(PATH, prevDisk);
+        await notifyChange(PATH);
+        return true;
+      case "restore":
+        if (openedDisk == null) return false;
+        externalWrite(PATH, openedDisk);
         await notifyChange(PATH);
         return true;
       case "silent":
@@ -323,6 +346,7 @@ async function walk(
   };
   const type = () => {
     if (service.session?.path !== PATH) return false;
+    if (partial != null && mustKeep === partial && service.session.text !== partial) unshown = partial;
     editor = `自分${++unique}`;
     service.edit(editor);
     mustKeep = editor;
@@ -402,8 +426,16 @@ async function walk(
       }
       const result = await (real[api] as (...a: unknown[]) => Promise<unknown>)(...args);
       const after = mine.filter((h) => h.phase === "after");
+      // サービスが今のディスクを読めた・書けた。それまでの「知りようがない」変更はもう言い訳にならない。
+      const target = api === "saveDocument" ? (args[0] as { path: string }).path : args[0];
+      if (target === PATH && !after.some((h) => h.action === "failAfter")) {
+        if (api === "readDocument" || api === "saveDocument" || api === "documentRevision") silent = false;
+        if (api === "readDocument" && service.session?.path !== PATH) openedDisk = (result as { content: string }).content;
+      }
       if (api === "saveDocument" && args[0] != null && (args[0] as { path: string }).path === PATH) {
         const content = (args[0] as { content: string }).content;
+        // 原本に残った。このあとすぐ外で上書きされて落ちても、守る対象から外さない。
+        stored.add(content);
         // 部分決定の結果が原本に書けて、成功を返したら、それが利用者の本文になる。書けなかった・成功を返さなかった
         // 選択は選び直せばよい（材料の自分の本文は画面と控えに、外部の版 B は履歴に残っている）。
         if (partial != null && content === partial && !after.some((h) => h.action === "failAfter")) mustKeep = partial;
@@ -427,12 +459,10 @@ async function walk(
 
   /** 開く。開けなければ何も公開しない（古い本文だけが画面に残らない）。 */
   const open = async (): Promise<boolean> => {
-    const quiet = silent;
-    silent = false;
     wanted = PATH;
     const opened = await service.open(PATH).catch(() => false);
+    if (opened) warned = false;
     if (!opened && service.session?.path === PATH && !hooks.some((h) => h.action === "openOther")) broken ??= "I2 開けなかったのに本文を公開した";
-    if (!opened) silent ||= quiet;
     return opened;
   };
 
@@ -455,7 +485,7 @@ async function walk(
     const { session } = service.store.get();
     if (session?.path === OTHER) {
       // 別の文書へ移った。離れた文書の本文は、ディスクか控えに残っている。移った先は未編集なのでディスクと同じ。
-      if (session.saveState === "clean" && !silent && session.text !== otherDisk) return "I2 確かめていないのに保存済み（別の文書）";
+      if (session.saveState === "clean" && !silent && !warned && session.text !== otherDisk) return "I2 確かめていないのに保存済み（別の文書）";
     }
     const recovery = recoveryState();
     const live = recovery.live.filter((s) => s.path === PATH).map((s) => s.content);
@@ -475,7 +505,11 @@ async function walk(
     ) {
       return "I1 本文を失った";
     }
-    if (session?.path === PATH && session.saveState === "clean" && !silent && disk !== session.text) return "I2 確かめていないのに保存済み";
+    const kept = fallbackKeptExternals().map((s) => s.content);
+    if (unshown != null && ![disk, session?.text, ...live, ...discarded, ...verified, ...kept].includes(unshown)) {
+      return "I1 決めて書けた本文を、画面に出す前に失った";
+    }
+    if (session?.path === PATH && session.saveState === "clean" && !silent && !warned && disk !== session.text) return "I2 確かめていないのに保存済み";
     if (session && editor !== session.text) return "I3 Editor と画面の本文が食い違う";
     if (
       afterTick &&
@@ -590,13 +624,7 @@ async function walk(
         case "reload": {
           if (session?.saveState !== "conflict") break;
           const mineBefore = session.text;
-          const quiet: boolean = silent;
-          silent = false;
-          const ok = await service.reloadFromDisk().then(
-            () => true,
-            () => false,
-          );
-          if (!ok) silent = quiet;
+          await service.reloadFromDisk().catch(() => {});
           const wrong = settledToTheirs(mineBefore);
           if (wrong) return `${wrong}\n${trace.join("\n")}`;
           break;
@@ -620,7 +648,7 @@ async function walk(
           // 落ちて起動し直す（閉じる確認も保存も無い）。控えとディスクだけが残る。古い本文の時計は止める。
           await Promise.all(pending.splice(0));
           (service as unknown as { clearTimers: () => void }).clearTimers();
-          service = new DocumentService();
+          service = create();
           asked = null;
           watch();
           editor = null;
@@ -722,8 +750,8 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
   it("書き込み・照合・読み込みの応答を待つあいだに、外部の通知と利用者の操作を 3 つまで続けても、不変条件が成り立つ", async () => {
     reached.clear();
     const failures: string[] = [];
-    const during = ["change", "same", "remove", "other", ...USERS] as const;
-    for (const name of ["保存", "自分の変更を残す", "比べてすべて外部", "比べて部分", "開き直す"]) {
+    const during = ["change", "same", "restore", "remove", "other", ...USERS] as const;
+    for (const name of ["保存", "自分の変更を残す", "比べてすべて外部", "比べて部分", "古い控えから部分", "開き直す"]) {
       const ops = FLOWS[name]!;
       for (const api of ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot"] as const) {
         for (let nth = 0; nth < 4; nth += 1) {
@@ -747,4 +775,36 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     );
     expect(expected.filter((x) => !reached.has(x))).toEqual([]);
   }, 120_000);
+
+  /**
+   * モデルが見逃さない（PR #117 の独立レビュー）。書込中の通知を「開いたときの版と同じ本文だから」と捨てる誤りを
+   * わざと入れる。`silent`（通知の無い変更）のあとに読み直しが済んでいる・そのあと落ちる、の例外を重ねても検出する。
+   */
+  class DropsRestored extends DocumentService {
+    private openedAs: string | null = null;
+    override async open(path: string): Promise<boolean> {
+      const opened = await super.open(path);
+      if (opened && path === PATH) this.openedAs = (await real.documentRevision(path).catch(() => null))?.contentHash ?? null;
+      return opened;
+    }
+    override async handleExternalChange(path: string, revision: DiskRevision): Promise<void> {
+      const { phase } = (this as unknown as { flow: { phase: string } }).flow;
+      if (phase === "writing" && path === PATH && revision.contentHash === this.openedAs) return;
+      return super.handleExternalChange(path, revision);
+    }
+  }
+  it.each<[string, Op[], string]>([
+    ["そのまま", ["notice:change", "compare", "decidePartial"], "I2"],
+    ["古い silent が残りうる", ["notice:silent", "notice:change", "compare", "decidePartial"], "I2"],
+    ["決めてすぐ落ちる", ["notice:change", "compare", "decidePartial", "restart"], "I2"],
+    ["古い silent のあとに決めてすぐ落ちる", ["notice:silent", "notice:change", "compare", "decidePartial", "restart"], "I2"],
+    ["書けた直後にも silent が重なり、すぐ落ちる", ["notice:silent", "notice:change", "compare", "decidePartial", "restart"], "I1"],
+  ])("モデルが見逃さない: 書き戻しの通知を捨てる誤りを検出する（%s）", async (name, ops, invariant) => {
+    const nth = reachedCalls(await run(name, { ops: STALE_CONFLICT, hooks: [] }), "saveDocument");
+    const hooks: Hook[] = [{ api: "saveDocument", nth, phase: "after", action: "restore" }];
+    if (invariant === "I1") hooks.push({ api: "saveDocument", nth, phase: "after", action: "silent" });
+    const scenario = { ops: [...STALE_CONFLICT, ...ops], hooks };
+    expect((await run(name, scenario, () => new DropsRestored())).broken?.slice(0, 2)).toBe(invariant);
+    expect((await run(name, scenario)).broken).toBe(null);
+  });
 });
