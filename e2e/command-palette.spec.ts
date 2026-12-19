@@ -76,9 +76,12 @@ test("AC-C-27: コマンドパレットから「文字数と読了時間」を�
 
   await expect(app.toast).toContainText("選択範囲: 7 文字 · 読了目安 1 分未満");
 
-  // 一時的な通知であり、数秒後に自動で消える。
-  // 自動保存などの再描画で 3 秒を数え直すので、余裕を持って進める。
-  await page.clock.runFor(10_000);
+  // 一時的な通知であり、3 秒で自動で消える。途中の自動保存で描画し直しても数え直さない（U-026）。
+  await expect(app.dirtyDot).toHaveCount(1);
+  await page.clock.runFor(2999);
+  await expect(app.dirtyDot).toHaveCount(0);
+  await expect(app.toast).toHaveCount(1);
+  await page.clock.runFor(1);
   await expect(app.toast).toHaveCount(0);
   await expect(page.locator(".statusbar")).not.toContainText("読了");
 });
