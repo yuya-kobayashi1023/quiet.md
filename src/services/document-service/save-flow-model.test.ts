@@ -16,13 +16,16 @@
  *   （すべて自分 / すべて外部 / 部分）・banner の「自分の変更を残す」と再読込・閉じる操作の開始と完了・閉じる・
  *   破棄して閉じる・開く・落ちて起動し直す・復元した控えで続ける / 捨てる。最初の open もフックの下で行う
  *
- * 並べ方は 3 つ。
+ * 並べ方は 4 つ。
  * (1) 固定シードの乱数で、操作と差し込み（1〜3 個）を並べる。
  * (2) 主な流れ（FLOWS）の全ネイティブ呼び出しの前後に、外部の通知の全種類と閉じる操作 × 呼び出しの失敗の全種類を
  *     2 つ組で総当たりする。
  * (3) 書き込み・照合・読み込み・退避が実際に済んでから応答が届くまでのあいだに、通知と利用者の操作（追記・離脱の要求・
  *     確認画面・破棄の確定・再読込・別の文書を開く）を 3 つ組で総当たりする。操作は始めるだけで待たない。
  * (2) と (3) は、組み合わせが実際に起きたことも確かめる（起きなければ失敗する）。
+ *
+ * (4) 比べる画面の読み込みの応答を待つあいだに、追記・末尾の削除・その取り消し・定期の控え・外部の変更を 4 つ組で
+ *     総当たりする（同じ本文に戻る順序。追記だけでは本文が毎回違い、見つけられない）。
  *
  * 入れていないもの: サービスの rename()、自動保存オフ、未同期の IME 入力（pendingEdit）、移った先の文書での編集、
  * 複数の窓、(2) で 3 つ以上重なる失敗。
@@ -97,7 +100,13 @@ type Notice = (typeof NOTICES)[number];
 /** 応答を待つあいだの利用者の操作。始めるだけで待たず、進めるだけ進めてから応答を返す。 */
 const USERS = ["edit", "close", "ask", "confirm", "reload", "openOther"] as const;
 type User = (typeof USERS)[number];
-type HookAction = Notice | User | "failBefore" | "failAfter";
+/**
+ * 同じ本文に戻る編集（末尾の削除と、その取り消し）と、応答を待つあいだの定期の控え。追記は毎回違う本文になるので、
+ * 「本文が前と同じなら控えも同じ」という取り違えを見つけられない（PR #117 の 182ac13 への独立レビュー P1）。
+ */
+const REVERTS = ["erase", "undo", "period"] as const;
+type Revert = (typeof REVERTS)[number];
+type HookAction = Notice | User | Revert | "failBefore" | "failAfter";
 interface Hook {
   /** 省くと、種類に関わらず nth 番目のネイティブの呼び出し（総当たりで使う）。 */
   api?: Api;
@@ -372,6 +381,8 @@ async function walk(
     if (!recoveryState().discarded.some((s) => s.content === text) && !verified.has(text)) broken ??= "I1 退避せずに捨てた";
     mustKeep = null;
   };
+  /** 削除する前の本文。取り消すと戻る。 */
+  const erased: string[] = [];
   const type = () => {
     if (service.session?.path !== PATH) return false;
     // 利用者は画面に見えている本文に足す。決着した本文と Editor が食い違っているあいだに入力できたら、
@@ -382,6 +393,27 @@ async function walk(
     mustKeep = editor;
     fresh = true;
     // 追記があれば、あとで書けた部分決定の結果より追記を優先する。
+    partial = null;
+    return true;
+  };
+  const revert = async (action: Revert): Promise<boolean> => {
+    if (action === "period") {
+      await vi.advanceTimersByTimeAsync(4500);
+      return true;
+    }
+    if (service.session?.path !== PATH) return false;
+    if (action === "erase") {
+      if (!editor) return false;
+      erased.push(editor);
+      editor = editor.slice(0, -1);
+    } else {
+      const back = erased.pop();
+      if (back == null) return false;
+      editor = back;
+    }
+    service.edit(editor);
+    mustKeep = editor;
+    fresh = true;
     partial = null;
     return true;
   };
@@ -426,6 +458,9 @@ async function walk(
     if (hook.action === "failBefore" || hook.action === "failAfter") return;
     if ((USERS as readonly string[]).includes(hook.action)) {
       if (!user(hook.action as User)) return;
+      await flush();
+    } else if ((REVERTS as readonly string[]).includes(hook.action)) {
+      if (!(await revert(hook.action as Revert))) return;
       await flush();
     } else if (!(await notice(hook.action as Notice))) return;
     reached.add(`hook ${api} ${hook.phase} ${hook.action}`);
@@ -955,6 +990,59 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     const typed: Scenario = { ops, hooks: [{ api: "readDocument", nth: reads, phase: "after", action: "edit" }] };
     expect((await run("控えに書かずに見せる", typed, () => new OpensUnkept())).broken).toMatch(/^I8 /);
     expect((await run("正しい実装", typed)).broken).toBeNull();
+  });
+
+  // Editor は開き始めてから読み取り専用だが、Editor を通らない編集（Front Matter）は届く。サービスだけでも守る。
+  const opening: Op[] = ["edit", "notice:change", "compare"];
+  const whileReading = async (actions: readonly HookAction[]): Promise<Scenario> => {
+    const nth = reachedCalls(await run("前", { ops: opening.slice(0, 2), hooks: [] }), "readDocument");
+    return { ops: opening, hooks: actions.map((action) => ({ api: "readDocument", nth, phase: "after", action })) };
+  };
+
+  it("比べる画面の読み込みを待つあいだに、追記・削除・取り消し・定期の控え・外部の変更を 4 つまで続けても、見せた本文が控えにある", async () => {
+    reached.clear();
+    const failures: string[] = [];
+    const during = [...REVERTS, "edit", "change"] as const;
+    for (const a of during) for (const b of during) for (const c of during) for (const d of during) {
+      const { broken } = await run("開く途中", await whileReading([a, b, c, d]));
+      if (broken) failures.push(broken);
+    }
+    expect(failures.slice(0, 3).join("\n\n")).toBe("");
+    expect(during.filter((x) => !reached.has(`hook readDocument after ${x}`))).toEqual([]);
+  }, 60_000);
+
+  it("モデルが見逃さない: 読み込みの前に書いた本文と同じなら控えもあるとみなす誤りを、削除して戻す順序で検出する", async () => {
+    // 182ac13 まで。書いた本文が今の原稿と同じなら、途中で控えが替わっていても書き直さない。
+    class TrustsEarlierKeep extends DocumentService {
+      override async openConflictCompare(): Promise<ConflictCompare | null> {
+        const inner = this as unknown as { writeLatest: (path: string) => Promise<string | undefined> };
+        const write = inner.writeLatest.bind(this);
+        let first: string | undefined;
+        inner.writeLatest = async (path) => {
+          // 定期の控えも同じ入口を通る。比べる画面を開く流れの書き直しだけを省くよう、読み込みが返ったあとに限る。
+          if (first != null && returned && this.session?.text === first) return first;
+          const kept = await write(path);
+          first ??= kept;
+          return kept;
+        };
+        let returned = false;
+        const read = vi.mocked(native.readDocument).getMockImplementation()!;
+        vi.mocked(native.readDocument).mockImplementation(async (path) => {
+          const doc = await read(path);
+          returned = true;
+          return doc;
+        });
+        try {
+          return await super.openConflictCompare();
+        } finally {
+          inner.writeLatest = write;
+          vi.mocked(native.readDocument).mockImplementation(read);
+        }
+      }
+    }
+    const back = await whileReading(["erase", "period", "undo"]);
+    expect((await run("前の控えを信じる", back, () => new TrustsEarlierKeep())).broken).toMatch(/^I8 /);
+    expect((await run("正しい実装", back)).broken).toBeNull();
   });
 
   it("モデルが見逃さない: Editor への反映が控えの片付けまで遅れる誤りを、待ちのあいだの入力で検出する", async () => {

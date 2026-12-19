@@ -5,7 +5,7 @@
 ## 要点
 
 - **Entry JS（上限 110 kB、G-010）に置くのは「最初の描画」と「最初の入力」に要るものだけ。** シェル・エディタ・サイドバー（レールと展開時の行）・ステータスバー・保存の経路が対象。それ以外は遅延読み込みにする。
-- **遅延読み込みにするもの:** 押して初めて出る画面（ダイアログ・メニュー・ポップオーバー・パレット・検索）、特定のモードでしか動かないもの（Split の scroll 同期）、メニューで選んだ後に走る操作（`src/app/sidebar-actions.ts`・`src/app/deferred-editing.ts`）、それらだけが使う文言とアイコン（`src/ui/components/deferred-icons.tsx`）。
+- **遅延読み込みにするもの:** 押して初めて出る画面（ダイアログ・メニュー・ポップオーバー・パレット・検索）、特定のモードでしか動かないもの（Split の scroll 同期）、メニューで選んだ後に走る操作と、新規作成・ファイルやフォルダを選んで開く操作（`src/app/sidebar-actions.ts`・`src/app/deferred-editing.ts`）、それらだけが使う文言とアイコン（`src/ui/components/deferred-icons.tsx`）。
 - **遅延読み込みにしないもの:** データ消失リスクの通知と、その操作（`ProblemBanner`・`problemActions`・終了時の `CloseDialog`・保存と競合の経路）。読み込みに失敗したら書いた文章を守れない（開発原則 (c)）。迷ったら Entry に置く。
 - **3 つの書き方を使い分ける。**
   1. 画面で、最初の描画が一瞬遅れてよい: `React.lazy` + `Suspense`（例: Preview、Metadata、右クリックメニュー、SyncScroll）。

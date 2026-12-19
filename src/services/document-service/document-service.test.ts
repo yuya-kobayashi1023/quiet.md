@@ -1161,6 +1161,41 @@ describe("DocumentService", () => {
     },
   );
 
+  /**
+   * PR #117 の 182ac13 への独立レビュー P1（AC-T-11）。読み込みの前に書いた控えは、途中の定期書込で変わりうる。
+   * 本文が書く前と同じに戻っても、控えが同じとは限らない。Editor を通らない編集（Front Matter）でも成り立つよう、
+   * ここでは service.edit を直接呼ぶ（Editor の読み取り専用は App のテストで確かめる）。
+   */
+  it("AC-T-11: 読み込み中の「削除 → 定期書込 → 元に戻す → 応答 → 即再起動」でも、比べる画面に出した本文を復元できる", async () => {
+    const { service } = await openCompare();
+    const path = "/notes/a.md";
+    const whole = "共通\n自分の行\n消すかもしれない末尾";
+    service.edit(whole);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const realRead = native.readDocument;
+    vi.spyOn(native, "readDocument").mockImplementationOnce(async (p) => {
+      const doc = await realRead(p);
+      await held;
+      return doc;
+    });
+    const opening = service.openConflictCompare();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoveryState().live.map((r) => r.content)).toEqual([whole]);
+    service.edit("共通\n自分の行");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["共通\n自分の行"]);
+    service.edit(whole);
+    release();
+    expect((await opening)?.mine).toBe(whole);
+    expect(recoveryState().live.map((r) => r.content)).toEqual([whole]);
+
+    vi.restoreAllMocks();
+    const restarted = new DocumentService();
+    await restarted.open(path);
+    expect(restarted.session).toMatchObject({ text: whole, saveState: "recovered" });
+  });
+
   it("比べる画面を開く途中で控えを書けなくても開き、書き直しを繰り返さず、次の周期で残す", async () => {
     const { service } = await openCompare();
     const realRead = native.readDocument;

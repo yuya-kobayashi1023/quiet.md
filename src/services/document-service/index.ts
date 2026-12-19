@@ -43,6 +43,8 @@ import { Store } from "@/services/store";
 export const AUTOSAVE_DELAY = 700;
 /** Crash recovery 用の snapshot 間隔（U-014）。 */
 const RECOVERY_INTERVAL = 4000;
+/** 比べる画面を開くのをあきらめるまで。このあいだ Editor は読み取り専用なので、応答が返らなくても必ず外す。 */
+export const COMPARE_TIMEOUT = 10_000;
 
 export interface DocumentState {
   session: DocumentSession | null;
@@ -61,6 +63,19 @@ export interface DocumentState {
    * （いまの本文はこれから置き換わる）。決着すると、Editor への反映と同じ同期区間で外れる。
    */
   deciding?: boolean;
+  /**
+   * 比べる画面を開き始めてから閉じるまで。競合のあいだ、これがあれば Editor は読み取り専用にする。
+   * `view` は見せている版（読み込み中の最初の 1 回は無い）。文書が替わる・読み直すと、session と一緒に消える。
+   */
+  compare?: { seq: number; view?: CompareSession } | undefined;
+}
+
+/** 見せている比較。`seq` は作り直すたびに替わる。 */
+export interface CompareSession {
+  seq: number;
+  versions: ConflictCompare;
+  /** 見出しの下に出す一文（作り直したとき）。 */
+  notice?: string;
 }
 
 const EMPTY: DocumentState = { session: null, incoming: null, loadId: 0 };
@@ -118,6 +133,8 @@ export interface ConflictDecision {
 export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内容を確かめられませんでした。差分を見て、残す内容を選んでください。";
 /** 保存のあと、応答が返る前に外で書き戻されたときの banner の文言。 */
 export const WRITTEN_BACK_MESSAGE = "保存したあと、ファイルが外で変更されました。差分を見て、残す内容を選んでください。";
+
+const COMPARE_TIMEOUT_MESSAGE = "ファイルの今の内容を読み込めないため、差分を開けませんでした。";
 
 const NOT_KEPT_MESSAGE = "ファイルの今の内容を退避できないため、上書きしませんでした。";
 
@@ -182,6 +199,7 @@ export class DocumentService {
       : null;
   }
   private openRequest = 0;
+  private compareSeq = 0;
   private reloadRequest = 0;
   /** 外部変更の通知で始めた最後の読み直し。 */
   private externalReload: Promise<void> = Promise.resolve();
@@ -1178,23 +1196,48 @@ export class DocumentService {
   }
 
   /**
-   * 比べる画面を開く（ADR-038 §4）。開いた瞬間の自分の本文と、今のディスクの版 B を固定して返す。
-   * 競合でなければ null。
+   * 比べる画面を開く（ADR-038 §4）。自分の本文と、今のディスクの版 B を固定して `compare.view` に出し、同じものを返す。
+   * 競合でない・待つあいだに閉じた・次の比較を始めたなら null。
+   *
+   * 始めた瞬間から閉じるまで `compare` を置き、Editor はこれを見て読み取り専用になる（削除・Undo・IME などの入口ごとに
+   * 順序を塞がない。ADR-040）。外部の版が返らなければ `COMPARE_TIMEOUT` であきらめ、読み取り専用を外して例外を投げる。
+   * 文書を閉じる・移る操作は待たせない（session が替わると `compare` も消える）。
    *
    * 開く直前の入力は、4 秒の周期を待たずに recovery snapshot へ書く（AC-T-11）。書けなくても開く
    * （比べる画面は原本も Editor も変えない。定期書込が再試行する）。
-   *
-   * 読み込みや控えの書込を待つあいだも入力できる。控えに書いた本文と今の原稿が同じになるまで書き直し、その本文を
-   * 「自分」として渡す。比べる画面に出した本文は、その瞬間に停止しても復元できる。
    */
-  async openConflictCompare(): Promise<ConflictCompare | null> {
+  async openConflictCompare(notice?: string): Promise<ConflictCompare | null> {
     this.syncPendingEdit(false);
     if (this.session?.saveState !== "conflict") return null;
     const { path } = this.session;
+    const seq = ++this.compareSeq;
+    // 作り直すときは、新しい版がそろうまで前の画面を残す。
+    this.store.set((prev) => ({ ...prev, compare: { seq, view: prev.compare?.view } }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let versions: ConflictCompare | null = null;
+    try {
+      versions = await Promise.race([
+        this.readCompare(path, seq, notice),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new NativeError("IO_ERROR"), { message: COMPARE_TIMEOUT_MESSAGE })), COMPARE_TIMEOUT);
+        }),
+      ]);
+    } catch (error) {
+      // 閉じたあと・次の比較を始めたあとの失敗は、もう関係が無い。
+      if (this.store.get().compare?.seq === seq) throw error;
+    } finally {
+      clearTimeout(timer);
+      if (!versions && this.store.get().compare?.seq === seq) this.closeCompare();
+    }
+    return versions;
+  }
+
+  private async readCompare(path: string, seq: number, notice?: string): Promise<ConflictCompare | null> {
     const keep = () => this.queueRecovery(() => this.writeLatest(path));
-    let kept = await keep();
+    await keep();
     const { content: theirs, revision } = await native.readDocument(path);
-    for (let first = true; ; first = false) {
+    for (let kept: string | undefined, first = true; ; first = false) {
+      if (this.store.get().compare?.seq !== seq) return null;
       this.syncPendingEdit(false);
       const { session, incoming } = this.store.get();
       if (session?.path !== path || session.saveState !== "conflict") return null;
@@ -1203,9 +1246,22 @@ export class DocumentService {
       if (first && incoming?.revision.contentHash !== revision.contentHash) {
         this.store.set((prev) => ({ ...prev, incoming: { revision } }));
       }
-      if (session.text === kept) return { path, mine: kept, theirs, revision };
+      // 読む前に書いた本文とは比べない。待つあいだの定期書込が控えを替えたあと、原稿だけ元に戻っていることがある
+      // （Editor を通らない編集。PR #117 の 182ac13 への独立レビュー P1）。読んだあとに書いた本文とだけ比べる。
+      if (session.text === kept) {
+        const versions = { path, mine: kept, theirs, revision };
+        // 一致を確かめたのと同じ同期区間で見せる。
+        this.store.set((prev) => ({ ...prev, compare: { seq, view: { seq, versions, notice } } }));
+        return versions;
+      }
       kept = await keep();
     }
+  }
+
+  /** 比べる画面を閉じる・開くのをやめる。何も決めない（両方の本文は残っている）。 */
+  closeCompare(): void {
+    // 閉じ済みなら知らせない（閉じたことを購読の中で受けて、もう一度閉じても止まる）。
+    this.store.set((prev) => (prev.compare ? { ...prev, compare: undefined } : prev));
   }
 
   /**

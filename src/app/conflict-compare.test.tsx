@@ -6,10 +6,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isolateHistory, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { App } from "./App";
 import { appCommands, type AppCommandActions } from "./AppCommandPalette";
-import { documentService } from "@/services/document-service";
+import { COMPARE_TIMEOUT, DocumentService, documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
 import {
   externalDelete,
@@ -61,6 +62,7 @@ const conflictBanner = () =>
     buttons(b).some((x) => x.textContent === "コピーを保存…"),
   ) ?? null;
 const compare = () => host.querySelector<HTMLElement>(".compare");
+const editorOf = () => EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
 const hunkStates = () => [...host.querySelectorAll(".compare-hunk-state")].map((e) => e.textContent);
 
 async function click(el: HTMLElement) {
@@ -78,7 +80,8 @@ async function openConflictCompare() {
   });
   await tick();
   await act(async () => {
-    documentService.edit(MINE);
+    const view = editorOf();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: MINE }, annotations: isolateHistory.of("full") });
     externalWrite(PATH, THEIRS);
     await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
   });
@@ -337,7 +340,6 @@ describe("競合の差分（ADR-038）", () => {
 
   /** 部分決定（先頭だけ外部）の結果 M。 */
   const PARTIAL = MINE.replace("自分の一", "外部の一");
-  const editorOf = () => EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
   const typeAtEnd = (text: string) =>
     act(async () => {
       const view = editorOf();
@@ -349,7 +351,6 @@ describe("競合の差分（ADR-038）", () => {
     return { held, release };
   };
   const decidePartial = async () => {
-    await act(async () => editorOf().dispatch({ changes: { from: 0, to: editorOf().state.doc.length, insert: MINE } }));
     await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
     await click(button(compare()!, "この内容で決める"));
   };
@@ -401,7 +402,36 @@ describe("競合の差分（ADR-038）", () => {
   const mineShown = () => documentService.session!.text;
   const live = () => recoveryState().live.map((r) => r.content);
 
-  it.each(["通常の入力", "IME の変換"])("AC-T-11: 外部の版を読み込むあいだの追記（%s）を、比べる画面と控えの両方に出す", async (how) => {
+  it("AC-T-10: 変換中に「差分を見る」を押したら、変換を奪わず、確定した本文で開いて控えにも書く", async () => {
+    await openConflictCompare();
+    await click(button(compare()!, "閉じる（Esc）"));
+    const view = editorOf();
+    const compose = (type: "compositionstart" | "compositionend") =>
+      view.contentDOM.dispatchEvent(new CompositionEvent(type, { bubbles: true }));
+    const composeAtEnd = (insert: string) =>
+      view.dispatch({ changes: { from: view.state.doc.length, insert }, userEvent: "input.type.compose" });
+    await act(async () => {
+      compose("compositionstart");
+      composeAtEnd("追");
+    });
+    expect(view.compositionStarted).toBe(true);
+    await click(button(conflictBanner()!, "差分を見る"));
+    await tick(30);
+    // 確定を待つあいだは読み取り専用にせず、変換を続けられる。
+    expect(compare()).toBeNull();
+    expect(view.state.readOnly).toBe(false);
+    await act(async () => {
+      composeAtEnd("記");
+      compose("compositionend");
+    });
+    await until(() => hunkStates().length > 0, "比べる画面");
+    expect(mineShown()).toBe(`${MINE}追記`);
+    expect(compare()!.textContent).toContain("追記");
+    expect(live()).toEqual([mineShown()]);
+  });
+
+  /** 外部の版の読み込みを止めたまま「差分を見る」を押す。 */
+  const openHeld = async () => {
     await openConflictCompare();
     await click(button(compare()!, "閉じる（Esc）"));
     const { held, release } = hold();
@@ -412,28 +442,111 @@ describe("競合の差分（ADR-038）", () => {
       return doc;
     });
     await click(button(conflictBanner()!, "差分を見る"));
-    const ime = how === "IME の変換";
-    const view = editorOf();
-    if (ime) {
-      await act(async () => {
-        view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-        view.dispatch({ changes: { from: view.state.doc.length, insert: "追記" }, userEvent: "input.type.compose" });
-      });
-      expect(view.compositionStarted).toBe(true);
-    } else await typeAtEnd("追記");
+    return release;
+  };
+
+  it.each(["Undo", "IME の再入力"])(
+    "AC-T-11: 読み込み中の「末尾の削除 → 定期書込 → %s → 応答 → 即再起動」で、比べる画面に出した本文を失わない",
+    async (how) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      try {
+        const release = await openHeld();
+        await until(() => vi.mocked(native.readDocument).mock.calls.length > 0, "外部の版の読み込み");
+        const view = editorOf();
+        const tail = "自分の二\n後".length;
+        await act(async () => {
+          const end = view.state.doc.length;
+          view.dispatch({ changes: { from: end - tail, to: end }, userEvent: "delete.backward" });
+        });
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
+        await act(async () => {
+          if (how === "Undo") undo(view);
+          else {
+            view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+            view.dispatch({
+              changes: { from: MINE.length - tail, to: view.state.doc.length, insert: MINE.slice(-tail) },
+              userEvent: "input.type.compose",
+            });
+            view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+          }
+        });
+        release();
+        await until(() => hunkStates().length === 2, "比べる画面");
+        expect(mineShown()).toBe(MINE);
+        expect(view.state.doc.toString()).toBe(MINE);
+        // 見せた瞬間に停止した想定。時計を進めずに開き直す。
+        expect(live()).toEqual([MINE]);
+        const restarted = new DocumentService();
+        await restarted.open(PATH);
+        expect(restarted.session).toMatchObject({ text: MINE, saveState: "recovered" });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("AC-T-11: 開き始めてから閉じるまで Editor は読み取り専用で、閉じると入力できる", async () => {
+    const release = await openHeld();
+    await until(() => editorOf().state.readOnly, "読み取り専用");
+    await typeAtEnd("!");
+    expect(undo(editorOf())).toBe(false);
+    expect(mineShown()).toBe(MINE);
+    release();
+    await until(() => hunkStates().length === 2, "比べる画面");
+    expect(editorOf().state.readOnly).toBe(true);
+    await click(button(compare()!, "閉じる（Esc）"));
+    expect(editorOf().state.readOnly).toBe(false);
+    await typeAtEnd("!");
+    expect(mineShown()).toBe(`${MINE}!`);
+  });
+
+  it("AC-T-11: 外部の版の読み込みが返らなくても、閉じる操作は終了確認を出せて、別の文書へ移れば入力できる", async () => {
+    const release = await openHeld();
+    await until(() => editorOf().state.readOnly, "読み取り専用");
+    let closing!: Promise<boolean>;
+    await act(async () => {
+      closing = prepareClose!();
+    });
+    await until(() => host.querySelector("dialog[open]") != null, "終了確認");
+    await click(button(host.querySelector("dialog[open]")!, "キャンセル"));
+    expect(await closing).toBe(false);
+    // 破棄して閉じ、別の文書を開く（応答はまだ返らない）。
+    await act(async () => {
+      expect(await documentService.close(documentService.session!)).toBe(true);
+      externalWrite("/notes/other.md", "別の文書");
+      await documentService.open("/notes/other.md");
+    });
+    await tick();
+    expect(editorOf().state.readOnly).toBe(false);
+    await typeAtEnd("!");
+    expect(mineShown()).toBe("別の文書!");
     release();
     await tick(30);
-    if (ime) {
-      // 変換を奪わず、確定してから開く。
+    expect(compare()).toBeNull();
+    expect(editorOf().state.readOnly).toBe(false);
+    await act(async () => {
+      await documentService.save();
+    });
+  });
+
+  it("AC-T-11: 外部の版の読み込みが返らなければあきらめて理由を出し、入力できる状態に戻す。遅れた応答では開かない", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const release = await openHeld();
+      await until(() => editorOf().state.readOnly, "読み取り専用");
+      await act(() => vi.advanceTimersByTimeAsync(COMPARE_TIMEOUT));
+      await until(() => host.textContent?.includes("差分を開けませんでした") ?? false, "開けなかった理由");
+      expect(editorOf().state.readOnly).toBe(false);
+      expect(conflictBanner()).not.toBeNull();
+      await typeAtEnd("!");
+      expect(mineShown()).toBe(`${MINE}!`);
+      release();
+      await tick(30);
       expect(compare()).toBeNull();
-      await act(async () => {
-        view.contentDOM.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "追記" }));
-      });
+      expect(editorOf().state.readOnly).toBe(false);
+    } finally {
+      vi.useRealTimers();
     }
-    await until(() => hunkStates().length > 0, "比べる画面");
-    expect(mineShown().endsWith("追記")).toBe(true);
-    expect(compare()!.textContent).toContain("追記");
-    expect(live()).toEqual([mineShown()]);
   });
 
   it("AC-T-11: 比べる画面が出るまでに原稿が進んだら、今の原稿で開き直し、控えもそろえる", async () => {
