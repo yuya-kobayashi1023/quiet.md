@@ -302,6 +302,9 @@ mtime + size + content hashで競合判定する。
 hashは最後に読み書きした内容のものをメモリに保持し、ディスク側はwatcherイベント時にだけ再計算する
 （Box Drive等のオンデマンド同期で、保存のたびに全体ダウンロードが走るのを避けるため）。
 
+AUTO-080 で変えた範囲: 保存でも、置換の直前に原本を読み直して hash を計算する（外部の変更・削除を上書きしないため）。
+保存時の一致の判定は content hash だけで行い、mtime・size は版の情報として持つ。保証の範囲は `domain/file-lifecycle.md` §5。
+
 ## U-029 ショートカット表記とView切替shortcut
 
 [DECIDED: U-029]
