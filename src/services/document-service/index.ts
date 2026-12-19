@@ -35,6 +35,7 @@ import {
   type DiskCheck,
   type FlowKey,
   type SaveFlow,
+  type UnseenBody,
 } from "@/domain/document/save-flow";
 import { Store } from "@/services/store";
 
@@ -118,6 +119,8 @@ export const UNVERIFIED_MESSAGE = "保存したあと、ファイルの今の内
 /** 保存のあと、応答が返る前に外で書き戻されたときの banner の文言。 */
 export const WRITTEN_BACK_MESSAGE = "保存したあと、ファイルが外で変更されました。差分を見て、残す内容を選んでください。";
 
+const NOT_KEPT_MESSAGE = "ファイルの今の内容を退避できないため、上書きしませんでした。";
+
 /** B 以降に外で変わったときの見出しと banner の文言（ADR-038 §3）。 */
 export const CONFLICT_CHANGED_MESSAGE = "ファイルが外で再び変更されました。もう一度選んでください。";
 
@@ -189,6 +192,11 @@ export class DocumentService {
    */
   private flow: SaveFlow = IDLE;
   private ops = 0;
+  /**
+   * 書けたが画面に出ていない本文（不変条件は save-flow.ts）。生まれるのは書けた応答の 1 か所、
+   * 消すのは画面に出したとき（publishWritten の reveal）と控えに残したとき（keepUnseen）だけ。
+   */
+  private unseen: UnseenBody | null = null;
   /**
    * 開いている途中の open() ごとの、読み込み中にその文書へ最後に届いた通知（変更の版・削除）。
    * 読んだ版と違えば、公開する前に読み直す。ほかのファイルの通知や、同じ文書を続けて開いた別の open() の
@@ -398,6 +406,26 @@ export class DocumentService {
   }
 
   /**
+   * 画面に出ていない書けた本文を `discarded/` に残し、live を今の本文へ戻す。queueRecovery の中から呼ぶ。
+   * 残せなければ持ち続けて次の周期でやり直し、false を返す（呼び出し元は競合を終えない）。
+   */
+  private async keepUnseen(): Promise<boolean> {
+    const { unseen } = this;
+    // 決着するまでは、これから画面に出るかもしれない。
+    if (!unseen || isUnsettled(this.flow)) return true;
+    try {
+      await this.writeSnapshot(unseen.path, unseen.content, unseen.base);
+      await native.discardRecoverySnapshot(unseen.path);
+      this.unseen = null;
+    } catch {
+      this.recoveryWarning?.(RECOVERY_WARNING);
+      this.scheduleRecovery();
+    }
+    await this.writeLatest(unseen.path);
+    return !this.unseen;
+  }
+
+  /**
    * 復元した本文は、選ぶまでディスクへ書かない代わりに、文書を離れても snapshot に残す。
    * 次に開いたときにもう一度出す（ADR-035）。残せなければ離れない。
    */
@@ -485,6 +513,7 @@ export class DocumentService {
         return this.session === session;
       };
       if (!unchanged()) return false;
+      if (!(await this.keepUnseen())) throw new NativeError("IO_ERROR");
       await this.writeSnapshot(session.path, session.text, session.revision);
       if (!unchanged()) return false;
       let committed = false;
@@ -635,7 +664,8 @@ export class DocumentService {
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
         void this.queueRecovery(async () => {
-          if (this.session === session) {
+          if (this.unseen) await this.keepUnseen();
+          else if (this.session === session) {
             await this.writeSnapshot(session.path, session.text, session.revision);
           }
         }).catch(() => {
@@ -689,6 +719,13 @@ export class DocumentService {
     const run = async () => {
       if (this.renaming) await this.renaming.catch(() => {});
       if (backup) {
+        // 画面に出ていない書けた本文を控えに残せないうちは、競合を終えない。
+        if (this.unseen && !(await this.queueRecovery(() => this.keepUnseen()))) {
+          if (this.session?.saveState === "conflict") {
+            this.patchSession({ problem: { kind: "conflict", message: NOT_KEPT_MESSAGE } });
+          }
+          return;
+        }
         // 退避した版を上書きできるのは、選択時の競合に対する今回の保存だけ。
         this.syncPendingEdit(false);
         if (this.session !== backup.session) return;
@@ -744,11 +781,14 @@ export class DocumentService {
         ...(resolution?.keepExternal ? { keepExternal: true } : {}),
       });
       this.flow = answerWrite(this.flow, key, written);
+      if (resolution?.content != null) this.unseen = { path: key.path, content, base: session.revision };
       await this.publishWritten(key, written, await this.checkDisk(key, written), resolution?.show);
     } catch (raw) {
       await this.publishFailure(key, raw instanceof NativeError ? raw : new NativeError("IO_ERROR"), resolution);
     } finally {
       this.flow = finishWrite(this.flow, key);
+      // どの決着を通っても、画面に出なかった本文はここで控えに残す。
+      if (this.unseen) await this.queueRecovery(() => this.keepUnseen());
     }
   }
 
@@ -815,6 +855,7 @@ export class DocumentService {
       if (!write.composed) return;
       this.store.set((prev) => ({ ...prev, deciding: false }));
       if (result.text !== write.content) return;
+      this.unseen = null;
       try {
         show?.(write.content);
       } catch {
@@ -856,7 +897,7 @@ export class DocumentService {
       }[result.why];
       this.store.set((prev) => ({
         ...prev,
-        incoming: result.incoming ? { revision: result.incoming } : prev.incoming,
+        incoming: { revision: result.incoming },
         session: {
           ...current,
           text: result.text,
@@ -866,15 +907,7 @@ export class DocumentService {
       }));
     }
     reveal();
-    const { orphan } = result;
-    await this.queueRecovery(async () => {
-      if (orphan != null) {
-        await this.writeSnapshot(key.path, orphan, current.revision)
-          .then(() => native.discardRecoverySnapshot(key.path))
-          .catch(() => this.recoveryWarning?.(RECOVERY_WARNING));
-      }
-      await this.writeLatest(key.path);
-    });
+    await this.queueRecovery(() => this.writeLatest(key.path));
   }
 
   /** 書けなかった（または書けたか分からない）。原本の今の版を知らせ、本文を控えに残す。 */
@@ -1095,7 +1128,7 @@ export class DocumentService {
         this.patchSession({
           problem: {
             kind: "conflict",
-            message: "ファイルの今の内容を退避できないため、上書きしませんでした。",
+            message: NOT_KEPT_MESSAGE,
           },
         });
         return;

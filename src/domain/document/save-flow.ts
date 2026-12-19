@@ -16,6 +16,9 @@
  * - preparing / writing / verifying は未確定（`isUnsettled`）。この間は文書を離れられず、今の本文を捨てる許可も確定しない
  * - 未確定のあいだに届いた通知は、書込の前に起きたのか後に起きたのか区別できない。どの版の通知でも捨てずに覚え
  *   （`noteNotice`）、書けたあとディスクに聞く（「知っている版だから無視」を未確定のあいだは決してしない）
+ * - 不変条件: 書けたが画面に出ていない本文（`UnseenBody`）は、画面に出すか控えに残すまで捨てない。書けたときに生まれ、
+ *   消えるのはその 2 つだけ。どの決着（保存済み・競合・削除・例外）を通ったかには依存しない。残っているあいだは
+ *   競合を終えられない
  * - failed は書込が断られたあと。画面に出ていない本文は無いので、今の本文を捨ててよい。知らせる版を調べている
  *   あいだの通知は、調べた結果より新しいので覚える
  * - 応答と通知は、パス・読込世代（loadId）・操作 ID で照合する。合わなければ状態を変えない
@@ -23,6 +26,13 @@
  * 純粋（IO も時計も持たない）。IO は document-service が行う。
  */
 import type { DiskRevision, DocumentSession } from "./types";
+
+/** 書けたが、まだ画面にも控えにも無い本文。原本にあっても、次の外部変更で消えうるので数えない。 */
+export interface UnseenBody {
+  path: string;
+  content: string;
+  base: DiskRevision | null;
+}
 
 /** 照合の鍵。同じ文書でも、読み直したあと・別の操作の応答は別物。 */
 export interface FlowKey {
@@ -177,21 +187,15 @@ export type Settlement =
    * 原本が消えた・外で変わった・確かめられない・書いた本文を画面に出せない。保存済みにしない。
    * `why` は競合の理由、`incoming` は知らせる外部の版。
    */
-  | { kind: "missing"; text: string; orphan: string | null }
+  | { kind: "missing"; text: string }
   | {
       kind: "conflict";
       why: "shown" | "changed" | "unknown" | "edited";
       text: string;
-      incoming: DiskRevision | null;
-      orphan: string | null;
+      incoming: DiskRevision;
     };
 
-/**
- * 書けた本文をどう画面に移すかを決める。
- *
- * `orphan` は、書けたのに画面に出さない本文（部分決定の途中に追記があった）。今は原本にあっても、あとで外から
- * 上書きされうる。捨てずに退避する。
- */
+/** 書けた本文をどう画面に移すかを決める。`text` が書いた本文でなければ、書いた本文は未表示のまま残る（UnseenBody）。 */
 export function settleWrite(
   write: PendingWrite,
   written: DiskRevision,
@@ -199,22 +203,18 @@ export function settleWrite(
   check: DiskCheck,
 ): Settlement {
   const edited = session.text !== write.shown;
-  const unshown = write.composed && edited;
   const text = write.composed && !edited ? write.content : session.text;
-  if (session.saveState === "missing") {
-    return { kind: "missing", text, orphan: unshown ? write.content : null };
-  }
+  if (session.saveState === "missing") return { kind: "missing", text };
   if (check.kind !== "same") {
     return {
       kind: "conflict",
       why: session.saveState === "conflict" ? "shown" : check.kind,
       text,
       incoming: check.revision,
-      orphan: unshown ? write.content : null,
     };
   }
-  if (session.saveState === "conflict") return { kind: "conflict", why: "shown", text, incoming: null, orphan: null };
+  if (session.saveState === "conflict") return { kind: "conflict", why: "shown", text, incoming: written };
   // 組み立てた本文が原本にあり、画面には決める前の本文への追記がある。どちらかを黙って選ばない。
-  if (unshown) return { kind: "conflict", why: "edited", text, incoming: written, orphan: write.content };
+  if (write.composed && edited) return { kind: "conflict", why: "edited", text, incoming: written };
   return { kind: "saved", text, edited };
 }

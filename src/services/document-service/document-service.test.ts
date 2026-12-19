@@ -998,6 +998,48 @@ describe("DocumentService", () => {
     },
   );
 
+  /** PR #117 の 42db480 への独立レビュー P1。C → B と戻るので書込は成功し、照合も一致するが、競合の表示は残る。 */
+  it.each([false, true])(
+    "書込の直前に追記と外部の B → C → B が重なっても、書けた M を控えに残し、あとの外部変更 D で失わない（控えの失敗 %s）",
+    async (keepFails) => {
+      const { service, compare } = await openCompare();
+      const path = "/notes/a.md";
+      const real = native.saveDocument;
+      const realDiscard = native.discardRecoverySnapshot;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        service.edit("追記");
+        for (const content of ["C", compare.theirs]) {
+          vi.setSystemTime(Date.now() + 1000);
+          await change(service, path, content);
+        }
+        const written = await real(input);
+        // 先の退避（決める前の本文）は済んでいる。次の退避が M のもの。
+        if (keepFails) vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValue(new native.NativeError("IO_ERROR"));
+        return written;
+      });
+      await service.decideConflict(compare.revision, { content: "M" });
+      expect((await native.readDocument(path)).content).toBe("M");
+      expect(service.session).toMatchObject({ text: "追記", saveState: "conflict" });
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["追記"]);
+      vi.setSystemTime(Date.now() + 1000);
+      await change(service, path, "D");
+      if (keepFails) {
+        // 残せないうちは、上書き・再読込・破棄のどれでも競合を終えない。
+        await service.keepMine();
+        await service.reloadFromDisk().catch(() => {});
+        expect(await service.close(service.session!)).toBe(false);
+        expect(service.session).toMatchObject({ text: "追記", saveState: "conflict" });
+        expect((await native.readDocument(path)).content).toBe("D");
+        vi.spyOn(native, "discardRecoverySnapshot").mockImplementation(realDiscard);
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      expect(recoveryState().discarded.map((r) => r.content)).toEqual([compare.mine, "M"]);
+      expect(recoveryState().live.map((r) => r.content)).toEqual(["追記"]);
+      await service.keepMine();
+      expect(service.session?.saveState).toBe("clean");
+    },
+  );
+
   it("読み直しが重なり、あとの読み直しが失敗したら、先の通知も失敗として返す（古い内容の警告を消さない）", async () => {
     const service = new DocumentService();
     await service.open("/notes/a.md");

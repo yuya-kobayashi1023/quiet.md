@@ -5,6 +5,7 @@
  * - Preview のチェックボックスから本文の `[ ]` を反転（AC 済みの既存挙動）
  * - TOC の見出しへ移動
  * - Search All の結果の位置を選択
+ * - 本文の相対リンクの行き先
  *
  * どれも「押した・貼った」後に呼ばれ、もともと非同期で済む。App は呼ぶときに読み込む。
  */
@@ -21,6 +22,8 @@ import { HEADING_MARGIN } from "@/features/toc/use-active-heading";
 import * as native from "@/services/native-bridge";
 import type { ViewMode } from "@/services/settings-service";
 import type { ShowToast } from "@/ui/components/Banner";
+
+export { relativeNoteTarget } from "@/domain/document/note-path";
 
 /**
  * File を base64 にする。`btoa` に大きな文字列を組んで渡すと数 MB で stack を食うので、

@@ -37,6 +37,8 @@
  * - I3 食い違わない: Editor（App と同じ規則で模擬する）と画面の本文が同じ（毎手と、入力する瞬間に、時間を進めずに確かめる）。
  *   時間を進めたあと、clean でも recovered でもなく、画面の本文が利用者の書いたまだ確かめていない本文なら live の控えも同じ（控えの書き込みに失敗したあとは、
  *   次に時間を進めて書き直せるまで除く。失敗は持続 banner で伝わる）
+ * - I7 書けたが画面に出ていない本文を捨てない: 部分決定が書けたら、画面に出るか控え（live・discarded）に残る。
+ *   原本にあるだけでは数えない（次の外部変更で消える）。控えの書き込みに失敗したあとは、残せるまで競合・削除を終えない
  * - I4 決定は例外を外へ出さない
  * - I6 先に始めた open が、あとから開いた文書の表示を切り替えない
  * - I5 比べる画面からの決定は、開いたときの外部の版 B に対してだけ書く（履歴に残す保存の照合先が B）
@@ -54,7 +56,6 @@ import {
   externalDelete,
   externalRename,
   externalWrite,
-  fallbackKeptExternals,
   recoveryState,
   resetFallback,
   setFallbackDelay,
@@ -241,6 +242,8 @@ async function walk(
   // 失敗したら出し、成功したら消す（G-025）。
   let warned = false;
   let snapshotFailed = false;
+  // 退避（控えの書き込みか discarded への移動）に失敗した。時間を進めてやり直せるまで。
+  let keepFailed = false;
   // 時間を進めているあいだに入力した。その入力の控えは次の周期で書かれる。
   let fresh = false;
   let unique = 0;
@@ -255,8 +258,11 @@ async function walk(
   let prevDisk: string | null = await diskOf(PATH);
   // 文書を開いたときにサービスが読んだ原本。
   let openedDisk: string | null = null;
-  // 部分決定で書けたのに、画面に出る前に追記された本文。利用者が決めた本文なので、追記とは別に守る。
-  let unshown: string | null = null;
+  // 部分決定で書けたのに、まだ画面に出ていない本文。利用者が決めた本文なので、追記とは別に守る。
+  let unseen: string | null = null;
+  // 書こうとしている部分決定。追記があっても（partial は追記に譲る）、書けたら未表示の本文として守る。
+  let decidedBody: string | null = null;
+  let unseenKept = false;
   let broken: string | null = null;
 
   /** 外部の通知を起こす。原本が無いなどで何も起きなかったら false（網羅に数えない）。 */
@@ -346,7 +352,6 @@ async function walk(
   };
   const type = () => {
     if (service.session?.path !== PATH) return false;
-    if (partial != null && mustKeep === partial && service.session.text !== partial) unshown = partial;
     // 利用者は画面に見えている本文に足す。決着した本文と Editor が食い違っているあいだに入力できたら、
     // その入力は決着した本文を上書きする（PR #117 の f198554 への独立レビュー P1）。
     if (editor !== service.session.text) broken ??= "I3 決着した本文と食い違う Editor に入力できた";
@@ -423,6 +428,7 @@ async function walk(
           reached.add(`hook ${api} before failBefore`);
           fired.failures.add(`${api} before`);
           if (api === "writeRecoverySnapshot") snapshotFailed = true;
+          if (api === "writeRecoverySnapshot" || api === "discardRecoverySnapshot") keepFailed = true;
           throw new native.NativeError("IO_ERROR");
         }
         await runHook(h, api, n);
@@ -442,6 +448,10 @@ async function walk(
         // 部分決定の結果が原本に書けて、成功を返したら、それが利用者の本文になる。書けなかった・成功を返さなかった
         // 選択は選び直せばよい（材料の自分の本文は画面と控えに、外部の版 B は履歴に残っている）。
         if (partial != null && content === partial && !after.some((h) => h.action === "failAfter")) mustKeep = partial;
+        if (content === decidedBody && !after.some((h) => h.action === "failAfter")) {
+          unseen = decidedBody;
+          unseenKept = false;
+        }
         // 書けて、応答までにディスクを変える通知が割り込まず、成功を返したなら、確かめて保存できた。
         // 通知の無い上書きはサービスが知りようがないので、書けた時点で保存できたとみなす。
         const disturbed = after.some((h) => h.action !== "silent" && h.action !== "other" && !(USERS as readonly string[]).includes(h.action));
@@ -452,6 +462,7 @@ async function walk(
           trace.push(`  hook ${api}#${n} failAfter（実際には済んだ）`);
           reached.add(`hook ${api} after failAfter`);
           fired.failures.add(`${api} after`);
+          if (api === "writeRecoverySnapshot" || api === "discardRecoverySnapshot") keepFailed = true;
           throw new native.NativeError("IO_ERROR");
         }
         await runHook(h, api, n);
@@ -508,9 +519,15 @@ async function walk(
     ) {
       return "I1 本文を失った";
     }
-    const kept = fallbackKeptExternals().map((s) => s.content);
-    if (unshown != null && ![disk, session?.text, ...live, ...discarded, ...kept].includes(unshown)) {
-      return "I1 決めて書けた本文を、画面に出す前に失った";
+    if (unseen != null) {
+      const found = live.includes(unseen) || discarded.includes(unseen);
+      unseenKept ||= discarded.includes(unseen);
+      if (unseenKept && !found) return "I7 書けたが画面に出ていない本文を、残したあとで失った";
+      if (!found && !keepFailed) return "I7 書けたが画面に出ていない本文が、画面にも控えにも無い";
+      // 残せなかった。次の周期でやり直せるよう、文書は競合か削除のまま開いている。
+      if (!found && (session?.path !== PATH || (session.saveState !== "conflict" && session.saveState !== "missing"))) {
+        return "I7 書けたが画面に出ていない本文を残せないまま、競合を終えた";
+      }
     }
     if (session?.path === PATH && session.saveState === "clean" && !silent && !warned && disk !== session.text) return "I2 確かめていないのに保存済み";
     if (session && editor !== session.text) return "I3 Editor と画面の本文が食い違う";
@@ -569,6 +586,7 @@ async function walk(
           break;
         case "tick":
           snapshotFailed = false;
+          keepFailed = false;
           fresh = false;
           await vi.advanceTimersByTimeAsync(5000);
           afterTick = !snapshotFailed && !fresh;
@@ -587,6 +605,7 @@ async function walk(
           snapshotFailed = false;
           fresh = false;
           partial = op === "decidePartial" ? `${compare.mine}\n部分${++unique}` : null;
+          decidedBody = partial;
           const decision = op === "decideMine" ? "mine" : op === "decideTheirs" ? "theirs" : { content: partial! };
           deciding = compare.revision;
           let decided;
@@ -596,6 +615,7 @@ async function walk(
               editor = content;
               // 画面に出た。ここからは「書けたのに出していない本文」ではない。
               partial = null;
+              unseen = null;
             });
           } catch (error) {
             trace.push(`  threw ${String(error)}`);
@@ -604,6 +624,7 @@ async function walk(
             deciding = null;
             compare = null;
             partial = null;
+            decidedBody = null;
           }
           trace.push(`  decided ${JSON.stringify(decided)}`);
           reached.add(`decide ${op} ${decided.outcome}`);
@@ -660,6 +681,8 @@ async function walk(
           watch();
           editor = null;
           if (mustKeep != null && !stored.has(mustKeep)) mustKeep = null;
+          // 残せないまま落ちた。メモリにしか無かった。
+          if (!unseenKept) unseen = null;
           await open();
           break;
         }
@@ -800,6 +823,41 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
       return super.handleExternalChange(path, revision);
     }
   }
+  it("部分決定を書く直前に、追記・外部の通知を 3 つまで続け、あとで外から上書きし、控えの失敗を重ねても、書けた本文を捨てない", async () => {
+    reached.clear();
+    const failures: string[] = [];
+    const ops: Op[] = ["edit", "notice:change", "tick", "compare", "decidePartial", "notice:change", "tick", "keepMine", "notice:change", "tick"];
+    const clean = await run("部分決定", { ops: ops.slice(0, 5), hooks: [] });
+    const keeps = (["writeRecoverySnapshot", "discardRecoverySnapshot"] as const).flatMap((api) =>
+      [0, 1, 2].flatMap((more) => {
+        const nth = reachedCalls(clean, api) + more - 1;
+        return [{ api, nth, phase: "before", action: "failBefore" }, { api, nth, phase: "after", action: "failAfter" }] satisfies Hook[];
+      }),
+    );
+    const before = ["edit", "change", "writeBack", "same", "remove", "confirm"] as const;
+    const at = (action: HookAction): Hook => ({ api: "saveDocument", nth: 0, phase: "before", action });
+    for (const a of before) for (const b of before) for (const c of before) for (const fail of [null, ...keeps]) {
+      const { broken } = await run("部分決定", { ops, hooks: [at(a), at(b), at(c), ...(fail ? [fail] : [])] });
+      if (broken) failures.push(broken);
+    }
+    expect(failures.slice(0, 3).join("\n\n")).toBe("");
+    expect(before.filter((x) => x !== "confirm" && !reached.has(`hook saveDocument before ${x}`))).toEqual([]);
+  }, 60_000);
+
+  /** 外で変わって元に戻ったとき、書けた本文を控えに残し忘れる誤り（42db480 まで）。 */
+  class ForgetsUnseen extends DocumentService {
+    constructor() {
+      super();
+      Object.defineProperty(this, "unseen", { get: () => null, set: () => {} });
+    }
+  }
+  it("モデルが見逃さない: 書けたが画面に出ていない本文を残し忘れる誤りを、原本にまだあるうちに検出する", async () => {
+    const hooks = (["edit", "change", "writeBack"] as const).map((action): Hook => ({ api: "saveDocument", nth: 0, phase: "before", action }));
+    const scenario: Scenario = { ops: ["edit", "notice:change", "compare", "decidePartial"], hooks };
+    expect((await run("残し忘れる", scenario, () => new ForgetsUnseen())).broken).toMatch(/^I7/);
+    expect((await run("残す", scenario)).broken).toBe(null);
+  });
+
   /** Editor への反映を、控えの片付けが済むまで遅らせる誤り（f198554 まで）。 */
   class ShowsLate extends DocumentService {
     override async decideConflict(...[b, decision, show]: Parameters<DocumentService["decideConflict"]>) {

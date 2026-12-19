@@ -48,7 +48,6 @@ import {
   countWords,
   derivedStatsDelayMs,
 } from "@/domain/document/edit-performance";
-import { relativeNoteTarget } from "@/domain/document/note-path";
 import {
   filenameWithExtension,
   type DocumentSummary,
@@ -809,15 +808,17 @@ export function App() {
   }, [openPath, showToast]);
 
   const openRelative = useCallback((href: string) => {
-    const path = relativeNoteTarget(baseDir, href);
-    const target = workspace.snapshot?.documents.find((d) => d.path === path);
-    if (target) void openDocument(target);
-    else {
-      showToast({
-        urgency: "action_required",
-        message: "リンク先のノートがワークスペースに見つかりません",
-      });
-    }
+    const open = (path: string | null) => {
+      const target = workspace.snapshot?.documents.find((d) => d.path === path);
+      if (target) void openDocument(target);
+      else {
+        showToast({
+          urgency: "action_required",
+          message: "リンク先のノートがワークスペースに見つかりません",
+        });
+      }
+    };
+    loadDeferredEditing().then((m) => open(m.relativeNoteTarget(baseDir, href)), () => open(null));
   }, [baseDir, workspace.snapshot, openDocument, showToast]);
   const live = settings.viewMode === "write" && settings.editMode === "live";
   const liveOptions = useMemo(() => live ? { baseDir, openDocument: openRelative, openTable: setTable } : undefined,
