@@ -3,7 +3,7 @@
  * acceptance-criteria.md L-6 / N-1 / N-2 / N-5 / N-6 / N-7。
  */
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, pauseClock, test } from "./fixtures";
 
 interface FallbackRevealCall {
   command: "reveal_in_file_manager" | "reveal_path";
@@ -69,6 +69,7 @@ test("AC-N-7: ノート・Recent・Workspace 履歴の右クリック「パス�
   page,
   context,
 }) => {
+  await pauseClock(page);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const readClipboard = () => page.evaluate(() => navigator.clipboard.readText());
 
@@ -107,6 +108,7 @@ test("AC-N-6: 右クリック「複製」で同じフォルダに新しい行が
   app,
   page,
 }) => {
+  await pauseClock(page);
   // ルート直下の複製
   await app.noteRow("scratch.md").click({ button: "right" });
   await page.locator(".context-menu").getByRole("menuitem", { name: "複製", exact: true }).click();

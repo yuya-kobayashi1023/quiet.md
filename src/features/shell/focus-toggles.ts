@@ -19,8 +19,9 @@ export const FOCUS_TOGGLES: Record<FocusToggle, { label: string; shortcut: strin
  * フォーカス・タイプライター・集中表示の切替フィードバック（ADR-036 方針 2）。
  *
  * Toast は使わず、支援技術へは `.sr-only` で伝える。
- * Read モード中やノート未選択など本文の見た目が即座に変わらないときに限り、
- * Status bar 端へ約 2 秒の小さな文字を添える。
+ * 本文の見た目が即座に変わらないときに限り、Status bar 端へ約 2 秒の小さな文字を添える。
+ * Read モード中とノート未選択のほか、タイプライターモードは次の入力まで本文が動かないので
+ * Write / Split でも添える（#107）。
  */
 export function focusToggleFeedback(
   key: FocusToggle,
@@ -31,7 +32,8 @@ export function focusToggleFeedback(
   const { label } = FOCUS_TOGGLES[key];
   const state = next ? "オン" : "オフ";
   const srMessage = `${label}を${state}にしました`;
-  const noVisibleBodyChange = key !== "zenMode" && (viewMode === "read" || !hasDocument);
+  const noVisibleBodyChange =
+    key === "typewriterMode" || (key === "focusMode" && (viewMode === "read" || !hasDocument));
   return noVisibleBodyChange ? [srMessage, `${label} ${state}`] : [srMessage];
 }
 

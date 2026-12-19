@@ -939,7 +939,8 @@ exceptions.forEach((e, i) => {
 //   - showToast(...) はオブジェクトリテラル 1 引数かつ静的文字列の urgency を必須とする
 //   - direct_response_exception は固定 2 箇所の許可リスト（PrintSheet.tsx の notifyPdfDone・AppCommandPalette.tsx の showReadingTime）に限定する
 //   - info_only / legacy_info_only の Toast は全面禁止とし、scripts/notification-exceptions.json は空配列 [] のまま維持する
-//   - action_required（actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
+//   - data_risk_supplement は固定 2 箇所の許可リスト（App.tsx の handleProblem・use-document-close.tsx の closeDocument）に限定する
+//   - action_required（押せる actions なし）は catch 節・エラーハンドラ・前提ガード以外の通常完了経路に置かせない
 //   - 許可一覧外ファイルでの role="alert" / role="status" / aria-live / <dialog> の新設を禁止する
 {
   const NOTIFICATION_EXCEPTIONS_FILE = 'scripts/notification-exceptions.json';
@@ -960,7 +961,18 @@ exceptions.forEach((e, i) => {
     { file: 'src/features/preview/PrintSheet.tsx', owner: 'notifyPdfDone' },
     { file: 'src/app/AppCommandPalette.tsx', owner: 'showReadingTime' },
   ];
-  const usedDirectResponses = new Set();
+  // 「知らせるだけ」の Toast を別の urgency で戻せないよう、バナーの補足も固定の許可リストにする（#107）。
+  const DATA_RISK_ALLOWLIST = [
+    { file: 'src/app/App.tsx', owner: 'handleProblem' },
+    { file: 'src/features/shell/use-document-close.tsx', owner: 'closeDocument' },
+  ];
+  const usedAllowances = new Set();
+  // 許可リストの各項目は 1 回だけ使える。
+  const takeAllowance = (list, file, owner) => {
+    const entry = list.find((e) => !usedAllowances.has(e) && e.file === file && e.owner === owner);
+    if (entry) usedAllowances.add(entry);
+    return entry != null;
+  };
 
   const NOTIFICATION_UI_ALLOWLIST = new Set([
     'src/ui/components/Banner.tsx',
@@ -1000,6 +1012,50 @@ exceptions.forEach((e, i) => {
     node && (node.type === 'Literal' || node.type === 'StringLiteral') && typeof node.value === 'string'
       ? node.value
       : null;
+
+  // 文字列に畳める式（リテラル・連結・テンプレート・同じファイルの const）の値。決められなければ null。
+  const foldString = (node, consts, depth = 0) => {
+    const n = unwrapExpr(node);
+    if (!n || depth > 20) return null;
+    const fold = (x) => foldString(x, consts, depth + 1);
+    if (n.type === 'Literal' || n.type === 'StringLiteral') return typeof n.value === 'string' ? n.value : null;
+    if (n.type === 'Identifier') return consts.has(n.name) ? fold(consts.get(n.name)) : null;
+    if (n.type === 'BinaryExpression' && n.operator === '+') {
+      const [l, r] = [fold(n.left), fold(n.right)];
+      return l != null && r != null ? l + r : null;
+    }
+    if (n.type === 'TemplateLiteral') {
+      const parts = n.expressions.map(fold);
+      if (parts.includes(null)) return null;
+      return n.quasis.map((q, i) => q.value.cooked + (parts[i] ?? '')).join('');
+    }
+    return null;
+  };
+
+  // 押せる操作か。ラベルの無いもの・何もしない onClick は「actions あり」と数えない。
+  const isEmptyHandler = (node) => {
+    const n = unwrapExpr(node);
+    if (!n || isNullishLiteral(n)) return true;
+    if (![...FUNCTIONS, 'FunctionDeclaration'].includes(n.type)) return false;
+    const isNoValue = (x) => {
+      const v = unwrapExpr(x);
+      return !v || v.type === 'Literal' || isNullishLiteral(v) ||
+        (v.type === 'UnaryExpression' && v.operator === 'void' && isNoValue(v.argument));
+    };
+    if (n.body.type !== 'BlockStatement') return isNoValue(n.body);
+    return n.body.body.every((s) =>
+      s.type === 'EmptyStatement' ||
+      (s.type === 'ReturnStatement' && isNoValue(s.argument)) ||
+      (s.type === 'ExpressionStatement' && isNoValue(s.expression)));
+  };
+  const isUsableAction = (node) => {
+    const n = unwrapExpr(node);
+    if (n?.type !== 'ObjectExpression') return false;
+    const label = unwrapExpr(propOf(n, 'label'));
+    if (!label || isNullishLiteral(label)) return false;
+    const text = foldString(label, new Map());
+    return !(text != null && text.trim() === '') && !isEmptyHandler(propOf(n, 'onClick'));
+  };
 
   const enclosingOwnerName = (ancestors) => {
     for (let i = ancestors.length - 1; i >= 0; i--) {
@@ -1088,12 +1144,20 @@ exceptions.forEach((e, i) => {
     }
   };
 
-  const memberName = (m) => (m.computed ? keyName(m.property) : m.property?.name);
+  // 計算したキー（deps["show" + "Toast"]）も畳んで名前にする。constStrings は走査中のファイルのもの。
+  let constStrings = new Map();
+  const memberName = (m) => (m.computed ? foldString(m.property, constStrings) : m.property?.name);
+  const propName = (p) => (p.computed ? foldString(p.key, constStrings) : keyName(p.key));
   const isShowToastRef = (node) => {
     const u = unwrapExpr(node);
     return (u?.type === 'Identifier' && u.name === 'showToast') ||
       (u?.type === 'MemberExpression' && memberName(u) === 'showToast');
   };
+  // メソッド呼び出しで showToast を渡してよい場所（遅延読み込みしたモジュールの関数）。
+  const PASS_TOAST_ALLOWLIST = [
+    { file: 'src/app/App.tsx', method: 'notifyPdfDone' },
+    { file: 'src/app/App.tsx', method: 'savePastedImage' },
+  ];
   const REACT_HOOK_DEP_NAMES = new Set([
     'useCallback',
     'useEffect',
@@ -1197,6 +1261,17 @@ exceptions.forEach((e, i) => {
   for (const file of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
     const { source, program } = parseFile(file);
     const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    constStrings = new Map();
+    const collectConsts = (node) => {
+      if (node.type === 'VariableDeclaration' && node.kind === 'const') {
+        for (const d of node.declarations) if (d.id.type === 'Identifier' && d.init) constStrings.set(d.id.name, d.init);
+      }
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) collectConsts(item); });
+        else if (child?.type) collectConsts(child);
+      }
+    };
+    collectConsts(program);
 
     const walk = (node, ancestors) => {
       if (node.type === 'CallExpression') {
@@ -1219,6 +1294,10 @@ exceptions.forEach((e, i) => {
         // 2) showToast(...) 呼び出しの静的検証（非 null 表明・括弧・型アサーション等も剥がして検査する）
         const isShowToast = isShowToastRef(node.callee);
 
+        // 計算した名前・条件式などで呼び先を決められない形でも、urgency 付きの通知は直接 showToast に書かせる。
+        if (!isShowToast && node.arguments.some((a) => unwrapExpr(a)?.type === 'ObjectExpression' && propOf(unwrapExpr(a), 'urgency'))) {
+          errors.push(`${file}:${lineOf(node)} showToast: urgency 付きの通知は showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
+        }
         if (isShowToast) {
           const [arg, ...rest] = node.arguments;
           if (rest.length > 0 || arg?.type !== 'ObjectExpression') {
@@ -1234,20 +1313,21 @@ exceptions.forEach((e, i) => {
               errors.push(`${file}:${lineOf(node)} showToast: urgency は許可された静的文字列リテラルで書く（ADR-036 §3.2、G-003）`);
             } else if (urgency === 'direct_response_exception') {
               const owner = enclosingOwnerName(ancestors);
-              const idx = DIRECT_RESPONSE_ALLOWLIST.findIndex(
-                (entry, i) => !usedDirectResponses.has(i) && entry.file === file && entry.owner === owner,
-              );
-              if (idx < 0) {
+              if (!takeAllowance(DIRECT_RESPONSE_ALLOWLIST, file, owner)) {
                 errors.push(`${file}:${lineOf(node)} showToast: direct_response_exception は許可された固定 2 箇所のみ（${owner ?? '<無名>'} は未許可。ADR-036 §3.2、G-003）`);
-              } else {
-                usedDirectResponses.add(idx);
+              }
+            } else if (urgency === 'data_risk_supplement') {
+              const owner = enclosingOwnerName(ancestors);
+              if (!takeAllowance(DATA_RISK_ALLOWLIST, file, owner)) {
+                errors.push(`${file}:${lineOf(node)} showToast: data_risk_supplement は許可された固定 2 箇所のみ（${owner ?? '<無名>'} は未許可。ADR-036 §3.2、G-003）`);
               }
             } else if (urgency === 'action_required') {
               const actionsNode = propOf(arg, 'actions');
               const hasActions =
-                actionsNode?.type === 'ArrayExpression' && actionsNode.elements.length > 0;
+                actionsNode?.type === 'ArrayExpression' && actionsNode.elements.length > 0 &&
+                actionsNode.elements.every(isUsableAction);
               if (!hasActions && !isErrorOrGuardContext(ancestors)) {
-                errors.push(`${file}:${lineOf(node)} showToast: actions の無い action_required を通常完了経路に置けない（ADR-036 §3.2、G-003）`);
+                errors.push(`${file}:${lineOf(node)} showToast: 押せる actions の無い action_required を通常完了経路に置けない（ADR-036 §3.2、G-003）`);
               }
             }
           }
@@ -1284,6 +1364,17 @@ exceptions.forEach((e, i) => {
         ) {
           errors.push(`${file}:${lineOf(node)} showToast.${memberName(callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
         }
+        // Reflect.apply(deps.showToast, …)・fn.call.call(showToast, …)・.then(showToast) など。
+        // 受け取る側の引数を showToast と名付けて検査できる、名前付き関数への直接の受け渡しだけを許す。
+        const passesToast = node.arguments.some((a) => isShowToastRef(a.type === 'SpreadElement' ? a.argument : a));
+        if (passesToast && (callee?.type !== 'Identifier' || ['apply', 'call', 'bind'].includes(callee.name)) &&
+          !PASS_TOAST_ALLOWLIST.some((e) => e.file === file && e.method === memberName(callee))) {
+          errors.push(`${file}:${lineOf(node)} showToast: メソッドや Reflect へ渡して間接に呼べない（ADR-036 §3.2、G-003）`);
+        }
+        // Reflect.get(deps, "showToast") のように名前を文字列で渡して取り出す形。
+        if (node.arguments.some((a) => foldString(a, constStrings) === 'showToast')) {
+          errors.push(`${file}:${lineOf(node)} showToast: 名前を文字列で渡して取り出せない（ADR-036 §3.2、G-003）`);
+        }
         if (callee?.type === 'Identifier' && callee.name === 'setToast') {
           const [arg] = node.arguments;
           const closes = node.arguments.length === 1 && unwrapExpr(arg)?.type === 'Literal' && unwrapExpr(arg).value === null;
@@ -1315,7 +1406,7 @@ exceptions.forEach((e, i) => {
       }
       if (node.type === 'ObjectPattern') {
         for (const p of node.properties ?? []) {
-          if (p.type !== 'Property' || keyName(p.key) !== 'showToast') continue;
+          if (p.type !== 'Property' || propName(p) !== 'showToast') continue;
           const value = p.value?.type === 'AssignmentPattern' ? p.value.left : p.value;
           if (!(value?.type === 'Identifier' && value.name === 'showToast')) {
             errors.push(`${file}:${lineOf(p)} showToast: 分割代入で別名にできない（ADR-036 §3.2、G-003）`);
@@ -1327,7 +1418,7 @@ exceptions.forEach((e, i) => {
         errors.push(`${file}:${lineOf(node)} showToast: 別の変数・プロパティへ代入して別名にできない（ADR-036 §3.2、G-003）`);
       }
       if (node.type === 'Property' && parent?.type === 'ObjectExpression' && isShowToastRef(node.value) &&
-        keyName(node.key) !== 'showToast') {
+        propName(node) !== 'showToast') {
         errors.push(`${file}:${lineOf(node)} showToast: 別のキー名のプロパティに入れて別名にできない（ADR-036 §3.2、G-003）`);
       }
       if (node.type === 'ArrayExpression' && !isReactDepsArray(node, parent) &&
@@ -1365,18 +1456,42 @@ exceptions.forEach((e, i) => {
 
 // 10. ブラウザ E2E の決定論性と差分計算の Worker 退避（G-005、AC-T-13）
 //   - e2e/ では壁時計・固定時間タイマー（waitForTimeout / performance.now / Date.now / setInterval / setTimeout）を禁じる
+//   - 約 2 秒で消える静かな通知（srStatus / statusCue）は、同じテストで先に時計を止めてから確かめる（#107）
+//   - toHaveCount の timeout を延ばして、消えるのを実時間で待たない
 //   - src/ の本体コード（*.test.ts(x) を除く）は、重い差分関数（computeConflictDiff / buildCompareModel / runCompareJob）を
 //     定義元と compare-worker.ts 以外から直接 import / 呼び出しできない
 //   - CompareView がある間は compute-compare.ts が compare-worker.ts を module Worker で起動する
 {
   const GLOBAL_TIMER_RECEIVERS = new Set(['window', 'globalThis', 'self']);
   const BANNED_TIMERS = new Set(['setInterval', 'setTimeout']);
+  const isTestCall = (node) =>
+    (node.callee.type === 'Identifier' && ['test', 'it'].includes(node.callee.name)) && node.arguments.length > 1;
   for (const file of testFiles('e2e', (n) => /\.ts$/.test(n))) {
     const { source, program } = parseFile(file);
     const lineOf = (node) => source.slice(0, node.start).split('\n').length;
+    // いま見ている test(...) の中で時計を止めた位置。test の外（共通の関数など）は null。
+    let test = null;
     const walk = (node) => {
+      if (node.type === 'CallExpression' && !test && isTestCall(node)) {
+        test = { paused: false };
+        node.arguments.forEach(walk);
+        test = null;
+        return;
+      }
+      const transient =
+        (node.type === 'MemberExpression' && ['srStatus', 'statusCue'].includes(node.computed ? keyName(node.property) : node.property?.name)) ||
+        (node.type === 'Literal' && typeof node.value === 'string' && /\.status-cue|\.sr-only\[role=/.test(node.value));
+      if (transient && file !== 'e2e/fixtures.ts' && !test?.paused) {
+        errors.push(`${file}:${lineOf(node)} 約 2 秒で消える通知は、同じテストで先に pauseClock(page) で時計を止めてから確かめる（G-005）`);
+      }
       if (node.type === 'CallExpression') {
         const c = node.callee;
+        const called = c.type === 'MemberExpression' ? (c.computed ? keyName(c.property) : c.property?.name) : c.name;
+        if (test && (called === 'pauseClock' || called === 'pauseAt')) test.paused = true;
+        // 消えるのを実時間で待つのは、待つ秒数を足しても時計に頼る形なので runFor で進める。
+        if (called === 'toHaveCount' && node.arguments[1]?.type === 'ObjectExpression' && propOf(node.arguments[1], 'timeout')) {
+          errors.push(`${file}:${lineOf(node)} toHaveCount の timeout で消えるのを実時間で待たない（page.clock.runFor で進める。G-005）`);
+        }
         let hit = null;
         if (c.type === 'Identifier' && BANNED_TIMERS.has(c.name)) {
           hit = `${c.name}()`;

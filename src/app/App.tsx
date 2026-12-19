@@ -155,7 +155,6 @@ type QuietTuple = readonly [
   srMessage: string,
   statusCue?: string,
   flashPaths?: readonly string[],
-  bannerCopyPath?: string,
 ];
 
 function useStore<T>(store: { get: () => T; subscribe: (fn: () => void) => () => void }): T {
@@ -228,6 +227,8 @@ export function App() {
   const [quiet, setQuiet] = useState<QuietTuple | null>(null);
   const quietSeq = useRef(0);
   const quietTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** コピーを保存した直後の文書。quiet の枠に入れると、次の静かな通知でバナーの Check がすぐ消える。 */
+  const [copied, setCopied] = useState<{ path: string } | null>(null);
   const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
   const [externalChangeError, setExternalChangeError] = useState<{
     path: string;
@@ -304,10 +305,10 @@ export function App() {
 
   /** 緊急でない完了・切替の静かなフィードバック（ADR-036）。約 2 秒で自動消去する。 */
   const notifyQuiet = useCallback(
-    (msg: string, cue?: string | true, paths?: readonly string[], copyPath?: string) => {
+    (msg: string, cue?: string | true, paths?: readonly string[]) => {
       if (quietTimer.current) clearTimeout(quietTimer.current);
       const seq = ++quietSeq.current;
-      setQuiet([seq, msg, cue === true ? msg : cue, paths, copyPath]);
+      setQuiet([seq, msg, cue === true ? msg : cue, paths]);
       quietTimer.current = setTimeout(() => {
         quietTimer.current = null;
         setQuiet(null);
@@ -322,6 +323,12 @@ export function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(null), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   // 復元用の控え（crash recovery）は補助機能。更新できなくても保存は続け、持続する Inline banner で知らせる（ADR-036）。
   useEffect(() => documentService.onRecoveryWarning(setRecoveryWarning), []);
@@ -1273,14 +1280,15 @@ export function App() {
   }, [conflictPath, sessionPath, conflictSaveState]);
 
   const problem = session?.problem ?? null;
-  const copySaved = quiet?.[4] === sessionPath && sessionPath != null;
+  const copySaved = copied != null && copied.path === sessionPath;
   const problemActions = useMemo(() => {
     if (!problem || !sessionPath) return [];
     const copy = () =>
       void handleProblem(async () => {
         const current = documentService.session;
         if (current && (await saveCopy(current))) {
-          notifyQuiet(COPY_SAVED_MSG, undefined, undefined, current.path);
+          notifyQuiet(COPY_SAVED_MSG);
+          setCopied({ path: current.path });
         }
       });
     const copyAction = (label: string) => ({
