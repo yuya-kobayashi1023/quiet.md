@@ -378,7 +378,7 @@ it('通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_inf
     '  if (!ready) { showToast({ urgency: "action_required", message: "先に開いてください" }); return; }',
     '  try { await run(); } catch { showToast({ urgency: "action_required", message: "失敗しました" }); }',
     '};',
-    'const archive = () => { showToast({ urgency: "action_required", message: "アーカイブしました", actions: [{ label: "元に戻す", onClick: () => {} }] }); };',
+    'const archive = () => { showToast({ urgency: "action_required", message: "アーカイブしました", actions: [{ label: "元に戻す", onClick: () => undo() }] }); };',
   ].join('\n'));
   // direct_response_exception の固定 2 箇所（遅延読み込みのモジュールに置いている。#95）。
   mkdirSync(join(root, 'src/features/preview'), { recursive: true });
@@ -424,7 +424,7 @@ it('通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_inf
     /Bad\.tsx:8 showToast: direct_response_exception は許可された固定 2 箇所のみ/,
     /Bad\.tsx:9 showToast: 知らせるだけ（legacy_info_only）の Toast は禁止/,
     /Bad\.tsx:10 showToast: 知らせるだけ（info_only）の Toast は禁止/,
-    /Bad\.tsx:11 showToast: actions の無い action_required を通常完了経路に置けない/,
+    /Bad\.tsx:11 showToast: 押せる actions の無い action_required を通常完了経路に置けない/,
     /Bad\.tsx:12 <dialog>: 許可一覧外のファイルで/,
     /Bad\.tsx:12 role="status": 許可一覧外のファイルで/,
     /Bad\.tsx:12 aria-live: 許可一覧外のファイルで/,
@@ -450,8 +450,8 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     'export const forget = (error: unknown) => { if (!(error instanceof NativeError && error.code === "NOT_FOUND")) return false; showToast({ urgency: "action_required", message: "無い" }); return true; };',
     'export const onPdf = (error: unknown) => { if (error) { showToast({ urgency: "action_required", message: "失敗" }); return; } };',
     'export const later = () => run().catch(() => showToast({ urgency: "action_required", message: "失敗" }));',
-    'export const fromCtx = ({ showToast }: Ctx) => showToast({ urgency: "data_risk_supplement", message: "x" });',
-    'export const hookDep = (showToast: ShowToast) => useCallback(() => { showToast({ urgency: "data_risk_supplement", message: "x" }); }, [showToast]);',
+    'export const fromCtx = ({ showToast }: Ctx) => showToast({ urgency: "action_required", message: "x", actions: [{ label: "開く", onClick: open }] });',
+    'export const hookDep = (showToast: ShowToast) => useCallback(() => { showToast({ urgency: "action_required", message: "x", actions: [{ label: "開く", onClick: () => open() }] }); }, [showToast]);',
     'export const Img = () => <i {...{ role: "img" }} />;',
   ].join('\n'));
   const ok = check();
@@ -484,12 +484,12 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
   ].join('\n'));
 
   const stderr = expectErrors(
-    /Loop\.tsx:2 showToast: actions の無い action_required を通常完了経路に置けない/,
-    /Loop\.tsx:3 showToast: actions の無い action_required/,
-    /Loop\.tsx:4 showToast: actions の無い action_required/,
-    /Loop\.tsx:5 showToast: actions の無い action_required/,
-    /Loop\.tsx:7 showToast: actions の無い action_required/,
-    /Loop\.tsx:8 showToast: actions の無い action_required/,
+    /Loop\.tsx:2 showToast: 押せる actions の無い action_required を通常完了経路に置けない/,
+    /Loop\.tsx:3 showToast: 押せる actions の無い action_required/,
+    /Loop\.tsx:4 showToast: 押せる actions の無い action_required/,
+    /Loop\.tsx:5 showToast: 押せる actions の無い action_required/,
+    /Loop\.tsx:7 showToast: 押せる actions の無い action_required/,
+    /Loop\.tsx:8 showToast: 押せる actions の無い action_required/,
     /Loop\.tsx:9 notify: showToast の別名を作れない/,
     /Loop\.tsx:10 showToast: 分割代入で別名にできない/,
     /Loop\.tsx:11 showToast\.call: 別名で呼ばず/,
@@ -507,6 +507,60 @@ it('通知の統一ルール（G-003）の action_required ガード・別名呼
     /Loop\.tsx:23 role="status": 許可一覧外のファイルで通知ロールを新設できない/,
   );
   expect(stderr).not.toMatch(/Good\.tsx/);
+});
+
+it('通知の統一ルール（G-003）の data_risk_supplement の流用・空の actions・計算した名前・間接呼び出しを検出する（#107）', () => {
+  mkdirSync(join(root, 'src/app'), { recursive: true });
+  mkdirSync(join(root, 'src/features/shell'), { recursive: true });
+
+  // data_risk_supplement の固定 2 箇所と、許可した受け渡しは通す。
+  const app = [
+    'const handleProblem = useCallback(async (action) => { try { await action(); } catch (e) { showToast({ urgency: "data_risk_supplement", message: "x" }); } }, [showToast]);',
+    'const pdf = (m) => m.notifyPdfDone(showToast, path, error);',
+    'const { closeDocument } = useDocumentClose(cursorRef, showToast);',
+  ].join('\n');
+  write('src/app/App.tsx', app);
+  write('src/features/shell/use-document-close.tsx',
+    'const closeDocument = useCallback(async () => { if (!(await close())) { showToast({ urgency: "data_risk_supplement", message: "x" }); } }, [showToast]);');
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // 許可したファイルでも、別の関数と 2 回目の使用は通さない。
+  write('src/app/App.tsx', app + '\n' + [
+    'const onSaved = () => showToast({ urgency: "data_risk_supplement", message: "保存しました" });',
+    'const other = () => { const handleProblem = () => showToast({ urgency: "data_risk_supplement", message: "2 回目" }); };',
+  ].join('\n'));
+  const req = (actions) => `showToast({ urgency: "action_required", message: "完了", actions: ${actions} });`;
+  write('src/app/Loop.ts', [
+    'export const a = () => showToast({ urgency: "data_risk_supplement", message: "完了" });',
+    ...['[{}]', '[undefined]', '[...[]]', '[{ label: "", onClick: () => run() }]', '[{ label: "閉じる", onClick: () => {} }]',
+      '[{ label: "閉じる", onClick: () => undefined }]', '[{ label: "閉じる" }]', '[{ label: "開く", onClick: () => run() }, {}]']
+      .map((actions) => `export const b = () => ${req(actions)}`),
+    'export const c1 = () => deps["show" + "Toast"](request);',
+    'export const c2 = () => deps[`show${"Toast"}`](request);',
+    'const KEY = "showToast"; export const c3 = () => deps[KEY](request);',
+    'export const c4 = () => { const { ["show" + "Toast"]: send } = deps; send(request); };',
+    'export const c5 = () => deps[["show", "Toast"].join("")]({ urgency: "action_required", message: "完了" });',
+    'export const d1 = () => Reflect.apply(deps.showToast, null, [request]);',
+    'export const d2 = () => Function.prototype.call.call(showToast, null, request);',
+    'export const d3 = () => Reflect.get(deps, "showToast")(request);',
+    'export const d4 = () => { const { apply } = Reflect; apply(showToast, null, [request]); };',
+  ].join('\n'));
+  expectErrors(
+    /App\.tsx:4 showToast: data_risk_supplement は許可された固定 2 箇所のみ（onSaved/,
+    /App\.tsx:5 showToast: data_risk_supplement は許可された固定 2 箇所のみ（handleProblem/,
+    /Loop\.ts:1 showToast: data_risk_supplement は許可された固定 2 箇所のみ/,
+    ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => new RegExp(`Loop\\.ts:${n} showToast: 押せる actions の無い action_required`)),
+    /Loop\.ts:10 showToast: 静的オブジェクトリテラル/,
+    /Loop\.ts:11 showToast: 静的オブジェクトリテラル/,
+    /Loop\.ts:12 showToast: 静的オブジェクトリテラル/,
+    /Loop\.ts:13 showToast: 分割代入で別名にできない/,
+    /Loop\.ts:14 showToast: urgency 付きの通知は/,
+    /Loop\.ts:15 showToast: メソッドや Reflect へ渡して/,
+    /Loop\.ts:16 showToast: メソッドや Reflect へ渡して/,
+    /Loop\.ts:17 showToast: 名前を文字列で渡して/,
+    /Loop\.ts:18 showToast: メソッドや Reflect へ渡して/,
+  );
 });
 
 it('インラインエラーの role="alert" は要素単位の許可一覧（ファイル＋静的 className）だけ通す（ADR-036 §2.2(B)、G-003）', () => {
@@ -587,4 +641,32 @@ it('ブラウザ E2E の壁時計・固定タイマー依存と、メインス�
     /compute-compare\.ts: compare-worker\.ts を type: "module" の Worker で起動していない/,
   );
   expect(stderr).not.toMatch(/^- src\/features\/compare\/compare-worker\.ts/m);
+});
+
+it('約 2 秒で消える静かな通知を、時計を止めずに・実時間で待って確かめる E2E を検出する（G-005、#107）', () => {
+  write('e2e/fixtures.ts', 'export const srStatus = (page) => page.locator(\'.sr-only[role="status"]\');');
+  write('e2e/sample.spec.ts', [
+    'test("AC-A-1: 保存", async ({ app, page }) => {',
+    '  await pauseClock(page);',
+    '  await expect(app.statusCue).toBeVisible();',
+    '  await page.clock.runFor(2000);',
+    '  await expect(app.statusCue).toHaveCount(0);',
+    '});',
+  ].join('\n'));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  write('e2e/sample.spec.ts', read('e2e/sample.spec.ts') + '\n' + [
+    'test("例 1", async ({ app }) => { await expect(app.srStatus).toContainText("x"); });',
+    'test("例 2", async ({ app, page }) => { await expect(app.statusCue).toBeVisible(); await pauseClock(page); });',
+    'test("例 3", async ({ page }) => { await expect(page.locator(".topbar .status-cue")).toBeVisible(); });',
+    'test("例 4", async ({ app, page }) => { await pauseClock(page); await expect(app.toast).toHaveCount(0, { timeout: 4000 }); });',
+  ].join('\n'));
+  const stderr = expectErrors(
+    /sample\.spec\.ts:7 約 2 秒で消える通知は/,
+    /sample\.spec\.ts:8 約 2 秒で消える通知は/,
+    /sample\.spec\.ts:9 約 2 秒で消える通知は/,
+    /sample\.spec\.ts:10 toHaveCount の timeout で/,
+  );
+  expect(stderr).not.toMatch(/sample\.spec\.ts:[1-6] /);
 });

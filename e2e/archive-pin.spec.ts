@@ -2,7 +2,7 @@
  * Archive（U-005 / ADR-023 / U-026）とピン止め（ADR-020）。
  * acceptance-criteria.md B / N。
  */
-import { expect, test } from "./fixtures";
+import { expect, pauseClock, test } from "./fixtures";
 
 test("AC-B-2 AC-B-23: Archive 区分は既定で閉じており、見出しで開閉する", async ({ app }) => {
   await expect(app.archiveToggle).toHaveAttribute("aria-expanded", "false");
@@ -17,6 +17,7 @@ test("AC-B-2 AC-B-23: Archive 区分は既定で閉じており、見出しで�
 });
 
 test("AC-N-8 AC-N-9 AC-L-5: Context menu から Archive すると行が移り、Toast の元に戻すで戻る", async ({ app, page }) => {
+  await pauseClock(page);
   await app.noteRow("scratch.md").click({ button: "right" });
   await page.getByRole("menuitem", { name: "アーカイブ", exact: true }).click();
 
@@ -33,6 +34,7 @@ test("AC-N-8 AC-N-9 AC-L-5: Context menu から Archive すると行が移り、
 });
 
 test("AC-N-10: Archive 区分から Restore できる", async ({ app, page }) => {
+  await pauseClock(page);
   await app.archiveToggle.click();
   await app.archiveRow("2026-archive-sample.md").click({ button: "right" });
   await page.getByRole("menuitem", { name: "アーカイブから戻す" }).click();
@@ -57,6 +59,7 @@ test("AC-B-24: Archive 内のノートを開くと Archive 区分が開いたま
 });
 
 test("ADR-020: ピン止めすると区分の先頭へ寄り、外すと元の位置へ戻る", async ({ app, page }) => {
+  await pauseClock(page);
   const fileLabels = app.notesSection.locator(".tree-row--file .tree-label");
   const before = await fileLabels.allTextContents();
   expect(before.at(-1)).toBe("editor-principles.md");
