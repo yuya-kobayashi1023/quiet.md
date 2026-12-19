@@ -422,6 +422,44 @@ mod tests {
             assert_eq!(fx.versions(&note), vec![(Trigger::Open, b"opened".to_vec())]);
         }
 
+        /// #77: 同じ順序で、履歴を書いている間に原本が削除されたら NotFound にし、作り直さない。
+        #[test]
+        fn external_deletion_during_history_write_is_not_recreated() {
+            let fx = Fixture::new("race-delete");
+            let note = fx.note("note.md", b"opened");
+            let expected = filesystem::current_revision(&note).unwrap();
+            let racing = note.clone();
+            let state = WindowState {
+                history: Arc::new(History::new(
+                    fx.history_root.clone(),
+                    Arc::new(move || {
+                        let _ = std::fs::remove_file(&racing);
+                        T0
+                    }),
+                    Limits::DEFAULT,
+                )),
+                ..fx.state.clone()
+            };
+            let input = SaveInput {
+                keep_external: false,
+                path: note.display().to_string(),
+                content: "mine".into(),
+                has_bom: false,
+                line_ending: LineEnding::Lf,
+                expected_revision: Some(expected),
+            };
+
+            let result = save_checked(&state, input);
+            assert!(
+                matches!(result, Err(NativeError::NotFound { .. })),
+                "{result:?}"
+            );
+            // 原本も一時ファイルも無い。
+            assert_eq!(std::fs::read_dir(&fx.workspace).unwrap().count(), 0);
+            // 照合した版（開いたときの内容）は履歴に残っている。
+            assert_eq!(fx.versions(&note), vec![(Trigger::Open, b"opened".to_vec())]);
+        }
+
         /// 競合の解消（keep_external）の保存。B は照合済みの外部の版。
         fn keep_mine(state: &WindowState, path: &Path, expected: DiskRevision) -> Result<DiskRevision> {
             save_checked(

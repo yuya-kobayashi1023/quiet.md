@@ -310,4 +310,47 @@ mod tests {
         assert_eq!(std::fs::read(marker).unwrap(), b"original");
         assert_no_temp(&dir);
     }
+
+    /// 照合は通るが、他のアプリが削除・置換を許さずに開いているので rename だけが失敗する（#77）。
+    #[cfg(windows)]
+    #[test]
+    fn ac_j_5_checked_rename_failure_preserves_original_and_cleans_temp() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = temp_dir("atomic-locked");
+        let path = dir.join("a.md");
+        std::fs::write(&path, b"original").unwrap();
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let mut holder = None;
+        let result = write_with_sync(
+            &path,
+            b"local",
+            Some(&expected),
+            temp_path_for(&path),
+            |file| {
+                file.sync_all()?;
+                holder = Some(
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ)
+                        .open(&path)?,
+                );
+                Ok(())
+            },
+        );
+        assert!(holder.is_some());
+        assert!(
+            matches!(result, Err(NativeError::PermissionDenied { .. })),
+            "{result:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_no_temp(&dir);
+
+        // 相手が閉じたら、同じ版に対する再試行で保存できる。
+        drop(holder);
+        write_atomic_checked(&path, b"local", Some(&expected)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"local");
+        assert_no_temp(&dir);
+    }
 }

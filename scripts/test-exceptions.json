@@ -6,6 +6,12 @@
     "why": "作成日時を保てるのは Windows と macOS だけ。CI の Rust ジョブ（windows-latest）では実行される"
   },
   {
+    "file": "src-tauri/src/filesystem/atomic.rs",
+    "rule": "rust-cfg",
+    "target": "ac_j_5_checked_rename_failure_preserves_original_and_cleans_temp",
+    "why": "開いているだけで置換を拒むのは Windows の共有モード。CI の Rust ジョブ（windows-latest）では実行される"
+  },
+  {
     "file": "src-tauri/src/filesystem/scan.rs",
     "rule": "rust-cfg",
     "target": "created_at_is_the_os_creation_time",

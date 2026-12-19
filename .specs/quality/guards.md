@@ -323,11 +323,11 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-030 一時ファイルの同期中の外部変更と保存失敗
 - 種類: テスト
 - 状態: 有効
-- 場所: `src-tauri/src/commands/document.rs::fn external_change_during_history_write_is_not_overwritten`, `src-tauri/src/commands/document.rs::fn ac_k_3_temp_creation_error_does_not_hide_conflict`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_3_preserves_external_edit_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_5_preserves_external_deletion_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_sync_failure_preserves_original_and_cleans_temp`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_temp_collision_preserves_both_files`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_failed_rename_preserves_target_and_cleans_temp`
+- 場所: `src-tauri/src/commands/document.rs::fn external_change_during_history_write_is_not_overwritten`, `src-tauri/src/commands/document.rs::fn external_deletion_during_history_write_is_not_recreated`, `src-tauri/src/commands/document.rs::fn ac_k_3_temp_creation_error_does_not_hide_conflict`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_3_preserves_external_edit_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_5_preserves_external_deletion_during_sync`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_sync_failure_preserves_original_and_cleans_temp`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_temp_collision_preserves_both_files`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_failed_rename_preserves_target_and_cleans_temp`, `src-tauri/src/filesystem/atomic.rs::fn ac_j_5_checked_rename_failure_preserves_original_and_cleans_temp`
 - 防ぐもの: 履歴記録中・一時ファイル同期中の外部編集の上書き、削除済みファイルの再作成、一時ファイルの作成・同期失敗による競合や削除の見落とし、原本破損・一時ファイルの残留・他の保存の一時ファイルの破壊
 - きっかけ: 保存・監視の監査 2（#77、AUTO-080）、PR #75 の独立レビューで長いファイル名の保存時に競合が隠れた
-- 意図: G-014 のサービス層から操作できない同期直後の実ファイルを検査する。置換方式を変更しても同等の検証を残す
-- 決定論的: はい（同期処理に変更・削除・失敗を差し込む。長い名前の検査に加え、一時名の衝突で作成失敗も固定する）
+- 意図: G-014 のサービス層から操作できない同期直後の実ファイルを検査する。置換方式を変更しても同等の検証を残す。最後の読取りから rename までの競合は対象外（保証の範囲は `domain/file-lifecycle.md` §5）
+- 決定論的: はい（同期処理に変更・削除・失敗を差し込む。長い名前の検査に加え、一時名の衝突で作成失敗も、削除・置換を許さない共有モードで原本を開いて置換の失敗も固定する）
 - 最終棚卸し: 2026-12-17
 - 統合・削除候補: なし
 
