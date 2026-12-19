@@ -562,6 +562,18 @@ export async function browserFallback<T>(
       return undefined as T;
     }
 
+    case "set_aside_body": {
+      const path = arg("path") as string;
+      if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
+      discardedRecovery.push({
+        path,
+        content: arg("content") as string,
+        savedAt: Date.now(),
+        base: arg("base") as DiskRevision | null,
+      });
+      return undefined as T;
+    }
+
     case "discard_recovery_snapshot": {
       const path = arg("path") as string;
       const snapshot = recovery.get(path);
@@ -634,6 +646,19 @@ export function externalWrite(path: string, content: string): void {
     modifiedAt: Date.now() + 1,
     createdAt: files.get(path)?.createdAt ?? Date.now(),
   });
+}
+
+/** テスト用。外部プロセスによる削除を模す。あったら true。 */
+export function externalDelete(path: string): boolean {
+  return files.delete(path);
+}
+
+/** テスト用。外部プロセスによる名前の変更（移動）を模す。 */
+export function externalRename(from: string, to: string): void {
+  const file = files.get(from);
+  if (!file) return;
+  files.delete(from);
+  files.set(to, file);
 }
 
 /** フォールバックの file watcher。ブラウザでは外部変更が起きないので、下の模擬からだけ届く。 */

@@ -88,6 +88,7 @@ pub fn run() {
             commands::document::list_recovery_snapshots,
             commands::document::read_recovery_snapshot,
             commands::document::discard_recovery_snapshot,
+            commands::document::set_aside_body,
             commands::document::backup_external_revision,
             commands::system::reveal_in_file_manager,
             commands::system::reveal_path,

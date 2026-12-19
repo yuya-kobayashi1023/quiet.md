@@ -96,19 +96,21 @@ export function useDocumentClose(
       const path = documentService.session?.path;
       if (path) settingsService.rememberPosition(path, cursor.current);
       await settingsService.flush();
-      if (!(await documentService.close())) {
+      while (!(await documentService.close())) {
         const session = documentService.session;
         if (!session?.problem || session.saveState === "recovered") return false;
         const leave = await new Promise<boolean>((resolve) => setPrompt({ session, resolve }));
         setPrompt(null);
         if (!leave) return false;
-        if (!(await documentService.close(session))) {
-          showToast({
-            urgency: "data_risk_supplement",
-            message: "変更を退避できなかったため、ノートを開いたままにしました",
-          });
-          return false;
-        }
+        if (await documentService.close(session)) break;
+        // 確認を出しているあいだに本文が替わった（書き込み中の保存が決着したなど）。前の本文への許可は使わず、
+        // 今の本文でもう一度確かめる。
+        if (documentService.session?.path === session.path && documentService.session.text !== session.text) continue;
+        showToast({
+          urgency: "data_risk_supplement",
+          message: "変更を退避できなかったため、ノートを開いたままにしました",
+        });
+        return false;
       }
       workspaceService.setActive(null);
       return !documentService.session;

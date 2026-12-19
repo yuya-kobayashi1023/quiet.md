@@ -222,6 +222,26 @@ pub fn backup_external_revision(dir: &Path, doc_path: &Path, expected: DiskRevis
     })
 }
 
+/// 渡された本文を直接 `recovery/discarded/` に退避する（ADR-040）。原稿の控えは一時置き場にも使わない。
+pub fn set_aside_body(
+    dir: &Path,
+    doc_path: &Path,
+    content: String,
+    base: Option<DiskRevision>,
+) -> Result<()> {
+    store_discarded(dir, doc_path, |target, saved_at| {
+        write_snapshot_at(
+            target,
+            &RecoverySnapshot {
+                path: doc_path.display().to_string(),
+                content,
+                saved_at,
+                base,
+            },
+        )
+    })
+}
+
 /// 別窓の退避と名前の採番・掃除が重ならないよう直列化する。
 fn store_discarded(
     dir: &Path,
@@ -504,6 +524,42 @@ mod tests {
         assert_eq!(backups[0].base, Some(revision));
         assert_eq!(std::fs::read(&live).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&doc).unwrap(), "外部版 C");
+    }
+
+    /// ADR-040: 原稿の控えを 1 バイトも動かさずに、別の本文を退避する。失敗しても同じ。
+    #[test]
+    fn set_aside_body_never_touches_live_snapshot() {
+        let dir = temp_dir("set-aside-body");
+        let doc = Path::new("C:/notes/a.md");
+        let base = DiskRevision {
+            modified_at: 10,
+            size: 3,
+            content_hash: "abc".to_string(),
+        };
+        write_recovery(&dir, &snapshot("C:/notes/a.md", "追記のある原稿")).unwrap();
+        let live = recovery_path(&dir, doc);
+        let before = std::fs::read(&live).unwrap();
+        let discarded = dir.join("recovery/discarded");
+
+        std::fs::write(&discarded, "blocked").unwrap();
+        assert!(set_aside_body(&dir, doc, "M".to_string(), None).is_err());
+        assert_eq!(std::fs::read(&live).unwrap(), before);
+        std::fs::remove_file(&discarded).unwrap();
+
+        set_aside_body(&dir, doc, "M".to_string(), Some(base.clone())).unwrap();
+        assert_eq!(std::fs::read(&live).unwrap(), before);
+        let kept: Vec<_> = std::fs::read_dir(&discarded)
+            .unwrap()
+            .map(|e| {
+                let data = std::fs::read(e.unwrap().path()).unwrap();
+                serde_json::from_slice::<RecoverySnapshot>(&data).unwrap()
+            })
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].path, "C:/notes/a.md");
+        assert_eq!(kept[0].content, "M");
+        assert_eq!(kept[0].base, Some(base));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

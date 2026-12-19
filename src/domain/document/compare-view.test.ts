@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeConflictDiff } from "./conflict-diff";
-import { buildCompareModel, LINE_MINE, LINE_SAME, LINE_THEIRS, type CompareModel } from "./compare-view";
+import { assembleResult, computeConflictDiff } from "./conflict-diff";
+import { assembleFromModel, buildCompareModel, LINE_MINE, LINE_SAME, LINE_THEIRS, type CompareModel } from "./compare-view";
 
 function model(mine: string, theirs: string): CompareModel {
   return buildCompareModel(computeConflictDiff(mine, theirs));
@@ -107,5 +107,31 @@ describe("違いの無い長い範囲の折りたたみ（前後 3 行を残す�
       for (let l = fold.fromLine; l < fold.toLine; l += 1) expect(m.kinds[l]).toBe(LINE_SAME);
     }
     expect(m.count).toBe(5);
+  });
+});
+
+describe("選択どおりの結果（assembleFromModel）", () => {
+  const cases: [string, string, string][] = [
+    ["行の置き換え", "a\nb\nc", "a\nB\nc"],
+    ["片方だけの追加", "a\nc", "a\nb\nc"],
+    ["片方だけの削除", "a\nb\nc", "a\nc"],
+    ["複数のかたまり", numbered(20).join("\n"), numbered(20).map((l, i) => (i % 7 === 3 ? `${l}改` : l)).join("\n")],
+    ["末尾の改行の有無", "a\nb\n", "a\nb"],
+    ["空と本文", "", "本文\n2 行目"],
+    ["日本語の 1 文字", "吾輩は猫である。\n名前はまだ無い。", "吾輩は犬である。\n名前はまだ無い。"],
+  ];
+  it.each(cases)("%s: どの選び方でも assembleResult と同じ本文になる", (_name, mine, theirs) => {
+    const diff = computeConflictDiff(mine, theirs);
+    const m = buildCompareModel(diff);
+    const n = diff.hunks.length;
+    for (let mask = 0; mask < 1 << Math.min(n, 4); mask += 1) {
+      const selection = diff.hunks.map((_, i) => ((mask >> i) & 1 ? "theirs" : "mine") as "mine" | "theirs");
+      expect(assembleFromModel(m, selection)).toBe(assembleResult(diff, selection));
+    }
+  });
+
+  it("選択の数が合わなければ組み立てない", () => {
+    const m = model("a", "b");
+    expect(() => assembleFromModel(m, [])).toThrow();
   });
 });

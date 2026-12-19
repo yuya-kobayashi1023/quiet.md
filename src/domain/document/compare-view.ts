@@ -101,3 +101,27 @@ export function buildCompareModel(diff: ConflictDiff, context = CONTEXT_LINES): 
     precise: diff.precise,
   };
 }
+
+/**
+ * かたまりごとの選択どおりに、1 列の本文から結果の本文を組み立てる（ADR-038 §3）。
+ * `assembleResult(diff, selection)` と同じ文字列になる。比べる画面は差分（ConflictDiff）を持たず、
+ * Worker から受け取った CompareModel だけを持つので、決めるときはこちらを使う。
+ */
+export function assembleFromModel(model: CompareModel, selection: readonly ("mine" | "theirs")[]): string {
+  if (selection.length !== model.count) {
+    throw new Error(`選択の数（${selection.length}）がかたまりの数（${model.count}）と合わない`);
+  }
+  const out: string[] = [];
+  let hunk = -1;
+  let start = 0;
+  for (let i = 0; i < model.kinds.length; i += 1) {
+    const end = model.text.indexOf("\n", start);
+    const line = end < 0 ? model.text.slice(start) : model.text.slice(start, end);
+    start = end + 1;
+    const kind = model.kinds[i];
+    if (hunk + 1 < model.hunkLines.length && model.hunkLines[hunk + 1] === i) hunk += 1;
+    if (kind === LINE_SAME) out.push(line);
+    else if ((kind === LINE_MINE) === (selection[hunk] === "mine")) out.push(line);
+  }
+  return out.join("\n");
+}

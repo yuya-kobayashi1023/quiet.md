@@ -42,6 +42,11 @@ interface EditorProps {
   focusMode?: boolean;
   /** 入力中の行を編集ペインの縦中央付近に保つ（ADR-034）。 */
   typewriterMode?: boolean;
+  /**
+   * 本文がこれから置き換わるので、入力を受け付けない（比べる画面の決定を書いているあいだ）。
+   * 置き換える変更だけは `filter: false` で通す。
+   */
+  locked?: boolean;
   onChange: (text: string) => void;
   /** IME 変換中などで未同期の編集が発生した最初の 1 回だけ通知する（全文は読まない）。 */
   onPendingChange?: (readBody: () => string) => void;
@@ -70,6 +75,7 @@ export function Editor({
   halfWidthSeparators,
   focusMode = false,
   typewriterMode = false,
+  locked = false,
   onChange,
   onPendingChange,
   onCursorChange,
@@ -89,6 +95,7 @@ export function Editor({
   const halfWidthCompartment = useRef(new Compartment());
   const focusCompartment = useRef(new Compartment());
   const typewriterCompartment = useRef(new Compartment());
+  const lockCompartment = useRef(new Compartment());
 
   // 最新の callback を ref 経由で参照する。
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
@@ -233,6 +240,7 @@ export function Editor({
       // フォーカス・タイプライター（ADR-034）は on のときだけ読み込む（下の effect）。
       focusCompartment.current.of([]),
       typewriterCompartment.current.of([]),
+      lockCompartment.current.of([]),
       wrapCompartment.current.of(settings.lineWrap ? EditorView.lineWrapping : []),
       tabCompartment.current.of([
         EditorState.tabSize.of(settings.tabWidth),
@@ -351,6 +359,15 @@ export function Editor({
       ),
     });
   }, [halfWidthAscii, halfWidthSeparators]);
+
+  // 入力の側だけでなく、コマンドからの変更も止める（readOnly は入力とコマンドへの目印、changeFilter が実際に止める）。
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: lockCompartment.current.reconfigure(
+        locked ? [EditorState.readOnly.of(true), EditorState.changeFilter.of(() => false)] : [],
+      ),
+    });
+  }, [documentKey, locked]);
 
   // フォーカス・タイプライター（ADR-034）。既定 off なので、on にしたときだけ読み込む（初期バンドルに含めない）。
   // Editor を作り直すと Compartment は空に戻るので、documentKey でも掛け直す。
