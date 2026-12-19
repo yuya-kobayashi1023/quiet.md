@@ -129,13 +129,15 @@ jobs:
           git add README.md package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
           # PR で先にバージョンを上げていれば commit は無い。そのときは tag だけ push する
           # （実行中にブランチが進んでいても push が拒否されないように）。
+          # tag は必ず ref を明示して送る。同じ版の別の実行が先に tag を push していれば拒否され、公開前に止まる
+          # （--follow-tags はリモートにある同名 tag を黙って送らず、別の commit の tag に exe を添えてしまう）。
           if git diff --cached --quiet; then
             git tag -a "v$version" -m "v$version"
-            git push origin "v$version"
+            git push origin "refs/tags/v$version"
           else
             git commit -m "chore(release): v$version"
             git tag -a "v$version" -m "v$version"
-            git push origin "HEAD:${{ github.ref_name }}" --follow-tags
+            git push --atomic origin "HEAD:${{ github.ref_name }}" "refs/tags/v$version"
           fi
 
       - name: Release を作る

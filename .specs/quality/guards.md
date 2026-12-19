@@ -158,10 +158,10 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-011 版確定後のリリース前検査
 - 種類: CI
 - 状態: 有効
-- 場所: `.github/workflows/release.yml#release`, `scripts/release-artifact.test.mjs::release.yml は空にしてビルドし、記録した exe だけを照合の直後に公開する`
-- 防ぐもの: テストを通していない内容を、手動実行のリリースでそのままビルド・配布すること（release は任意のブランチで実行できる）。検査の後に作った exe が、G-013 の記録・照合を通らずに公開されること
-- きっかけ: release.yml の導入（9b25674）、監査 8（AUTO-090）、監査 9（#81）
-- 意図: 同版指定・dry_run を含め、版確定後に型・単体テスト、Lint、drift、build・bundle、Rust テストと Clippy（いずれも --locked）、ブラウザ・実アプリ E2E を通してからインストーラを作る。必須ステップは G-040 で PR と照合する。ビルドから公開までの順序（空にする → ビルド → 記録 → 照合 → tag → 照合して公開）は release-artifact のテストが release.yml を読んで固定する。インストーラの実際の更新・起動はここでは確かめない（`docs/nsis-upgrade-check.md` の手動確認）
+- 場所: `.github/workflows/release.yml#release`, `scripts/release-artifact.test.mjs::release.yml は空にしてビルドし、記録した exe だけを照合の直後に公開する`, `scripts/release-artifact.test.mjs::release.yml は tag の ref を明示して push し`
+- 防ぐもの: テストを通していない内容を、手動実行のリリースでそのままビルド・配布すること（release は任意のブランチで実行できる）。検査の後に作った exe が、G-013 の記録・照合を通らずに公開されること。同じ版を並行に実行したとき、別の実行が別の commit に打った tag へ exe を添えること
+- きっかけ: release.yml の導入（9b25674）、監査 8（AUTO-090）、監査 9（#81）、PR #120 の独立レビュー（並行実行の tag、順序の検査漏れ）
+- 意図: 同版指定・dry_run を含め、版確定後に型・単体テスト、Lint、drift、build・bundle、Rust テストと Clippy（いずれも --locked）、ブラウザ・実アプリ E2E を通してからインストーラを作る。必須ステップは G-040 で PR と照合する。ビルドから公開までの順序（空にする → ビルド → 記録 → 照合 → tag → 照合して公開）は release-artifact のテストが release.yml を読んで固定し、tag と公開を dry_run で動かさない条件も見る。tag は ref を明示して push し（ブランチも送るときは `--atomic`）、リモートに同名の tag があれば拒否されて公開前に止まる。インストーラの実際の更新・起動はここでは確かめない（`docs/nsis-upgrade-check.md` の手動確認）
 - 決定論的: はい（実アプリは G-006 と同じく実機・WebView2 に依存する）
 - 最終棚卸し: 2026-12-19
 - 統合・削除候補: G-001 / G-002 と実行内容が重なる。PR で必ず通ったコミットだけを release できる運用にするなら、削除を検討する

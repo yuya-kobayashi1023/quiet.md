@@ -117,10 +117,26 @@ it('release.yml は空にしてビルドし、記録した exe だけを照合�
   expect(steps[tag - 1]).toMatchObject({ run: 'node scripts/release-artifact.mjs verify', env: recorded });
   for (const i of [build - 1, build, build + 1, tag - 1]) expect(steps[i].if).toBeUndefined();
 
-  const publish = steps[only('gh release')];
+  // 記録 → 照合 → tag → 公開の順で、tag と公開は dry_run では動かさない。
+  const publishIndex = only('gh release');
+  expect(build + 1).toBeLessThan(tag - 1);
+  expect(tag).toBeLessThan(publishIndex);
+  for (const i of [tag, publishIndex]) expect(steps[i].if).toBe('${{ !inputs.dry_run }}');
+
+  const publish = steps[publishIndex];
   expect(publish.env).toMatchObject(recorded);
   const lines = publish.run.trim().split('\n');
   expect(lines[0]).toBe('node scripts/release-artifact.mjs verify');
   expect(lines.at(-1).trim()).toBe('"$INSTALLER_PATH"');
   expect(publish.run).not.toMatch(/\.exe|set \+e/);
+});
+
+it('release.yml は tag の ref を明示して push し、リモートに同名の tag があれば公開前に止まる', () => {
+  const { steps } = parse(readFileSync('.github/workflows/release.yml', 'utf8')).jobs.release;
+  const pushes = steps.flatMap((step) => (step.run ?? '').split('\n')).map((line) => line.trim())
+    .filter((line) => !line.startsWith('#') && line.includes('git push'));
+  expect(pushes).toEqual([
+    'git push origin "refs/tags/v$version"',
+    'git push --atomic origin "HEAD:${{ github.ref_name }}" "refs/tags/v$version"',
+  ]);
 });
