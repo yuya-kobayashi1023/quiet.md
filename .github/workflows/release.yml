@@ -92,18 +92,17 @@ jobs:
       - run: npm run e2e:native:build
       - run: npm run e2e:native
 
+      # キャッシュした target/ には前回のインストーラも残っているので、ビルドの直前に毎回消す。
+      - name: インストーラの出力先を空にする
+        run: node scripts/release-artifact.mjs clean
+
       - name: インストーラをビルド
         run: npm run tauri:build
 
-      # キャッシュした target/ には前回のインストーラも残っているので、今回のバージョン名で選ぶ。
-      - name: 成果物の場所を確認
+      # exe が今回の版の 1 本だけでなければ止める。SHA-256 は実行結果の Summary にも残る。
+      - name: 成果物が 1 本だけか確かめて SHA-256 を記録
         id: artifact
-        run: |
-          installer="src-tauri/target/release/bundle/nsis/Quiet_${{ steps.bump.outputs.version }}_x64-setup.exe"
-          ls -lh "$installer"
-          echo "path=$installer" >> "$GITHUB_OUTPUT"
-
-      # --- ここから先は dry_run では動かさない ---
+        run: node scripts/release-artifact.mjs record "${{ steps.bump.outputs.version }}"
 
       - name: dry-run の成果物を上げる
         if: ${{ inputs.dry_run }}
@@ -111,6 +110,15 @@ jobs:
         with:
           name: quiet-setup-${{ steps.bump.outputs.version }}
           path: ${{ steps.artifact.outputs.path }}
+
+      # tag を push する前に止める（公開できない tag を残さない）。dry_run でも確かめる。
+      - name: 成果物が記録と同じか確かめる
+        env:
+          INSTALLER_PATH: ${{ steps.artifact.outputs.path }}
+          INSTALLER_SHA256: ${{ steps.artifact.outputs.sha256 }}
+        run: node scripts/release-artifact.mjs verify
+
+      # --- ここから先は dry_run では動かさない ---
 
       - name: バージョンを commit して tag を打つ
         if: ${{ !inputs.dry_run }}
@@ -134,9 +142,13 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
+          INSTALLER_PATH: ${{ steps.artifact.outputs.path }}
+          INSTALLER_SHA256: ${{ steps.artifact.outputs.sha256 }}
+        # 公開の直前にもう一度照合し、照合したそのファイルを添える。
         run: |
+          node scripts/release-artifact.mjs verify
           version="${{ steps.bump.outputs.version }}"
           gh release create "v$version" \
             --title "v$version" \
             $( [ -f "docs/release-notes/v$version.md" ] && echo "--notes-file docs/release-notes/v$version.md" || echo "--generate-notes" ) \
-            "${{ steps.artifact.outputs.path }}"
+            "$INSTALLER_PATH"

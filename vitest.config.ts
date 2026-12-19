@@ -7,6 +7,6 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/check-drift.test.mjs", "scripts/native-session.test.mjs"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/check-drift.test.mjs", "scripts/native-session.test.mjs", "scripts/release-artifact.test.mjs"],
   },
 });
