@@ -39,6 +39,8 @@
  *   次に時間を進めて書き直せるまで除く。失敗は持続 banner で伝わる）
  * - I7 書けたが画面に出ていない本文を捨てない: 部分決定が書けたら、画面に出るか控え（live・discarded）に残る。
  *   原本にあるだけでは数えない（次の外部変更で消える）。控えの書き込みに失敗したあとは、残せるまで競合・削除を終えない
+ * - I8 どこで停止しても原稿を失わない: 今の画面の原稿がいちど live の控えに入ったら、保存できるまで、
+ *   すべてのネイティブの呼び出しの直前・直後で live（か原本）にある。利用者が捨てると選んだ本文だけは、退避にあればよい。停止すると、その瞬間の控えだけが残る
  * - I4 決定は例外を外へ出さない
  * - I6 先に始めた open が、あとから開いた文書の表示を切り替えない
  * - I5 比べる画面からの決定は、開いたときの外部の版 B に対してだけ書く（履歴に残す保存の照合先が B）
@@ -86,6 +88,7 @@ const APIS = [
   "writeRecoverySnapshot",
   "readRecoverySnapshot",
   "discardRecoverySnapshot",
+  "setAsideBody",
   "clearRecoverySnapshot",
 ] as const;
 type Api = (typeof APIS)[number];
@@ -210,6 +213,8 @@ interface RunResult {
 const reachedCalls = (result: RunResult, api: Api) => result.perApi.get(api) ?? 0;
 
 async function run(name: string, { ops, hooks }: Scenario, create = () => new DocumentService()): Promise<RunResult> {
+  // 前の試行のサービスに残った時計が、この試行の控えに書かないようにする。
+  vi.clearAllTimers();
   resetFallback();
   vi.restoreAllMocks();
   const trace: string[] = [`${name} hooks=${JSON.stringify(hooks)}`];
@@ -251,6 +256,22 @@ async function walk(
   const stored = new Set<string>();
   const verified = new Set<string>();
   const pending: Promise<unknown>[] = [];
+  // live の控えに入ったことのある、今の画面の原稿（I8）。
+  let held: string | null = null;
+  // 利用者が捨てると選んだ本文。live から退避へ 1 回の移動で移す（ADR-035）ので、退避にあれば live に無くてよい。
+  // 取り消しになったら live に書き直す。
+  const offered = new Set<string>();
+  const guardLive = async (where: string) => {
+    const disk = await diskOf(PATH);
+    const session = service.session;
+    const recovery = recoveryState();
+    const live = recovery.live.find((s) => s.path === PATH)?.content;
+    const movedByUser = held != null && offered.has(held) && recovery.discarded.some((s) => s.content === held);
+    if (session?.path !== PATH || session.saveState === "clean") held = null;
+    else if (live === session.text) held = live;
+    // 確かめて保存できた本文が、控えを消している最中に外で消された。消す前には知りようがない（直後に書き直す）。
+    else if (held === session.text && disk !== held && !movedByUser && !verified.has(held)) broken ??= `I8 ここで停止すると、控えにあった原稿を失う（${where}）`;
+  };
   // 確認画面に出した版。離脱の要求（ask）と確認（confirm）は別の操作で、あいだに何でも起きうる。
   let asked: DocumentSession | null = null;
   // 最後に開こうとした文書。先に始めた open が、あとから表示を切り替えない。
@@ -345,6 +366,7 @@ async function walk(
   watch();
   /** 利用者が今の本文を捨てる操作（破棄して閉じる・再読込）。捨てたなら、その本文だけが退避される。 */
   const giveUp = async (text: string, operation: () => Promise<boolean>) => {
+    offered.add(text);
     if (!(await operation().catch(() => false))) return;
     if (mustKeep !== text) return;
     if (!recoveryState().discarded.some((s) => s.content === text) && !verified.has(text)) broken ??= "I1 退避せずに捨てた";
@@ -428,12 +450,14 @@ async function walk(
           reached.add(`hook ${api} before failBefore`);
           fired.failures.add(`${api} before`);
           if (api === "writeRecoverySnapshot") snapshotFailed = true;
-          if (api === "writeRecoverySnapshot" || api === "discardRecoverySnapshot") keepFailed = true;
+          if (api === "setAsideBody") keepFailed = true;
           throw new native.NativeError("IO_ERROR");
         }
         await runHook(h, api, n);
       }
+      await guardLive(`${api}#${n} の直前`);
       const result = await (real[api] as (...a: unknown[]) => Promise<unknown>)(...args);
+      await guardLive(`${api}#${n} の直後`);
       const after = mine.filter((h) => h.phase === "after");
       // サービスが今のディスクを読めた・書けた。それまでの「知りようがない」変更はもう言い訳にならない。
       const target = api === "saveDocument" ? (args[0] as { path: string }).path : args[0];
@@ -462,7 +486,7 @@ async function walk(
           trace.push(`  hook ${api}#${n} failAfter（実際には済んだ）`);
           reached.add(`hook ${api} after failAfter`);
           fired.failures.add(`${api} after`);
-          if (api === "writeRecoverySnapshot" || api === "discardRecoverySnapshot") keepFailed = true;
+          if (api === "setAsideBody") keepFailed = true;
           throw new native.NativeError("IO_ERROR");
         }
         await runHook(h, api, n);
@@ -608,6 +632,7 @@ async function walk(
           decidedBody = partial;
           const decision = op === "decideMine" ? "mine" : op === "decideTheirs" ? "theirs" : { content: partial! };
           deciding = compare.revision;
+          if (op === "decideTheirs") offered.add(mineBefore);
           let decided;
           try {
             // App と同じ: 決着した瞬間に Editor に入れる。
@@ -652,6 +677,7 @@ async function walk(
         case "reload": {
           if (session?.saveState !== "conflict") break;
           const mineBefore = session.text;
+          offered.add(mineBefore);
           await service.reloadFromDisk().catch(() => {});
           const wrong = settledToTheirs(mineBefore);
           if (wrong) return `${wrong}\n${trace.join("\n")}`;
@@ -692,6 +718,7 @@ async function walk(
         case "discardRecovered": {
           if (session?.saveState !== "recovered") break;
           const mineBefore = session.text;
+          offered.add(mineBefore);
           await service.discardRecovered().catch(() => null);
           const wrong = settledToTheirs(mineBefore);
           if (wrong) return `${wrong}\n${trace.join("\n")}`;
@@ -783,7 +810,7 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     const during = ["change", "same", "restore", "remove", "other", ...USERS] as const;
     for (const name of ["保存", "自分の変更を残す", "比べてすべて外部", "比べて部分", "古い控えから部分", "開き直す"]) {
       const ops = FLOWS[name]!;
-      for (const api of ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot"] as const) {
+      for (const api of ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"] as const) {
         for (let nth = 0; nth < 4; nth += 1) {
           const at = (action: HookAction): Hook => ({ api, nth, phase: "after", action });
           const called = reachedCalls(await run(name, { ops, hooks: [at("other")] }), api);
@@ -800,7 +827,7 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
       writeFileSync(`${process.env.MODEL_COVERAGE}.3`, [`broken ${failures.length}`, "---", ...failures].join("\n"));
     }
     expect(failures.slice(0, 3).join("\n\n")).toBe("");
-    const expected = ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot"].flatMap((api) =>
+    const expected = ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"].flatMap((api) =>
       during.map((action) => `hook ${api} after ${action}`),
     );
     expect(expected.filter((x) => !reached.has(x))).toEqual([]);
@@ -828,7 +855,7 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     const failures: string[] = [];
     const ops: Op[] = ["edit", "notice:change", "tick", "compare", "decidePartial", "notice:change", "tick", "keepMine", "notice:change", "tick"];
     const clean = await run("部分決定", { ops: ops.slice(0, 5), hooks: [] });
-    const keeps = (["writeRecoverySnapshot", "discardRecoverySnapshot"] as const).flatMap((api) =>
+    const keeps = (["writeRecoverySnapshot", "setAsideBody"] as const).flatMap((api) =>
       [0, 1, 2].flatMap((more) => {
         const nth = reachedCalls(clean, api) + more - 1;
         return [{ api, nth, phase: "before", action: "failBefore" }, { api, nth, phase: "after", action: "failAfter" }] satisfies Hook[];
@@ -856,6 +883,32 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     const scenario: Scenario = { ops: ["edit", "notice:change", "compare", "decidePartial"], hooks };
     expect((await run("残し忘れる", scenario, () => new ForgetsUnseen())).broken).toMatch(/^I7/);
     expect((await run("残す", scenario)).broken).toBe(null);
+  });
+
+  /** M の退避を live の控えで中継する誤り（15e27fb まで）。 */
+  class RelaysThroughLive extends DocumentService {
+    constructor() {
+      super();
+      const keepUnseen = async () => {
+        const self = this as unknown as { unseen: { path: string; content: string; base: DiskRevision | null } | null; flow: { phase: string }; writeLatest(path: string): Promise<void> };
+        const { unseen } = self;
+        if (!unseen || self.flow.phase === "verifying") return true;
+        await native.writeRecoverySnapshot(unseen.path, unseen.content, unseen.base);
+        await native.discardRecoverySnapshot(unseen.path);
+        self.unseen = null;
+        await self.writeLatest(unseen.path);
+        return true;
+      };
+      Object.defineProperty(this, "keepUnseen", { value: keepUnseen });
+    }
+  }
+  it("モデルが見逃さない: 退避が live の控えを中継する誤りを、停止しうる位置で検出する", async () => {
+    const scenario: Scenario = {
+      ops: ["edit", "notice:change", "compare", "decidePartial"],
+      hooks: [{ api: "saveDocument", nth: 0, phase: "after", action: "edit" }],
+    };
+    expect((await run("中継する", scenario, () => new RelaysThroughLive())).broken).toMatch(/^I8/);
+    expect((await run("直接退避する", scenario)).broken).toBe(null);
   });
 
   /** Editor への反映を、控えの片付けが済むまで遅らせる誤り（f198554 まで）。 */

@@ -1060,6 +1060,17 @@ pub fn discard_recovery_snapshot(app: AppHandle, path: String) -> Result<()> {
     settings::discard_recovery(&app_data_dir(&app)?, Path::new(&path))
 }
 
+/// 原稿の控えを動かさずに、渡された本文を退避する（ADR-040）。
+#[tauri::command]
+pub fn set_aside_body(
+    app: AppHandle,
+    path: String,
+    content: String,
+    base: Option<DiskRevision>,
+) -> Result<()> {
+    settings::set_aside_body(&app_data_dir(&app)?, Path::new(&path), content, base)
+}
+
 /// 未保存原稿とは別に、上書き対象の版を退避する（ADR-035）。
 #[tauri::command]
 pub fn backup_external_revision(

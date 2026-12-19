@@ -406,7 +406,20 @@ export class DocumentService {
   }
 
   /**
-   * 画面に出ていない書けた本文を `discarded/` に残し、live を今の本文へ戻す。queueRecovery の中から呼ぶ。
+   * 保存できたので控えを消す。順番や応答を待つあいだに保存済みでなくなったら（追記・外での削除）、控えは今の原稿の
+   * ものなので、消さないか書き直す。
+   */
+  private clearSaved(path: string): Promise<void> {
+    return this.queueRecovery(async () => {
+      if (this.session?.path === path && this.session.saveState !== "clean") return;
+      await native.clearRecoverySnapshot(path);
+      await this.writeLatest(path);
+    }).catch(() => {});
+  }
+
+  /**
+   * 画面に出ていない書けた本文を `discarded/` に残す。queueRecovery の中から呼ぶ。live の控えには触れない
+   * （live に置くのは今の画面の原稿だけ。途中で落ちても原稿を失わない。ADR-040）。
    * 残せなければ持ち続けて次の周期でやり直し、false を返す（呼び出し元は競合を終えない）。
    */
   private async keepUnseen(): Promise<boolean> {
@@ -414,14 +427,12 @@ export class DocumentService {
     // 決着するまでは、これから画面に出るかもしれない。
     if (!unseen || isUnsettled(this.flow)) return true;
     try {
-      await this.writeSnapshot(unseen.path, unseen.content, unseen.base);
-      await native.discardRecoverySnapshot(unseen.path);
+      await native.setAsideBody(unseen.path, unseen.content, unseen.base);
       this.unseen = null;
     } catch {
       this.recoveryWarning?.(RECOVERY_WARNING);
       this.scheduleRecovery();
     }
-    await this.writeLatest(unseen.path);
     return !this.unseen;
   }
 
@@ -499,10 +510,13 @@ export class DocumentService {
    * 原本へ書いている途中なら、先に決着を待つ。応答が返るまでは、もう原本に書けたかもしれない本文（部分決定の M）が
    * 画面に出ていない。今見えている本文への破棄の許可を M に流用しない。決着すると session は必ず新しくなるので、
    * 捨てずに戻り、新しい本文で選び直させる（PR #117。保存の後始末も同じキューを使うので、キューに入る前に待つ）。
+   *
+   * `keepLive` は部分的な取り込みの前の退避。まだ何も捨てていないので、live の控えは原稿のまま残して写しを退避する。
    */
   private async setAside(
     session: DocumentSession,
     commit: (unchanged: () => boolean) => boolean | Promise<boolean>,
+    keepLive = false,
   ): Promise<boolean> {
     while (isUnsettled(this.flow)) await this.saveChain;
     return this.queueRecovery(async () => {
@@ -518,8 +532,11 @@ export class DocumentService {
       if (!unchanged()) return false;
       let committed = false;
       try {
-        await native.discardRecoverySnapshot(session.path);
-        this.snapshotMayExist = false;
+        if (keepLive) await native.setAsideBody(session.path, session.text, session.revision);
+        else {
+          await native.discardRecoverySnapshot(session.path);
+          this.snapshotMayExist = false;
+        }
         committed = unchanged() && (await commit(unchanged));
         return committed;
       } finally {
@@ -610,7 +627,7 @@ export class DocumentService {
     if (session.text === text) {
       if (pending?.wasClean && session.saveState === "dirty") {
         this.patchSession({ saveState: "clean" });
-        void this.queueRecovery(() => native.clearRecoverySnapshot(session.path)).catch(() => {});
+        void this.clearSaved(session.path);
       }
       return;
     }
@@ -664,8 +681,8 @@ export class DocumentService {
       const { session } = this.store.get();
       if (session && session.saveState !== "clean") {
         void this.queueRecovery(async () => {
-          if (this.unseen) await this.keepUnseen();
-          else if (this.session === session) {
+          await this.keepUnseen();
+          if (this.session === session) {
             await this.writeSnapshot(session.path, session.text, session.revision);
           }
         }).catch(() => {
@@ -769,7 +786,7 @@ export class DocumentService {
     });
     this.patchSession({ saveState: "saving", problem: null });
     try {
-      if (!(await this.prepareSnapshot(key, session, content))) return;
+      if (!(await this.prepareSnapshot(key, session))) return;
       this.flow = sendWrite(this.flow, key);
       const written = await native.saveDocument({
         path: session.path,
@@ -794,7 +811,8 @@ export class DocumentService {
 
   /**
    * 書く前の控え。原本の置換後に停止したり削除に失敗したりしても、旧版を復元候補にしない。
-   * 先行する定期書込を待ち、既存の snapshot だけを保存予定の本文に更新する。
+   * 先行する定期書込を待ち、既存の snapshot だけを今の画面の原稿（追記が無ければ保存予定の本文）に更新する。
+   * 追記があれば追記を、部分的な取り込みなら決める前の原稿を残す。保存予定の本文で上書きしない（ADR-040）。
    * この更新も削除もできなかった場合は、snapshot に残る元にした版（base）が再起動後の
    * 上書きを止める（#76。open() を参照）。
    * recovery は補助機能（file-lifecycle.md §14）。App Data 側の失敗では原本の保存を止めず、警告だけ出す。
@@ -802,13 +820,14 @@ export class DocumentService {
    *
    * 書いてよければ true。待っているあいだに競合・削除になっていたら書かない。
    */
-  private async prepareSnapshot(key: FlowKey, session: DocumentSession, content: string): Promise<boolean> {
+  private async prepareSnapshot(key: FlowKey, session: DocumentSession): Promise<boolean> {
     await this.queueRecovery(async () => {
       if (!this.snapshotMayExist) return;
       const previous = await native.readRecoverySnapshot(session.path);
       this.snapshotMayExist = previous != null;
-      if (previous && previous.content !== content) {
-        await this.writeSnapshot(session.path, content, session.revision);
+      const { text } = this.sessionFor(key) ?? session;
+      if (previous && previous.content !== text) {
+        await this.writeSnapshot(session.path, text, session.revision);
       }
     }).catch(() => {
       this.snapshotMayExist = true;
@@ -880,7 +899,7 @@ export class DocumentService {
       reveal();
       if (result.edited) this.scheduleAutosave();
       // 控えを消すのは、確かめたうえで clean のときだけ。
-      else if (!hasPending) await this.queueRecovery(() => native.clearRecoverySnapshot(key.path)).catch(() => {});
+      else if (!hasPending) await this.clearSaved(key.path);
       return;
     }
 
@@ -1168,9 +1187,8 @@ export class DocumentService {
     this.syncPendingEdit(false);
     const opening = this.session;
     if (opening?.saveState !== "conflict") return null;
-    await this.queueRecovery(() => this.writeSnapshot(opening.path, opening.text, opening.revision)).catch(() =>
-      this.recoveryWarning?.(RECOVERY_WARNING),
-    );
+    // 順番を待つあいだに進んだ原稿を古い本文で上書きしないよう、書くときの本文を使う。
+    await this.queueRecovery(() => this.writeLatest(opening.path));
     const doc = await native.readDocument(opening.path);
     this.syncPendingEdit(false);
     const session = this.session;
@@ -1257,7 +1275,7 @@ export class DocumentService {
       await this.reloadFromDisk(b);
     } else {
       this.store.set((prev) => ({ ...prev, deciding: true }));
-      const setAside = await this.setAside(session, () => true).catch(() => false);
+      const setAside = await this.setAside(session, () => true, true).catch(() => false);
       // 退避の間に C の通知が届くと session の参照が替わる。失敗ではなく、選び直させる（PR #117 レビュー P1）。
       if (this.movedFrom(path, b)) {
         this.markChangedLatest(null);

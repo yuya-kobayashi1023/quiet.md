@@ -249,6 +249,10 @@ export const readRecoverySnapshot = (path: string) =>
 export const discardRecoverySnapshot = (path: string) =>
   invoke<void>("discard_recovery_snapshot", { path });
 
+/** 未保存原稿の控えを動かさず、渡した本文を直接退避する（ADR-040）。 */
+export const setAsideBody = (path: string, content: string, base: DiskRevision | null) =>
+  invoke<void>("set_aside_body", { path, content, base });
+
 /** 未保存原稿の控えを動かさず、指定した外部版を直接退避する。 */
 export const backupExternalRevision = (path: string, expected: DiskRevision) =>
   invoke<void>("backup_external_revision", { path, expected });

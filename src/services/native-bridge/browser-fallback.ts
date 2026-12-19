@@ -562,6 +562,18 @@ export async function browserFallback<T>(
       return undefined as T;
     }
 
+    case "set_aside_body": {
+      const path = arg("path") as string;
+      if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
+      discardedRecovery.push({
+        path,
+        content: arg("content") as string,
+        savedAt: Date.now(),
+        base: arg("base") as DiskRevision | null,
+      });
+      return undefined as T;
+    }
+
     case "discard_recovery_snapshot": {
       const path = arg("path") as string;
       const snapshot = recovery.get(path);

@@ -598,11 +598,11 @@ describe("DocumentService", () => {
 
   it("AC-T-8: 退避の書き込み中にディスクが変わったら、結果を書かない", async () => {
     const { service, compare } = await openCompare();
-    const realDiscard = native.discardRecoverySnapshot;
-    vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+    const realDiscard = native.setAsideBody;
+    vi.spyOn(native, "setAsideBody").mockImplementationOnce(async (path, ...rest) => {
       vi.setSystemTime(Date.now() + 1000);
       externalWrite("/notes/a.md", "C");
-      return realDiscard(path);
+      return realDiscard(path, ...rest);
     });
     expect((await service.decideConflict(compare.revision, { content: "結果" })).outcome).toBe("changed");
     expect((await native.readDocument("/notes/a.md")).content).toBe("C");
@@ -618,12 +618,13 @@ describe("DocumentService", () => {
     "AC-T-8: 退避の書き込み中に C に替わったら（%s・通知 %s）、入れも書きもせず選び直させ、live の snapshot を残す",
     async (kind, notify) => {
       const { service, compare } = await openCompare();
-      const realDiscard = native.discardRecoverySnapshot;
-      vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      const api = kind === "partial" ? "setAsideBody" : "discardRecoverySnapshot";
+      const realDiscard = native[api] as (...args: unknown[]) => Promise<void>;
+      vi.spyOn(native, api).mockImplementationOnce(async (path: string, ...rest: unknown[]) => {
         vi.setSystemTime(Date.now() + 1000);
         externalWrite("/notes/a.md", "C");
         if (notify) await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
-        return realDiscard(path);
+        return realDiscard(path, ...rest);
       });
       const decision = kind === "partial" ? { content: "結果" } : kind;
       expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("changed");
@@ -1005,7 +1006,7 @@ describe("DocumentService", () => {
       const { service, compare } = await openCompare();
       const path = "/notes/a.md";
       const real = native.saveDocument;
-      const realDiscard = native.discardRecoverySnapshot;
+      const realDiscard = native.setAsideBody;
       vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
         service.edit("追記");
         for (const content of ["C", compare.theirs]) {
@@ -1014,7 +1015,7 @@ describe("DocumentService", () => {
         }
         const written = await real(input);
         // 先の退避（決める前の本文）は済んでいる。次の退避が M のもの。
-        if (keepFails) vi.spyOn(native, "discardRecoverySnapshot").mockRejectedValue(new native.NativeError("IO_ERROR"));
+        if (keepFails) vi.spyOn(native, "setAsideBody").mockRejectedValue(new native.NativeError("IO_ERROR"));
         return written;
       });
       await service.decideConflict(compare.revision, { content: "M" });
@@ -1030,7 +1031,7 @@ describe("DocumentService", () => {
         expect(await service.close(service.session!)).toBe(false);
         expect(service.session).toMatchObject({ text: "追記", saveState: "conflict" });
         expect((await native.readDocument(path)).content).toBe("D");
-        vi.spyOn(native, "discardRecoverySnapshot").mockImplementation(realDiscard);
+        vi.spyOn(native, "setAsideBody").mockImplementation(realDiscard);
         await vi.advanceTimersByTimeAsync(10_000);
       }
       expect(recoveryState().discarded.map((r) => r.content)).toEqual([compare.mine, "M"]);
@@ -1039,6 +1040,106 @@ describe("DocumentService", () => {
       expect(service.session?.saveState).toBe("clean");
     },
   );
+
+  /**
+   * PR #117 の 15e27fb への独立レビュー P1。M の退避を live の控えで中継すると、途中で停止したときに
+   * 比べる画面を開いて控えに書いた追記が消える。止めた呼び出しは二度と返らず、新しいサービスで開き直す。
+   */
+  it.each(["直前", "直後"])("M の退避をやり直す%sに停止しても、控えにあった追記を再起動のあとで復元する", async (when) => {
+    const { service, compare } = await openCompare();
+    const path = "/notes/a.md";
+    const realSave = native.saveDocument;
+    const realAside = native.setAsideBody;
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await realSave(input);
+      service.edit("追記 1");
+      // 先の退避（決める前の本文）は済んでいる。M の退避を 1 度だけ失敗させる。
+      vi.spyOn(native, "setAsideBody").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
+      return written;
+    });
+    await service.decideConflict(compare.revision, { content: "M" });
+    expect(service.session).toMatchObject({ text: "追記 1", saveState: "conflict" });
+    service.edit("追記 2");
+    await service.openConflictCompare();
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["追記 2"]);
+
+    const retried = vi.fn();
+    vi.spyOn(native, "setAsideBody").mockImplementationOnce(async (...args) => {
+      if (when === "直後") await realAside(...args);
+      retried();
+      return new Promise<never>(() => {});
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(retried).toHaveBeenCalledTimes(1);
+
+    vi.restoreAllMocks();
+    const restarted = new DocumentService();
+    await restarted.open(path);
+    expect(restarted.session).toMatchObject({ text: "追記 2", saveState: "recovered" });
+    expect((await native.readDocument(path)).content).toBe("M");
+  });
+
+  it("部分決定の退避のあと、書く前に停止しても、決める前の原稿を再起動のあとで復元する", async () => {
+    const { service, compare } = await openCompare();
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(() => new Promise<never>(() => {}));
+    void service.decideConflict(compare.revision, { content: "M" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.saveDocument).toHaveBeenCalledTimes(1);
+    expect(recoveryState().discarded.map((r) => r.content)).toEqual([compare.mine]);
+    vi.restoreAllMocks();
+    const restarted = new DocumentService();
+    await restarted.open("/notes/a.md");
+    expect(restarted.session).toMatchObject({ text: compare.mine, saveState: "recovered" });
+  });
+
+  it.each(["順番を待つ", "応答を待つ"])("保存後の控えの削除が%sあいだに原本が外で消えたら、原稿を控えに残す", async (wait) => {
+    const path = "/notes/a.md";
+    const service = new DocumentService();
+    await service.open(path);
+    service.edit("保存した本文");
+    await vi.advanceTimersByTimeAsync(0);
+    await native.writeRecoverySnapshot(path, "保存した本文", service.session!.revision);
+    const remove = () => {
+      externalDelete(path);
+      service.handleExternalDelete(path);
+    };
+    const realClear = native.clearRecoverySnapshot;
+    const clear = vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (p) => {
+      remove();
+      return realClear(p);
+    });
+    if (wait === "順番を待つ") {
+      const off = service.store.subscribe(() => {
+        if (service.session?.saveState !== "clean") return;
+        off();
+        queueMicrotask(remove);
+      });
+    }
+    await service.save();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.session).toMatchObject({ text: "保存した本文", saveState: "missing" });
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["保存した本文"]);
+    expect(clear).toHaveBeenCalledTimes(wait === "順番を待つ" ? 0 : 1);
+  });
+
+  it("保存の準備を待つあいだの追記が控えにあれば、保存する古い本文で上書きせず、停止しても復元する", async () => {
+    const service = new DocumentService();
+    await service.open("/notes/a.md");
+    service.edit("保存する本文");
+    const realRead = native.readRecoverySnapshot;
+    await vi.advanceTimersByTimeAsync(0);
+    await native.writeRecoverySnapshot("/notes/a.md", "古い控え", service.session!.revision);
+    (service as unknown as { snapshotMayExist: boolean }).snapshotMayExist = true;
+    vi.spyOn(native, "readRecoverySnapshot").mockImplementationOnce(async (path) => {
+      service.edit("保存中の追記");
+      return realRead(path);
+    });
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(() => new Promise<never>(() => {}));
+    void service.save();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(native.saveDocument).toHaveBeenCalledWith(expect.objectContaining({ content: "保存する本文" }));
+    expect(recoveryState().live.map((r) => r.content)).toEqual(["保存中の追記"]);
+  });
 
   it("読み直しが重なり、あとの読み直しが失敗したら、先の通知も失敗として返す（古い内容の警告を消さない）", async () => {
     const service = new DocumentService();
@@ -1229,10 +1330,11 @@ describe("DocumentService", () => {
     "確かめられないとき: 退避のあとの照合（%s）に失敗したら、読み込みも書き込みもせず競合のまま、live の snapshot を残す",
     async (kind) => {
       const { service, compare } = await openCompare();
-      const realDiscard = native.discardRecoverySnapshot;
-      vi.spyOn(native, "discardRecoverySnapshot").mockImplementationOnce(async (path) => {
+      const api = kind !== "theirs" ? "setAsideBody" : "discardRecoverySnapshot";
+      const realDiscard = native[api] as (...args: unknown[]) => Promise<void>;
+      vi.spyOn(native, api).mockImplementationOnce(async (path: string, ...rest: unknown[]) => {
         vi.spyOn(native, "documentRevision").mockRejectedValueOnce(new native.NativeError("IO_ERROR"));
-        return realDiscard(path);
+        return realDiscard(path, ...rest);
       });
       const decision = kind === "partial" ? { content: "結果" } : kind;
       expect((await service.decideConflict(compare.revision, decision)).outcome).toBe("unresolved");
