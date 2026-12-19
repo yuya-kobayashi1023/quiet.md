@@ -90,17 +90,18 @@ export function Toast({
   toast: ToastState | null;
   onDismiss: () => void;
 }) {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // onDismiss は描画のたびに新しくなり得る。依存に入れると再描画のたびに数え直すので、ref で最新を呼ぶ。
+  const dismiss = useRef(onDismiss);
+  useEffect(() => {
+    dismiss.current = onDismiss;
+  }, [onDismiss]);
 
   useEffect(() => {
     if (!toast) return;
-    if (timer.current) clearTimeout(timer.current);
     // Action を持つ場合 6 秒、持たない場合 3 秒（U-026）。
-    timer.current = setTimeout(onDismiss, toast.actions.length > 0 ? 6000 : 3000);
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [toast, onDismiss]);
+    const timer = setTimeout(() => dismiss.current(), toast.actions.length > 0 ? 6000 : 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   if (!toast) return null;
 

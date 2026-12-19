@@ -1033,9 +1033,11 @@ exceptions.forEach((e, i) => {
   };
 
   // 押せる操作か。ラベルの無いもの・何もしない onClick は「actions あり」と数えない。
-  const isEmptyHandler = (node) => {
+  const isEmptyHandler = (node, depth = 0) => {
     const n = unwrapExpr(node);
     if (!n || isNullishLiteral(n)) return true;
+    // 同じファイルの const / 関数宣言（const noop = () => {}）は中身まで見る。
+    if (n.type === 'Identifier') return depth < 20 && constInits.has(n.name) && isEmptyHandler(constInits.get(n.name), depth + 1);
     if (![...FUNCTIONS, 'FunctionDeclaration'].includes(n.type)) return false;
     const isNoValue = (x) => {
       const v = unwrapExpr(x);
@@ -1053,7 +1055,7 @@ exceptions.forEach((e, i) => {
     if (n?.type !== 'ObjectExpression') return false;
     const label = unwrapExpr(propOf(n, 'label'));
     if (!label || isNullishLiteral(label)) return false;
-    const text = foldString(label, new Map());
+    const text = foldString(label, constInits);
     return !(text != null && text.trim() === '') && !isEmptyHandler(propOf(n, 'onClick'));
   };
 
@@ -1144,20 +1146,80 @@ exceptions.forEach((e, i) => {
     }
   };
 
-  // 計算したキー（deps["show" + "Toast"]）も畳んで名前にする。constStrings は走査中のファイルのもの。
-  let constStrings = new Map();
-  const memberName = (m) => (m.computed ? foldString(m.property, constStrings) : m.property?.name);
-  const propName = (p) => (p.computed ? foldString(p.key, constStrings) : keyName(p.key));
+  // 計算したキー（deps["show" + "Toast"]）も畳んで名前にする。constInits は走査中のファイルの const と関数宣言。
+  let constInits = new Map();
+  const memberName = (m) => (m.computed ? foldString(m.property, constInits) : m.property?.name);
+  const propName = (p) => (p.computed ? foldString(p.key, constInits) : keyName(p.key));
   const isShowToastRef = (node) => {
     const u = unwrapExpr(node);
     return (u?.type === 'Identifier' && u.name === 'showToast') ||
       (u?.type === 'MemberExpression' && memberName(u) === 'showToast');
   };
-  // メソッド呼び出しで showToast を渡してよい場所（遅延読み込みしたモジュールの関数）。
+  // showToast を引数で渡してよい関数。受け取る側の引数も showToast と名付けてあり、呼び出しを検査できる。
+  // それ以外の関数には渡せない（受け取る側が別名の引数で呼んでも、ファイルをまたぐと検査が届かないため）。
   const PASS_TOAST_ALLOWLIST = [
-    { file: 'src/app/App.tsx', method: 'notifyPdfDone' },
-    { file: 'src/app/App.tsx', method: 'savePastedImage' },
+    { file: 'src/app/App.tsx', callee: 'notifyPdfDone' },
+    { file: 'src/app/App.tsx', callee: 'savePastedImage' },
+    { file: 'src/app/App.tsx', callee: 'useDocumentClose' },
   ];
+  const calleeName = (callee) => (callee?.type === 'MemberExpression' ? memberName(callee) : callee?.type === 'Identifier' ? callee.name : null);
+  const EXPR_WRAPPERS = new Set(['ParenthesizedExpression', 'ChainExpression', 'TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion']);
+  // 実行時に決まる名前で取り出した値（deps[name]・cond ? deps[name] : x）。showToast かどうかを静的に決められない。
+  const isDynamicRef = (node) => {
+    const n = unwrapExpr(node);
+    switch (n?.type) {
+      case 'MemberExpression': return n.computed && memberName(n) == null;
+      case 'ConditionalExpression': return isDynamicRef(n.consequent) || isDynamicRef(n.alternate);
+      case 'LogicalExpression': return isDynamicRef(n.left) || isDynamicRef(n.right);
+      case 'AwaitExpression': return isDynamicRef(n.argument);
+      default: return false;
+    }
+  };
+  // showToast を値として置いてよい位置か。専用の検査（別名・配列・受け渡し）がある位置も true にして、重ねて報告しない。
+  const isAllowedToastPosition = (node, ancestors) => {
+    let i = ancestors.length - 1;
+    let child = node;
+    while (i >= 0 && EXPR_WRAPPERS.has(ancestors[i].type)) child = ancestors[i--];
+    const host = ancestors[i];
+    switch (host?.type) {
+      case 'CallExpression':
+      case 'ArrayExpression':
+      case 'ArrayPattern':
+      case 'RestElement':
+      case 'AssignmentExpression':
+      case 'AssignmentPattern':
+      case 'ArrowFunctionExpression':
+      case 'FunctionExpression':
+      case 'FunctionDeclaration':
+        // 関数では仮引数と名前だけ。本体の式（() => showToast）は戻り値で持ち出す形なので通さない。
+        return host.body !== child;
+      case 'MemberExpression':
+        if (host.property === child && !host.computed) return true;
+        return host.object === child && ['call', 'apply', 'bind'].includes(memberName(host));
+      case 'VariableDeclarator':
+        return host.id === child || host.id.type === 'Identifier';
+      case 'Property':
+      case 'MethodDefinition':
+        return true;
+      case 'PropertyDefinition':
+        return host.value !== child || propName(host) === 'showToast';
+      case 'JSXExpressionContainer':
+        return ancestors[i - 1]?.type === 'JSXAttribute' && ancestors[i - 1].name?.name === 'showToast';
+      case 'IfStatement':
+      case 'ConditionalExpression':
+        return host.test === child;
+      case 'ImportSpecifier':
+        return keyName(host.imported) === host.local.name;
+      case 'ExportSpecifier':
+        return keyName(host.local) === keyName(host.exported);
+      case 'TSTypeQuery':
+        return false;
+      default:
+        return host?.type.startsWith('TS') ?? false;
+    }
+  };
+  const TOAST_MODULE = 'src/ui/components/Banner.tsx';
+  const isToastModule = (node) => /(?:^|\/)Banner(?:\.tsx)?$/.test(foldString(node, constInits) ?? '');
   const REACT_HOOK_DEP_NAMES = new Set([
     'useCallback',
     'useEffect',
@@ -1261,17 +1323,55 @@ exceptions.forEach((e, i) => {
   for (const file of testFiles('src', (n) => /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n))) {
     const { source, program } = parseFile(file);
     const lineOf = (node) => source.slice(0, node.start).split('\n').length;
-    constStrings = new Map();
+    constInits = new Map();
+    const boundNames = new Map();
+    const dynamicNames = new Set();
+    const bind = (p) => {
+      if (!p) return;
+      if (p.type === 'Identifier') boundNames.set(p.name, (boundNames.get(p.name) ?? 0) + 1);
+      else if (p.type === 'AssignmentPattern') bind(p.left);
+      else if (p.type === 'RestElement') bind(p.argument);
+      else if (p.type === 'ArrayPattern') p.elements.forEach(bind);
+      else if (p.type === 'ObjectPattern') p.properties.forEach((q) => bind(q.type === 'RestElement' ? q : q.value));
+    };
     const collectConsts = (node) => {
-      if (node.type === 'VariableDeclaration' && node.kind === 'const') {
-        for (const d of node.declarations) if (d.id.type === 'Identifier' && d.init) constStrings.set(d.id.name, d.init);
+      if (node.type === 'VariableDeclaration') {
+        for (const d of node.declarations) {
+          bind(d.id);
+          if (node.kind === 'const' && d.id.type === 'Identifier' && d.init) constInits.set(d.id.name, d.init);
+        }
       }
+      if ([...FUNCTIONS, 'FunctionDeclaration'].includes(node.type)) node.params.forEach(bind);
+      if (node.type === 'FunctionDeclaration' && node.id) {
+        bind(node.id);
+        constInits.set(node.id.name, node);
+      }
+      if (node.type === 'CatchClause') bind(node.param);
       for (const child of Object.values(node)) {
         if (Array.isArray(child)) child.forEach((item) => { if (item?.type) collectConsts(item); });
         else if (child?.type) collectConsts(child);
       }
     };
     collectConsts(program);
+    // 同じ名前が 2 回以上束縛されていると（引数での隠蔽を含む）どの値か決められないので、畳まない。
+    for (const [name, count] of boundNames) if (count > 1) constInits.delete(name);
+    const collectDynamicNames = (node) => {
+      const [target, value] =
+        node.type === 'VariableDeclarator' ? [node.id, node.init]
+          : node.type === 'AssignmentExpression' || node.type === 'AssignmentPattern' ? [node.left, node.right] : [];
+      if (target?.type === 'Identifier' && isDynamicRef(value)) dynamicNames.add(target.name);
+      for (const child of Object.values(node)) {
+        if (Array.isArray(child)) child.forEach((item) => { if (item?.type) collectDynamicNames(item); });
+        else if (child?.type) collectDynamicNames(child);
+      }
+    };
+    collectDynamicNames(program);
+    const isDynamicCallee = (node) => {
+      const n = unwrapExpr(node);
+      if (n?.type === 'Identifier') return dynamicNames.has(n.name);
+      if (n?.type === 'MemberExpression' && ['call', 'apply', 'bind'].includes(memberName(n))) return isDynamicCallee(n.object);
+      return isDynamicRef(n);
+    };
 
     const walk = (node, ancestors) => {
       if (node.type === 'CallExpression') {
@@ -1364,15 +1464,17 @@ exceptions.forEach((e, i) => {
         ) {
           errors.push(`${file}:${lineOf(node)} showToast.${memberName(callee)}: 別名で呼ばず showToast({ ... }) と直接書く（ADR-036 §3.2、G-003）`);
         }
-        // Reflect.apply(deps.showToast, …)・fn.call.call(showToast, …)・.then(showToast) など。
-        // 受け取る側の引数を showToast と名付けて検査できる、名前付き関数への直接の受け渡しだけを許す。
+        // Reflect.apply(deps.showToast, …)・fn.call.call(showToast, …)・.then(showToast)・send(showToast, request) など。
         const passesToast = node.arguments.some((a) => isShowToastRef(a.type === 'SpreadElement' ? a.argument : a));
-        if (passesToast && (callee?.type !== 'Identifier' || ['apply', 'call', 'bind'].includes(callee.name)) &&
-          !PASS_TOAST_ALLOWLIST.some((e) => e.file === file && e.method === memberName(callee))) {
-          errors.push(`${file}:${lineOf(node)} showToast: メソッドや Reflect へ渡して間接に呼べない（ADR-036 §3.2、G-003）`);
+        if (passesToast && !PASS_TOAST_ALLOWLIST.some((e) => e.file === file && e.callee === calleeName(callee))) {
+          errors.push(`${file}:${lineOf(node)} showToast: メソッドや Reflect へ渡して間接に呼べない（渡せるのは許可した関数だけ。ADR-036 §3.2、G-003）`);
+        }
+        // 実行時に組み立てた名前で取り出した関数は、引数も変数だと通知かどうか分からない。呼び先は静的な名前で書く。
+        if (isDynamicCallee(node.callee)) {
+          errors.push(`${file}:${lineOf(node)} 実行時に決まる名前で取り出した関数を呼べない（showToast かどうかを検査できない。obj.name(...) と書く。ADR-036 §3.2、G-003）`);
         }
         // Reflect.get(deps, "showToast") のように名前を文字列で渡して取り出す形。
-        if (node.arguments.some((a) => foldString(a, constStrings) === 'showToast')) {
+        if (node.arguments.some((a) => foldString(a, constInits) === 'showToast')) {
           errors.push(`${file}:${lineOf(node)} showToast: 名前を文字列で渡して取り出せない（ADR-036 §3.2、G-003）`);
         }
         if (callee?.type === 'Identifier' && callee.name === 'setToast') {
@@ -1381,6 +1483,54 @@ exceptions.forEach((e, i) => {
           const inShowToast = file === 'src/app/App.tsx' && enclosingOwnerName(ancestors) === 'showToast';
           if (!closes && !inShowToast) {
             errors.push(`${file}:${lineOf(node)} setToast: トーストは showToast({ urgency, ... }) 経由で出す（直呼びは showToast の定義と setToast(null) だけ。ADR-036 §3.2、G-003）`);
+          }
+        }
+      }
+      if (node.type === 'Identifier' && node.name === 'Reflect' &&
+        !(['MemberExpression', 'Property'].includes(parent?.type) && !parent.computed && (parent.property ?? parent.key) === node)) {
+        errors.push(`${file}:${lineOf(node)} Reflect: 名前や呼び先を隠せるので使えない（ADR-036 §3.2、G-003）`);
+      }
+      if (node.type === 'ObjectPattern' && node.properties.some((p) => p.type === 'Property' && p.computed && propName(p) == null)) {
+        errors.push(`${file}:${lineOf(node)} 実行時に決まる名前で分割代入できない（showToast かどうかを検査できない。ADR-036 §3.2、G-003）`);
+      }
+      // showToast を値として置ける位置を絞る（戻り値・条件式・別名の JSX 属性やフィールド・new の引数などで持ち出させない）。
+      if (((node.type === 'Identifier' && node.name === 'showToast') || (node.type === 'MemberExpression' && memberName(node) === 'showToast')) &&
+        !isAllowedToastPosition(node, ancestors)) {
+        errors.push(`${file}:${lineOf(node)} showToast: 値として持ち出せない（呼び出し・同じ名前での受け渡しだけ。ADR-036 §3.2、G-003）`);
+      }
+      // Toast の型と部品: 別名の関数型や、setToast 以外の名前の state・2 つ目の <Toast> で検査の外に出さない。
+      if (file !== TOAST_MODULE) {
+        const ref = node.type === 'TSTypeReference' && node.typeName?.type === 'Identifier' ? node.typeName.name : null;
+        if (ref === 'ShowToast') {
+          const owner = parent?.type === 'TSTypeAnnotation' ? ancestors[ancestors.length - 2] : null;
+          // Identifier の別名は下の検査が報告する。
+          if (!(owner?.type === 'Identifier' || (['TSPropertySignature', 'PropertyDefinition'].includes(owner?.type) && keyName(owner.key) === 'showToast'))) {
+            errors.push(`${file}:${lineOf(node)} ShowToast: 型は showToast という名前の変数・引数・プロパティに直接付ける（ADR-036 §3.2、G-003）`);
+          }
+        }
+        if (ref === 'ToastState') {
+          const at = ancestors.findLastIndex((a) => a.type === 'CallExpression' && calleeName(unwrapExpr(a.callee)) === 'useState');
+          const decl = ancestors[at - 1];
+          if (!(decl?.type === 'VariableDeclarator' && decl.id.type === 'ArrayPattern' && decl.id.elements[1]?.name === 'setToast')) {
+            errors.push(`${file}:${lineOf(node)} ToastState: const [toast, setToast] = useState<...>() 以外で使えない（ADR-036 §3.2、G-003）`);
+          }
+        }
+        if (node.type === 'ImportSpecifier' && ['Toast', 'ToastState', 'ToastRequest', 'ToastUrgency', 'ShowToast'].includes(keyName(node.imported))) {
+          const name = keyName(node.imported);
+          if (node.local.name !== name || !(name === 'ShowToast' || (file === 'src/app/App.tsx' && ['Toast', 'ToastState'].includes(name)))) {
+            errors.push(`${file}:${lineOf(node)} ${name}: 別名や許可外のファイルで読み込めない（通知は showToast({ ... }) で出す。ADR-036 §3.2、G-003）`);
+          }
+        }
+        const wholeModule =
+          (node.type === 'ImportDeclaration' && node.specifiers.some((s) => s.type === 'ImportNamespaceSpecifier')) ||
+          ['ImportExpression', 'ExportAllDeclaration', 'ExportNamedDeclaration', 'TSImportType'].includes(node.type);
+        if (wholeModule && node.source && isToastModule(node.source)) {
+          errors.push(`${file}:${lineOf(node)} Banner.tsx をまとめて読み込む・再公開する形は使えない（Toast の持ち出しを検査できない。ADR-036 §3.2、G-003）`);
+        }
+        if (node.type === 'JSXOpeningElement' && node.name?.name === 'Toast') {
+          const value = node.attributes.find((a) => a.name?.name === 'toast')?.value?.expression;
+          if (node.attributes.some((a) => a.type !== 'JSXAttribute') || value?.type !== 'Identifier' || value.name !== 'toast') {
+            errors.push(`${file}:${lineOf(node)} <Toast>: toast={toast}（setToast と対の state）だけを渡す（ADR-036 §3.2、G-003）`);
           }
         }
       }
