@@ -80,7 +80,7 @@ pub enum Trigger {
     Save,
     /// 文書を離れるとき（切り替え・閉じる・終了・Rename・Archive）。
     Leave,
-    /// 「この版に戻す」の前（PR6 で使う）。
+    /// 「この版に戻す」「この部分を戻す」の前。
     Restore,
 }
 
@@ -229,6 +229,14 @@ pub fn list_versions(dir: &Path) -> Vec<Version> {
         .collect();
     sort_versions(&mut versions);
     versions
+}
+
+/// 版のバイト列。読めない・名前の hash と中身が合わない（壊れた）版は None（ADR-037 §6）。
+pub fn read_version(version: &Version) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(&version.file).ok()?;
+    hash_bytes(&bytes)
+        .starts_with(&version.hash_prefix)
+        .then_some(bytes)
 }
 
 fn sort_versions(versions: &mut [Version]) {
@@ -748,7 +756,7 @@ impl History {
         (self.clock)()
     }
 
-    /// 最後に版を残せなかった時刻。一覧の先頭に出す（ADR-037 §6。表示は PR6）。
+    /// 最後に版を残せなかった時刻。一覧の先頭に出す（ADR-037 §6）。
     pub fn last_failure(&self, doc: &Path) -> Option<u64> {
         self.failures.lock().ok()?.get(doc).copied()
     }
@@ -827,6 +835,16 @@ impl History {
             // `external` は間隔で間引かないので TooSoon は来ないが、来ても残していないので失敗にする。
             Some(Outcome::TooSoon) | None => Err(ExternalNotKept::Failed),
         }
+    }
+
+    /// 「戻す」の直前（ADR-037 §1 の 4）。`current` はディスクの今の内容。
+    ///
+    /// 最新の版と同じ内容でも `restore` として残す（AC-S-6）。残せたときだけ true。呼び出し元は false なら戻さない。
+    pub fn keep_restore(&self, doc: &Path, current: &[u8]) -> bool {
+        matches!(
+            self.keep(doc, current, Trigger::Restore),
+            Some(Outcome::Recorded(_))
+        )
     }
 
     /// 保存の成功のあと（ADR-037 §1 の 2）。間隔で間引く。

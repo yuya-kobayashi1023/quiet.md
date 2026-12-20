@@ -3,6 +3,7 @@
 //! Frontend からの唯一の入口。名前は `architecture/interfaces.md` に合わせる。
 
 pub mod document;
+pub mod history;
 pub mod system;
 pub mod workspace;
 

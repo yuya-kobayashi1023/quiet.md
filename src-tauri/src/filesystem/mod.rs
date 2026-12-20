@@ -75,6 +75,26 @@ fn detect_line_ending(text: &str) -> LineEnding {
     }
 }
 
+/// メモリ上の本文と、保存時に戻す BOM・改行コード。
+pub struct DecodedText {
+    /// 常に LF・BOM なし。
+    pub content: String,
+    pub has_bom: bool,
+    pub line_ending: LineEnding,
+}
+
+/// ディスクのバイト列を、メモリ上の本文の形にする。UTF-8 でなければ None。`serialize` の逆。
+pub fn decode(bytes: &[u8]) -> Option<DecodedText> {
+    let has_bom = bytes.starts_with(&BOM);
+    let text = std::str::from_utf8(if has_bom { &bytes[BOM.len()..] } else { bytes }).ok()?;
+    Some(DecodedText {
+        // メモリ上は常に LF で扱い、保存時に元の改行コードへ戻す。
+        content: text.replace("\r\n", "\n"),
+        has_bom,
+        line_ending: detect_line_ending(text),
+    })
+}
+
 /// ファイルを読む。
 ///
 /// UTF-8 のみ正式サポート（`domain/document-model.md` §11）。
@@ -83,14 +103,9 @@ pub fn read_document(path: &Path) -> Result<DocumentContent> {
     let bytes = std::fs::read(path).map_err(|e| NativeError::from_io(&e, path))?;
     let meta = std::fs::metadata(path).map_err(|e| NativeError::from_io(&e, path))?;
 
-    let has_bom = bytes.starts_with(&BOM);
-    let body = if has_bom { &bytes[3..] } else { &bytes[..] };
-
-    let text = String::from_utf8(body.to_vec()).map_err(|_| NativeError::UnsupportedEncoding {
+    let text = decode(&bytes).ok_or_else(|| NativeError::UnsupportedEncoding {
         path: path.display().to_string(),
     })?;
-
-    let line_ending = detect_line_ending(&text);
 
     Ok(DocumentContent {
         path: path.display().to_string(),
@@ -98,11 +113,10 @@ pub fn read_document(path: &Path) -> Result<DocumentContent> {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default(),
-        // メモリ上は常に LF で扱い、保存時に元の改行コードへ戻す。
-        content: text.replace("\r\n", "\n"),
+        content: text.content,
         encoding: "utf-8",
-        has_bom,
-        line_ending,
+        has_bom: text.has_bom,
+        line_ending: text.line_ending,
         revision: DiskRevision {
             modified_at: modified_at(&meta),
             size: meta.len(),
