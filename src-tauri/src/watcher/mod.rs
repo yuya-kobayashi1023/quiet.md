@@ -101,7 +101,7 @@ fn is_ignored(path: &Path) -> bool {
     })
 }
 
-fn handle_events(
+pub(crate) fn handle_events(
     self_writes: &SelfWrites,
     events: Vec<DebouncedEvent>,
     mut emit: impl FnMut(FileWatchEvent),

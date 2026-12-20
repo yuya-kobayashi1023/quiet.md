@@ -730,6 +730,73 @@ mod tests {
         );
     }
 
+    /// #78: 監視が止まっているあいだ（フォルダの切り替え中など）に外部で B になり、Quiet が B を
+    /// 読み込みや版の問い合わせで知ったときも、そのあと外部で A に戻った変更を自己保存と誤認しない。
+    #[test]
+    fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_reading_external_edit() {
+        use crate::watcher::{handle_events, FileWatchEvent};
+
+        type Learn = fn(WindowState, String) -> String;
+        let by_read: Learn = |s, p| read_document(s, p).unwrap().revision.content_hash;
+        let by_revision: Learn = |s, p| document_revision(s, p).unwrap().content_hash;
+
+        for (name, learn) in [("read", by_read), ("revision", by_revision)] {
+            let path =
+                std::env::temp_dir().join(format!("quiet-return-{name}-{}.md", std::process::id()));
+            std::fs::write(&path, b"opened").unwrap();
+            let path = paths::canonicalize(&path).unwrap();
+            let state = WindowState::default();
+            state.allow_file(&path);
+            let save = || {
+                let input = SaveInput {
+                    keep_external: false,
+                    path: path.display().to_string(),
+                    content: "A".into(),
+                    has_bom: false,
+                    line_ending: LineEnding::Lf,
+                    expected_revision: Some(filesystem::current_revision(&path).unwrap()),
+                };
+                save_document(state.clone(), input).unwrap()
+            };
+            let learned = || learn(state.clone(), path.display().to_string());
+            let notified = || {
+                let event =
+                    notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+                        .add_path(path.clone());
+                let event =
+                    notify_debouncer_full::DebouncedEvent::new(event, std::time::Instant::now());
+                let mut events = Vec::new();
+                handle_events(&state.self_writes, vec![event], |payload| events.push(payload));
+                events
+            };
+
+            let saved = save();
+            // 自分の保存した内容を読んでも、自己保存の通知は出さない。
+            assert_eq!(learned(), saved.content_hash);
+            assert!(notified().is_empty(), "{name}");
+
+            // B は watcher に届かず、読み込みだけが B を知る。
+            std::fs::write(&path, b"B").unwrap();
+            assert_eq!(learned(), filesystem::hash_bytes(b"B"));
+
+            std::fs::write(&path, b"A").unwrap();
+            let events = notified();
+            assert!(
+                matches!(events.as_slice(), [FileWatchEvent::Changed { revision, .. }]
+                    if revision.content_hash == saved.content_hash),
+                "{name}: {events:?}"
+            );
+            // 履歴の判定に使う最後に書いた版は残し、次の自己保存からまた抑制する。
+            assert_eq!(
+                state.self_writes.last_written(&path).as_ref(),
+                Some(&saved.content_hash)
+            );
+            save();
+            assert!(notified().is_empty(), "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+
     #[test]
     fn saving_a_known_revision_does_not_recreate_a_removed_file() {
         let path = std::env::temp_dir().join(format!("quiet-removed-{}.md", std::process::id()));
