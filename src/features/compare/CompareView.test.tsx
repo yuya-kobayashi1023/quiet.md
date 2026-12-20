@@ -39,7 +39,7 @@ function render(mine: string, theirs: string, onClose = vi.fn()) {
   return onClose;
 }
 
-it("見出し行を先に出し、計算が終わったら か所 の数と 1 列の本文を出す", async () => {
+it("AC-T-2 AC-T-3: 見出し行を先に出し、計算が終わったら か所 の数と 1 列の本文を出す", async () => {
   render("前\n吾輩は猫である。\n後", "前\n吾輩は犬である。\n後");
   expect(host.querySelector(".compare-title")?.textContent).toContain("差分を計算しています");
   await settle();
@@ -64,7 +64,7 @@ it("読み取り専用（本文を書き換えられない）", async () => {
   expect(content.getAttribute("aria-readonly")).toBe("true");
 });
 
-it("違いの無い長い範囲は折りたたみ、押すと開く", async () => {
+it("AC-T-3: 違いの無い長い範囲は折りたたみ、押すと開く", async () => {
   const lines = Array.from({ length: 40 }, (_, i) => `行${i + 1}`);
   const changed = lines.map((l, i) => (i === 20 ? "変更" : l));
   render(lines.join("\n"), changed.join("\n"));

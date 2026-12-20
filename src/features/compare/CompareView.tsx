@@ -8,9 +8,12 @@
  * - 差分の計算は Worker（使えなければ 1 フレーム描いてから）。見出し行を先に出し、計算中も入力を止めない
  * - 出入りの動きは小さな位置の移動だけで、全画面のフェードは使わない。reduced motion では動かない（AC-R-8）
  *
- * 入口（競合の banner・Command Palette）はこの部品の外で作る（PR5 / PR6）。
+ * - 競合では、かたまりごとに「自分 / 外部」を選べる（`selection`。ADR-038 §3）。かたまりの頭の行のボタンと、
+ *   `Alt+↑` / `Alt+↓`（前後のかたまり）・`Enter`（切り替え）で選ぶ。選んだ側は文字でも示す（色だけに頼らない）
+ *
+ * 入口（競合の banner・Command Palette）と決める操作はこの部品の外で作る（ConflictCompare.tsx / PR6）。
  */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import {
@@ -19,6 +22,7 @@ import {
   type CompareFold,
   type CompareModel,
 } from "@/domain/document/compare-view";
+import { stepHunk, type HunkChoice } from "@/domain/document/conflict-diff";
 import { whenNotComposing } from "@/ui/ime";
 import { computeCompare } from "./compute-compare";
 import "./compare.css";
@@ -36,7 +40,20 @@ export interface CompareViewProps {
   actions?: ReactNode;
   /** 計算が終わったときに呼ぶ（PR5 でかたまりの選択に使う）。 */
   onModel?: (model: CompareModel) => void;
+  /** かたまりごとの選択（競合だけ）。無ければ選ぶ操作を出さない（履歴）。 */
+  selection?: HunkSelection;
+  /** 見出しの下に出す一文（例: 「ファイルが外で再び変更されました。もう一度選んでください。」）。 */
+  notice?: string;
   onClose: () => void;
+}
+
+export interface HunkSelection {
+  /** かたまりの順の選択。長さはかたまりの数。 */
+  choices: readonly HunkChoice[];
+  /** キーボードで選んでいるかたまり。 */
+  current: number | null;
+  onToggle: (index: number) => void;
+  onCurrent: (index: number | null) => void;
 }
 
 type Status = { kind: "computing" } | { kind: "ready"; model: CompareModel } | { kind: "failed" };
@@ -48,10 +65,17 @@ export default function CompareView({
   theirsLabel,
   actions,
   onModel,
+  selection,
+  notice,
   onClose,
 }: CompareViewProps) {
   const root = useRef<HTMLElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  // キーボードで移ったかたまりへ、描き直したあとでフォーカスを移す。
+  const focusHunk = useRef(false);
   // 開く前にフォーカスのあった場所（多くは Editor）。描画の前に覚える（隠すとフォーカスが外れるため）。
   const [opener] = useState(() =>
     typeof document === "undefined" ? null : (document.activeElement as HTMLElement | null),
@@ -114,11 +138,65 @@ export default function CompareView({
       parent: host.current,
       state: EditorState.create({
         doc: status.model.text,
-        extensions: compareExtensions(status.model, theirsLabel, heading),
+        extensions: [
+          compareExtensions(status.model, theirsLabel, heading),
+          hunkField(status.model, (i) => {
+            // ボタンは選択が替わると作り直される。押したボタン（Enter のネイティブの click を含む）へフォーカスを戻し、
+            // 続く Alt+↑ / Alt+↓・Esc が比べる画面に届くようにする（PR #117 レビュー P2）。
+            focusHunk.current = true;
+            selectionRef.current?.onCurrent(i);
+            selectionRef.current?.onToggle(i);
+          }),
+        ],
       }),
     });
-    return () => view.destroy();
+    viewRef.current = view;
+    return () => {
+      viewRef.current = null;
+      view.destroy();
+    };
   }, [status, theirsLabel, heading]);
+
+  const choices = selection?.choices;
+  const current = selection?.current ?? null;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || status.kind !== "ready" || !choices || choices.length !== status.model.count) return;
+    const line = current != null ? status.model.hunkLines[current] : undefined;
+    const effects: StateEffect<unknown>[] = [setHunks.of({ choices, current })];
+    if (line != null && focusHunk.current) {
+      effects.push(EditorView.scrollIntoView(view.state.doc.line(line + 1).from, { y: "center" }));
+    }
+    view.dispatch({ effects });
+    if (line != null && focusHunk.current) {
+      focusHunk.current = false;
+      view.dom.querySelector<HTMLButtonElement>(`.compare-hunk[data-hunk="${current}"] button`)?.focus({ preventScroll: true });
+    }
+  }, [status, choices, current]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (!selection || status.kind !== "ready") return;
+    if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const next = stepHunk(selection.current, e.key === "ArrowDown" ? 1 : -1, status.model.count);
+      focusHunk.current = true;
+      selection.onCurrent(next);
+      return;
+    }
+    // かたまりのボタンは自分で切り替える。それ以外の場所の Enter は、選んでいるかたまりを切り替える。
+    if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey && selection.current != null) {
+      if ((e.target as HTMLElement).closest("button")) return;
+      e.preventDefault();
+      focusHunk.current = true;
+      selection.onToggle(selection.current);
+    }
+  };
 
   const summary =
     status.kind === "computing"
@@ -136,13 +214,7 @@ export default function CompareView({
       role="region"
       aria-label={heading}
       tabIndex={-1}
-      onKeyDown={whenNotComposing((e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }
-      })}
+      onKeyDown={whenNotComposing(onKeyDown)}
     >
       <header className="compare-header">
         <h2 className="compare-title">
@@ -152,6 +224,7 @@ export default function CompareView({
             {summary}
           </span>
         </h2>
+        {notice ? <p className="compare-notice">{notice}</p> : null}
         <div className="compare-actions">
           {actions}
           <button type="button" className="compare-close" onClick={onClose}>
@@ -165,6 +238,68 @@ export default function CompareView({
 }
 
 // ---- CodeMirror の表示 ----
+
+const setHunks = StateEffect.define<{ choices: readonly HunkChoice[]; current: number | null }>();
+
+/** かたまりの頭に置く、選んだ側の表示と切り替えのボタン。 */
+class HunkWidget extends WidgetType {
+  constructor(
+    readonly index: number,
+    readonly choice: HunkChoice,
+    readonly current: boolean,
+    readonly toggle: (index: number) => void,
+  ) {
+    super();
+  }
+  override eq(other: HunkWidget) {
+    return other.index === this.index && other.choice === this.choice && other.current === this.current;
+  }
+  toDOM() {
+    const box = document.createElement("div");
+    box.className = "compare-hunk";
+    box.dataset.hunk = String(this.index);
+    box.dataset.choice = this.choice;
+    if (this.current) box.dataset.current = "";
+    const state = document.createElement("span");
+    state.className = "compare-hunk-state";
+    state.textContent = this.choice === "mine" ? "自分の版を使う" : "外部の版を使う";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "compare-hunk-toggle";
+    button.textContent = this.choice === "mine" ? "外部の版にする" : "自分の版に戻す";
+    button.setAttribute("aria-label", `${this.index + 1} か所目を${button.textContent}`);
+    button.addEventListener("click", () => this.toggle(this.index));
+    box.append(state, button);
+    return box;
+  }
+  override ignoreEvent() {
+    return true;
+  }
+}
+
+function hunkField(model: CompareModel, toggle: (index: number) => void): Extension {
+  const build = (state: EditorState, choices: readonly HunkChoice[] | null, current: number | null) => {
+    const builder = new RangeSetBuilder<Decoration>();
+    if (!choices) return builder.finish();
+    model.hunkLines.forEach((line, i) => {
+      const at = state.doc.line(line + 1).from;
+      builder.add(
+        at,
+        at,
+        Decoration.widget({ block: true, side: -1, widget: new HunkWidget(i, choices[i] ?? "mine", current === i, toggle) }),
+      );
+    });
+    return builder.finish();
+  };
+  return StateField.define<DecorationSet>({
+    create: (state) => build(state, null, null),
+    update(value, tr) {
+      for (const e of tr.effects) if (e.is(setHunks)) return build(tr.state, e.value.choices, e.value.current);
+      return value;
+    },
+    provide: (field) => EditorView.decorations.from(field),
+  });
+}
 
 const unfold = StateEffect.define<number>();
 

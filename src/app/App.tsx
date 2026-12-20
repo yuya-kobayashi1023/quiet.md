@@ -48,7 +48,6 @@ import {
   countWords,
   derivedStatsDelayMs,
 } from "@/domain/document/edit-performance";
-import { relativeNoteTarget } from "@/domain/document/note-path";
 import {
   filenameWithExtension,
   type DocumentSummary,
@@ -129,6 +128,8 @@ const SearchAllPanel = preloadable(() =>
 );
 // 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
 const CompareView = lazy(() => import("@/features/compare/CompareView"));
+const loadConflictCompare = () => import("@/features/compare/ConflictCompare");
+const ConflictCompare = lazy(loadConflictCompare);
 const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
 const SyncScroll = lazy(() =>
   import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
@@ -206,9 +207,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
-  // 比べる画面。入口（競合の banner・Palette）は PR5 / PR6。開発時だけ E2E から直接開ける。
+  // 比べる画面（履歴の入口は PR6）。開発時だけ E2E から直接開ける。競合の比べる画面は docState.compare。
   const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
   if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
+  /** 競合の比べる画面（ADR-038）。入口は競合の banner と Command Palette の「差分を見る」。 */
+  const conflictView = docState.compare?.view;
   const [searchAllOpen, setSearchAllOpen] = useState(false);
   /** Search All から飛んできた行き先。文書を開いた後に消費する。 */
   const [pendingHit, setPendingHit] = useState<SearchHit | null>(null);
@@ -801,58 +804,53 @@ export function App() {
   }, [openPath, showToast]);
 
   const openRelative = useCallback((href: string) => {
-    const path = relativeNoteTarget(baseDir, href);
-    const target = workspace.snapshot?.documents.find((d) => d.path === path);
-    if (target) void openDocument(target);
-    else {
-      showToast({
-        urgency: "action_required",
-        message: "リンク先のノートがワークスペースに見つかりません",
-      });
-    }
+    const open = (path: string | null) => {
+      const target = workspace.snapshot?.documents.find((d) => d.path === path);
+      if (target) void openDocument(target);
+      else {
+        showToast({
+          urgency: "action_required",
+          message: "リンク先のノートがワークスペースに見つかりません",
+        });
+      }
+    };
+    loadDeferredEditing().then((m) => open(m.relativeNoteTarget(baseDir, href)), () => open(null));
   }, [baseDir, workspace.snapshot, openDocument, showToast]);
   const live = settings.viewMode === "write" && settings.editMode === "live";
   const liveOptions = useMemo(() => live ? { baseDir, openDocument: openRelative, openTable: setTable } : undefined,
     [live, baseDir, openRelative]);
-
-  /** ファイルを選んで開く。Workspace の外でもよい（U-001）。 */
-  const openFile = useCallback(async () => {
-    const path = await native.chooseMarkdownFile();
-    if (!path) return;
-    try {
-      await openPath(path);
-    } catch (error) {
-      showToast({
-        urgency: "action_required",
-        message: errorMessage(error, OPEN_FILE_ERR),
-      });
-    }
-  }, [openPath, showToast]);
 
   const beginRename = useCallback((title: string) => {
     setTitleDraft(title);
     setTitleFocusToken((n) => n + 1);
   }, []);
 
-  const newNote = useCallback(async () => {
-    if (!workspace.snapshot) {
-      showToast({ urgency: "action_required", message: "先に Workspace を開いてください" });
-      return;
-    }
-    try {
-      if (!(await documentService.flush())) return;
-      const doc = await native.createDocument({});
-      await workspaceService.refresh();
-      if (!(await openDocument(doc))) return;
-      // 作成直後は Rename 状態に入る（interactions.md §4）。
-      beginRename(doc.title);
-    } catch (error) {
-      showToast({
-        urgency: "action_required",
-        message: errorMessage(error, "作成できません"),
-      });
-    }
-  }, [beginRename, openDocument, showToast, workspace.snapshot]);
+  /**
+   * 開く・作る・サイドバーのメニューの操作（sidebar-actions.ts）。
+   * アイドル時に先読みしているので、選んだ時点ではほぼ読み込み済み。
+   */
+  const runSidebarAction = useCallback(
+    (run: (actions: SidebarActions, deps: SidebarActionDeps) => Promise<void>) => {
+      const deps: SidebarActionDeps = {
+        showToast,
+        notifyQuiet,
+        openDocument,
+        beginRename,
+        openPath,
+        openWorkspacePath,
+        forgetMissingWorkspace,
+        clearSelection: () => setSelection(EMPTY_SELECTION),
+      };
+      loadSidebarActions()
+        .then((actions) => run(actions, deps))
+        // 読み込みの失敗。操作そのものの失敗は run の中で Toast にしている。
+        .catch(() => showToast({ urgency: "action_required", message: "操作に失敗しました" }));
+    },
+    [beginRename, forgetMissingWorkspace, notifyQuiet, openDocument, openPath, openWorkspacePath, showToast],
+  );
+  const newNote = useCallback(() => runSidebarAction((m, deps) => m.newNote(deps)), [runSidebarAction]);
+  const openFile = useCallback(() => runSidebarAction((m, deps) => m.openFile(deps)), [runSidebarAction]);
+  const openWorkspace = useCallback(() => runSidebarAction((m, deps) => m.openWorkspace(deps)), [runSidebarAction]);
 
   /** エディタへ貼り付けた画像を保存し、Markdown に書く相対パスを返す（AUTO-050）。 */
   const savePastedImage = useCallback(
@@ -873,39 +871,6 @@ export function App() {
       }
     },
     [showToast],
-  );
-
-  const openWorkspace = useCallback(async () => {
-    const path = await native.chooseWorkspace();
-    if (!path) return;
-    try {
-      await openWorkspacePath(path);
-    } catch (error) {
-      showToast({
-        urgency: "action_required",
-        message: errorMessage(error, OPEN_FOLDER_ERR),
-      });
-    }
-  }, [openWorkspacePath, showToast]);
-
-  /**
-   * Workspace 履歴の行を開く（ADR-016）。
-   *
-   * 無くなっていたらその場で履歴から外す。Recent の行と同じ扱い。
-   */
-  const openWorkspaceEntry = useCallback(
-    async (entry: WorkspaceEntry) => {
-      try {
-        await openWorkspacePath(entry.path);
-      } catch (error) {
-        if (forgetMissingWorkspace(entry, error)) return;
-        showToast({
-          urgency: "action_required",
-          message: errorMessage(error, OPEN_FOLDER_ERR),
-        });
-      }
-    },
-    [forgetMissingWorkspace, openWorkspacePath, showToast],
   );
 
   const commitTitle = useCallback(async () => {
@@ -991,29 +956,6 @@ export function App() {
   // Workspace を切り替えたら選択を捨てる（ADR-024 §4）。相対パスの指す先が変わる。
   useEffect(() => setSelection(EMPTY_SELECTION), [workspace.snapshot?.rootPath]);
 
-  /**
-   * サイドバーの右クリックメニューで選んだ操作（sidebar-actions.ts）。
-   * メニューを開くときに先読みしているので、選んだ時点ではほぼ読み込み済み。
-   */
-  const runSidebarAction = (
-    run: (actions: SidebarActions, deps: SidebarActionDeps) => Promise<void>,
-  ) => {
-    const deps: SidebarActionDeps = {
-      showToast,
-      notifyQuiet,
-      openDocument,
-      beginRename,
-      openPath,
-      openWorkspacePath,
-      openWorkspaceEntry,
-      clearSelection: () => setSelection(EMPTY_SELECTION),
-    };
-    loadSidebarActions()
-      .then((actions) => run(actions, deps))
-      // 読み込みの失敗。操作そのものの失敗は run の中で Toast にしている。
-      .catch(() => showToast({ urgency: "action_required", message: "操作に失敗しました" }));
-  };
-
   /* ---------------------------------------------------------------- *
    * TOC からの移動
    * ---------------------------------------------------------------- */
@@ -1080,9 +1022,9 @@ export function App() {
 
   /** コマンドパレットに渡す操作（AppCommandPalette）。一覧そのものはパレットと一緒に読み込む。 */
   const commandActions: AppCommandActions = {
-    newNote: () => void newNote(),
-    openWorkspace: () => void openWorkspace(),
-    openFile: () => void openFile(),
+    newNote,
+    openWorkspace,
+    openFile,
     toggleSidebar,
     toggleFocusSetting,
     setView: (mode) => setView(mode),
@@ -1094,6 +1036,8 @@ export function App() {
     startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
     showToast,
     editorView: () => editorView.current,
+    // 競合の間だけ候補に出す（ADR-038 §1）。
+    openConflictDiff: session?.problem?.kind === "conflict" ? () => void handleProblem(() => openConflictDiff()) : undefined,
   };
 
   const setView = (mode: ViewMode) => {
@@ -1153,10 +1097,10 @@ export function App() {
           setSearchAllOpen(true);
           break;
         case "new-note":
-          void newNote();
+          newNote();
           break;
         case "open-file":
-          void openFile();
+          openFile();
           break;
         case "settings":
           setSettingsOpen(true);
@@ -1214,6 +1158,12 @@ export function App() {
     }
   }, [externalChangeError]);
 
+  /** 競合の比べる画面を開く（ADR-038 §1 / §4）。開く手順も画面と一緒に遅延読み込みする。 */
+  const openConflictDiff = useCallback(
+    () => loadConflictCompare().then((m) => m.openConflictDiff(editorView)),
+    [],
+  );
+
   const problem = session?.problem ?? null;
   const copySaved = copied != null && copied.path === sessionPath;
   const problemActions = useMemo(() => {
@@ -1235,16 +1185,20 @@ export function App() {
     switch (problem.kind) {
       case "conflict": {
         const keepMine = () => void handleProblem(() => documentService.keepMine());
+        // 迷ったときにまず押すものを先頭に置く（ADR-038 §1）。
+        const diff = { label: "差分を見る", onClick: () => void handleProblem(() => openConflictDiff()) };
         // 外部の版を履歴に残せなかった（ADR-038 §3・AC-T-6）。控えなしで上書きする操作は出さない。
         // 「もう一度試す」も外部の版を残してから書く。大きすぎて残せないときは再試行しても残せないので出さない。
         if (problem.notKept) {
           return [
+            diff,
             ...(problem.notKept === "failed" ? [{ label: "もう一度試す", onClick: keepMine }] : []),
             { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
             copyAction("コピーを保存…"),
           ];
         }
         return [
+          diff,
           { label: "自分の変更を残す", onClick: keepMine },
           { label: "ディスクから再読込", onClick: () => void handleProblem(() => documentService.reloadFromDisk()) },
           copyAction("コピーを保存…"),
@@ -1286,7 +1240,7 @@ export function App() {
         ];
       }
     }
-  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast]);
+  }, [problem, sessionPath, copySaved, closeDocument, handleProblem, notifyQuiet, showToast, openConflictDiff]);
 
   const closeGuardBanner = closeGuardError ? (
     <ProblemBanner
@@ -1349,7 +1303,7 @@ export function App() {
           }
           onSelect={(doc) => void openDocument(doc)}
           onSelectionChange={setSelection}
-          onNewNote={() => void newNote()}
+          onNewNote={newNote}
           onToggleFolder={(path) => workspaceService.toggleFolder(path)}
           onOpenSettings={() => setSettingsOpen(true)}
           onContextMenu={(document, position, paths) =>
@@ -1357,8 +1311,8 @@ export function App() {
           }
           onSelectRecent={(file) => runSidebarAction((m, deps) => m.openRecent(deps, file))}
           onRecentContextMenu={(file, position) => setRecentMenu({ file, position })}
-          onSelectWorkspace={(entry) => void openWorkspaceEntry(entry)}
-          onOpenWorkspace={() => void openWorkspace()}
+          onSelectWorkspace={(entry) => runSidebarAction((m, deps) => m.openWorkspaceEntry(deps, entry))}
+          onOpenWorkspace={openWorkspace}
           onWorkspaceContextMenu={(entry, position) => setWorkspaceMenu({ entry, position })}
         />
 
@@ -1489,6 +1443,8 @@ export function App() {
                       halfWidthSeparators={settings.halfWidthSeparators}
                       focusMode={settings.focusMode}
                       typewriterMode={settings.typewriterMode}
+                      // 競合の差分を開き始めてから閉じるまでも、見せる本文と控えがずれないよう入力を止める（ADR-040）。
+                      locked={docState.deciding || (docState.compare != null && session.saveState === "conflict")}
                       onChange={(body) =>
                         documentService.edit(frontmatterPrefix.current + body)
                       }
@@ -1571,6 +1527,17 @@ export function App() {
                     <CompareView {...compare} onClose={() => setCompare(null)} />
                   </Suspense>
                 )}
+                {conflictView && (
+                  <Suspense>
+                    <ConflictCompare
+                      key={conflictView.seq}
+                      view={conflictView}
+                      editorView={editorView}
+                      frontmatterPrefix={frontmatterPrefix}
+                      notifyQuiet={notifyQuiet}
+                    />
+                  </Suspense>
+                )}
               </>
             ) : (
               <div className="empty-state">
@@ -1585,10 +1552,10 @@ export function App() {
                   <>
                     <p>ノートがありません</p>
                     <div className="empty-state-actions">
-                      <button type="button" onClick={() => void newNote()}>
+                      <button type="button" onClick={newNote}>
                         ノートを作成
                       </button>
-                      <button type="button" onClick={() => void openWorkspace()}>
+                      <button type="button" onClick={openWorkspace}>
                         フォルダを開く
                       </button>
                     </div>
@@ -1718,7 +1685,7 @@ export function App() {
             }}
             onFind={() => openFind()}
             onSearchAll={() => setSearchAllOpen(true)}
-            onOpenWorkspace={() => void openWorkspace()}
+            onOpenWorkspace={openWorkspace}
             onOpenSettings={() => setSettingsOpen(true)}
             onClose={() => setMoreMenu(null)}
           />

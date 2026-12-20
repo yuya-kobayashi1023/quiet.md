@@ -1,8 +1,8 @@
 /**
- * サイドバーの右クリックメニューから選んだ操作。
+ * サイドバーの右クリックメニューから選んだ操作と、新規作成・ファイルやフォルダを選んで開く操作。
  *
- * メニューを開くまで要らないので、Entry JS に入れず遅延読み込みする
- * （docs/knowledge/lazy-loading-entry-budget.md）。App はメニューを開くときに先読みし、
+ * 操作するまで要らないので、Entry JS に入れず遅延読み込みする
+ * （docs/knowledge/lazy-loading-entry-budget.md）。App はアイドル時とメニューを開くときに先読みし、
  * 操作を選んだときに呼ぶ。状態は持たず、App から受け取った関数だけを使う。
  */
 
@@ -11,6 +11,7 @@ import type { DocumentSummary } from "@/domain/document/types";
 import { parentOf, type RecentFile } from "@/domain/document/recents";
 import type { WorkspaceEntry } from "@/domain/document/workspaces";
 import { NativeError } from "@/domain/document/errors";
+import { documentService } from "@/services/document-service";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
 import * as native from "@/services/native-bridge";
@@ -22,8 +23,73 @@ export interface SidebarActionDeps {
   beginRename: (title: string) => void;
   openPath: (path: string) => Promise<boolean>;
   openWorkspacePath: (path: string) => Promise<void>;
-  openWorkspaceEntry: (entry: WorkspaceEntry) => Promise<void>;
+  /** 無くなっていた Workspace を履歴から外して知らせる。扱えたら true（ADR-016 §8）。 */
+  forgetMissingWorkspace: (entry: WorkspaceEntry, error: unknown) => boolean;
   clearSelection: () => void;
+}
+
+export async function newNote(deps: SidebarActionDeps): Promise<void> {
+  if (!workspaceService.store.get().snapshot) {
+    deps.showToast({ urgency: "action_required", message: "先に Workspace を開いてください" });
+    return;
+  }
+  try {
+    if (!(await documentService.flush())) return;
+    const doc = await native.createDocument({});
+    await workspaceService.refresh();
+    if (!(await deps.openDocument(doc))) return;
+    // 作成直後は Rename 状態に入る（interactions.md §4）。
+    deps.beginRename(doc.title);
+  } catch (error) {
+    deps.showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "作成できません",
+    });
+  }
+}
+
+/** ファイルを選んで開く。Workspace の外でもよい（U-001）。 */
+export async function openFile(deps: SidebarActionDeps): Promise<void> {
+  const path = await native.chooseMarkdownFile();
+  if (!path) return;
+  try {
+    await deps.openPath(path);
+  } catch (error) {
+    deps.showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "ファイルを開けません",
+    });
+  }
+}
+
+export async function openWorkspace(deps: SidebarActionDeps): Promise<void> {
+  const path = await native.chooseWorkspace();
+  if (!path) return;
+  try {
+    await deps.openWorkspacePath(path);
+  } catch (error) {
+    deps.showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "フォルダを開けません",
+    });
+  }
+}
+
+/**
+ * Workspace 履歴の行を開く（ADR-016）。
+ *
+ * 無くなっていたらその場で履歴から外す。Recent の行と同じ扱い。
+ */
+export async function openWorkspaceEntry(deps: SidebarActionDeps, entry: WorkspaceEntry): Promise<void> {
+  try {
+    await deps.openWorkspacePath(entry.path);
+  } catch (error) {
+    if (deps.forgetMissingWorkspace(entry, error)) return;
+    deps.showToast({
+      urgency: "action_required",
+      message: error instanceof NativeError ? error.message : "フォルダを開けません",
+    });
+  }
 }
 
 async function copyPath(
@@ -44,7 +110,7 @@ export async function runWorkspaceAction(
   try {
     switch (action) {
       case "open":
-        await deps.openWorkspaceEntry(entry);
+        await openWorkspaceEntry(deps, entry);
         break;
       case "open-new-window":
         await native.openWorkspaceInNewWindow(entry.path);

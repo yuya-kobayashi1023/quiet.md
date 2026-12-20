@@ -76,6 +76,8 @@ hashは最後に読み書きした内容のものをメモリに保持し、
 Rust は対象窓で許可されたパスの内容を読み、hash が違えば `CONFLICT` を返し、一致すればその内容を直接退避する。
 退避に失敗した場合は保存に進まない。成功後も保存時に同じ版で照合する（ADR-039）。
 
+`set_aside_body(path, content, base)` は、渡した本文を `recovery/discarded/` に直接書く。原稿の snapshot には触れない（ADR-040）。
+
 [DECIDED: ADR-038 §3] 競合の解消（「自分の変更を残す」・その「もう一度試す」）の保存は `keepExternal: true` を付ける。
 
 ```ts
