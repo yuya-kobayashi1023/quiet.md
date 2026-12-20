@@ -67,14 +67,18 @@ impl SelfWrites {
         Some(self.writes.lock().ok()?.get(path)?.hash.clone())
     }
 
-    fn is_self_write(&self, path: &Path, hash: &str) -> bool {
+    /// ディスク上の版を観測する。最後の自己保存のまま変わっていなければ true。
+    ///
+    /// 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
+    /// 監視が止まっているあいだの外部変更は watcher に届かないので、
+    /// 画面へ渡す読み込みと版の問い合わせもここを通す（#78）。
+    pub fn observe(&self, path: &Path, hash: &str) -> bool {
         let Ok(mut map) = self.writes.lock() else {
             return false;
         };
         let Some(last) = map.get_mut(path) else {
             return false;
         };
-        // 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
         if last.hash != hash {
             last.suppress_notifications = false;
         }
@@ -116,7 +120,7 @@ pub(crate) fn handle_events(
             let payload = if path.exists() {
                 match filesystem::current_revision(path) {
                     Ok(revision) => {
-                        if self_writes.is_self_write(path, &revision.content_hash) {
+                        if self_writes.observe(path, &revision.content_hash) {
                             // 自分の save。外部変更として扱わない。
                             continue;
                         }

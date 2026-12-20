@@ -20,7 +20,11 @@ use tauri_plugin_dialog::DialogExt;
 pub fn read_document(state: WindowState, path: String) -> Result<DocumentContent> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
-    filesystem::read_document(&path)
+    let document = filesystem::read_document(&path)?;
+    state
+        .self_writes
+        .observe(&path, &document.revision.content_hash);
+    Ok(document)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1059,7 +1063,9 @@ fn duplicate_checked(state: &WindowState, path: &str) -> Result<String> {
 pub fn document_revision(state: WindowState, path: String) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
-    filesystem::current_revision(&path)
+    let revision = filesystem::current_revision(&path)?;
+    state.self_writes.observe(&path, &revision.content_hash);
+    Ok(revision)
 }
 
 #[derive(Debug, Serialize)]
