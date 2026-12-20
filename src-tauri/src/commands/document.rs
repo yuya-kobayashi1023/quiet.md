@@ -20,11 +20,11 @@ use tauri_plugin_dialog::DialogExt;
 pub fn read_document(state: WindowState, path: String) -> Result<DocumentContent> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
-    let document = filesystem::read_document(&path)?;
-    state
-        .self_writes
-        .observe(&path, &document.revision.content_hash);
-    Ok(document)
+    state.self_writes.read_observed(
+        &path,
+        || filesystem::read_document(&path),
+        |document| &document.revision.content_hash,
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,6 +204,7 @@ fn write_copy(input: &SaveInput, target: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::watcher::{handle_events, FileWatchEvent};
 
     #[test]
     fn copy_preserves_bom_and_crlf_and_never_replaces_the_source() {
@@ -734,12 +735,46 @@ mod tests {
         );
     }
 
+    /// 1 件の変更通知を watcher の判定に通し、画面へ送るものを返す。
+    fn notify_modified(state: &WindowState, path: &Path) -> Vec<FileWatchEvent> {
+        let event = notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
+            .add_path(path.to_path_buf());
+        let event = notify_debouncer_full::DebouncedEvent::new(event, std::time::Instant::now());
+        let mut events = Vec::new();
+        handle_events(&state.self_writes, vec![event], |payload| events.push(payload));
+        events
+    }
+
+    /// #78: 自己保存した x.md が監視外で消え、別の文書を x.md に Rename したあと、
+    /// 外部で以前の保存内容に書き換わった変更を自己保存と誤認しない。
+    #[test]
+    fn ac_k_1_rename_target_does_not_inherit_old_self_write() {
+        let dir = std::env::temp_dir().join(format!("quiet-rename-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = paths::canonicalize(&dir).unwrap();
+        let (x, y) = (dir.join("x.md"), dir.join("y.md"));
+        let state = WindowState::default();
+        state.allow_file(&y);
+        std::fs::write(&x, b"A").unwrap();
+        state.self_writes.record(&x, &filesystem::hash_bytes(b"A"));
+        std::fs::write(&y, b"B").unwrap();
+        std::fs::remove_file(&x).unwrap();
+
+        rename_document(state.clone(), y.display().to_string(), "x.md".into()).unwrap();
+        std::fs::write(&x, b"A").unwrap();
+        let events = notify_modified(&state, &x);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            matches!(events.as_slice(), [FileWatchEvent::Changed { .. }]),
+            "{events:?}"
+        );
+    }
+
     /// #78: 監視が止まっているあいだ（フォルダの切り替え中など）に外部で B になり、Quiet が B を
     /// 読み込みや版の問い合わせで知ったときも、そのあと外部で A に戻った変更を自己保存と誤認しない。
     #[test]
     fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_reading_external_edit() {
-        use crate::watcher::{handle_events, FileWatchEvent};
-
         type Learn = fn(WindowState, String) -> String;
         let by_read: Learn = |s, p| read_document(s, p).unwrap().revision.content_hash;
         let by_revision: Learn = |s, p| document_revision(s, p).unwrap().content_hash;
@@ -763,16 +798,7 @@ mod tests {
                 save_document(state.clone(), input).unwrap()
             };
             let learned = || learn(state.clone(), path.display().to_string());
-            let notified = || {
-                let event =
-                    notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any))
-                        .add_path(path.clone());
-                let event =
-                    notify_debouncer_full::DebouncedEvent::new(event, std::time::Instant::now());
-                let mut events = Vec::new();
-                handle_events(&state.self_writes, vec![event], |payload| events.push(payload));
-                events
-            };
+            let notified = || notify_modified(&state, &path);
 
             let saved = save();
             // 自分の保存した内容を読んでも、自己保存の通知は出さない。
@@ -996,6 +1022,8 @@ pub fn rename_document(
     state.history.on_leave(&from, &state.self_writes);
     std::fs::rename(&from, &to).map_err(|e| NativeError::from_io(&e, &to))?;
     state.self_writes.forget(&from);
+    // 移動先に以前あったファイルの記録を残すと、その内容へ戻す外部変更を自己保存と誤認する（#78）。
+    state.self_writes.forget(&to);
     state.history.relocate(&from, &to);
 
     let root = state.root();
@@ -1063,9 +1091,11 @@ fn duplicate_checked(state: &WindowState, path: &str) -> Result<String> {
 pub fn document_revision(state: WindowState, path: String) -> Result<DiskRevision> {
     let path = paths::canonicalize(Path::new(&path))?;
     state.ensure_allowed(&path)?;
-    let revision = filesystem::current_revision(&path)?;
-    state.self_writes.observe(&path, &revision.content_hash);
-    Ok(revision)
+    state.self_writes.read_observed(
+        &path,
+        || filesystem::current_revision(&path),
+        |revision| &revision.content_hash,
+    )
 }
 
 #[derive(Debug, Serialize)]

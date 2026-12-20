@@ -6,6 +6,7 @@
 //! self-save の判定は時間ではなく content hash で行う（U-028）。
 //! 同期フォルダ経由のイベントは遅れて届くため、時間窓では取りこぼす。
 
+use crate::errors::NativeError;
 use crate::filesystem;
 use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer, DebouncedEvent, Debouncer, RecommendedCache};
@@ -67,22 +68,44 @@ impl SelfWrites {
         Some(self.writes.lock().ok()?.get(path)?.hash.clone())
     }
 
-    /// ディスク上の版を観測する。最後の自己保存のまま変わっていなければ true。
+    /// 画面へ渡す内容や版を読む。監視が止まっているあいだの外部変更は watcher に届かないので、
+    /// 読んだ内容が最後の自己保存と違えば、ここでも通知の抑制を解除する（#78）。
     ///
-    /// 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
-    /// 監視が止まっているあいだの外部変更は watcher に届かないので、
-    /// 画面へ渡す読み込みと版の問い合わせもここを通す（#78）。
-    pub fn observe(&self, path: &Path, hash: &str) -> bool {
+    /// 読んでから解除するまでに元の内容へ戻ると、その通知は自己保存として捨てられている。
+    /// 解除したときは読み直す。解除のあとの変更は watcher が通知する。
+    pub fn read_observed<T>(
+        &self,
+        path: &Path,
+        mut read: impl FnMut() -> Result<T, NativeError>,
+        hash: impl Fn(&T) -> &str,
+    ) -> Result<T, NativeError> {
+        let value = read()?;
+        if self.lift_if_external(path, hash(&value)) {
+            return read();
+        }
+        Ok(value)
+    }
+
+    /// 最後の自己保存と違う内容を見たら、次の自己保存まで抑制を解除する。履歴用の hash は残す。
+    /// 今回の呼び出しで解除したら true。
+    fn lift_if_external(&self, path: &Path, hash: &str) -> bool {
         let Ok(mut map) = self.writes.lock() else {
             return false;
         };
-        let Some(last) = map.get_mut(path) else {
-            return false;
-        };
-        if last.hash != hash {
-            last.suppress_notifications = false;
+        match map.get_mut(path) {
+            Some(last) if last.suppress_notifications && last.hash != hash => {
+                last.suppress_notifications = false;
+                true
+            }
+            _ => false,
         }
-        last.suppress_notifications
+    }
+
+    fn is_self_write(&self, path: &Path, hash: &str) -> bool {
+        self.lift_if_external(path, hash);
+        self.writes
+            .lock()
+            .is_ok_and(|map| map.get(path).is_some_and(|last| last.suppress_notifications))
     }
 }
 
@@ -120,7 +143,7 @@ pub(crate) fn handle_events(
             let payload = if path.exists() {
                 match filesystem::current_revision(path) {
                     Ok(revision) => {
-                        if self_writes.observe(path, &revision.content_hash) {
+                        if self_writes.is_self_write(path, &revision.content_hash) {
                             // 自分の save。外部変更として扱わない。
                             continue;
                         }
@@ -182,6 +205,43 @@ pub fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #78: B を読んでから抑制を解除するまでに外部で A に戻り、その通知が捨てられても、B を画面へ渡さない。
+    #[test]
+    fn ac_k_1_rereads_when_saved_content_returns_before_suppression_is_lifted() {
+        let path = std::env::temp_dir().join(format!("quiet-reread-{}.md", std::process::id()));
+        let writes = SelfWrites::default();
+        let saved = filesystem::atomic::write_atomic(&path, b"A").unwrap();
+        writes.record(&path, &saved.content_hash);
+        std::fs::write(&path, b"B").unwrap();
+
+        let mut reads = Vec::new();
+        let revision = writes
+            .read_observed(
+                &path,
+                || {
+                    let revision = filesystem::current_revision(&path)?;
+                    if reads.is_empty() {
+                        std::fs::write(&path, b"A").unwrap();
+                        let event = notify::Event::new(notify::EventKind::Modify(
+                            notify::event::ModifyKind::Any,
+                        ))
+                        .add_path(path.clone());
+                        let event = DebouncedEvent::new(event, std::time::Instant::now());
+                        // まだ解除していないので、A の通知は自己保存として捨てられる。
+                        handle_events(&writes, vec![event], |payload| panic!("{payload:?}"));
+                    }
+                    reads.push(revision.content_hash.clone());
+                    Ok(revision)
+                },
+                |revision| &revision.content_hash,
+            )
+            .unwrap();
+
+        assert_eq!(reads, [filesystem::hash_bytes(b"B"), saved.content_hash.clone()]);
+        assert_eq!(revision.content_hash, saved.content_hash);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit() {

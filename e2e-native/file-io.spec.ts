@@ -244,7 +244,10 @@ test.describe("LF の文書", () => {
       const saved = await readFile(file);
 
       // 別のフォルダを開くと元のフォルダの監視は止まるので、B は通知されない。戻って開いた読み込みだけが B を知る（#78）。
+      // フォルダを切り替えても文書は開いたままなので、別の文書へ替えてから B を書き、戻ったときに読み込ませる。
       await switchTo("second-ws", "other-note.md");
+      await app.openNote("other-note.md");
+      await expect(app.editor).toContainText("Other");
       await writeFile(file, "# Note\n\nchanged outside\n");
       await switchTo(path.basename(workspace), "note.md");
       await app.openNote("note.md");
