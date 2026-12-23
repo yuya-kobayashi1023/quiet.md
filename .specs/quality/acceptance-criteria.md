@@ -224,15 +224,15 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-J-12 Autosave delayが仕様値（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-12:`
 - [x] AC-J-13 Autosaveの前後でカーソル位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-13:`
 - [x] AC-J-14 Autosaveの前後で選択範囲とスクロール位置が変わらない（U-008） — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-14:`
-- [x] AC-J-15 自分のsaveがExternal changeとして扱われない（U-028） — 根拠: `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`
+- [x] AC-J-15 自分のsaveがExternal changeとして扱われない（U-028） — 根拠: `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`, `src-tauri/src/watcher/mod.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit`, `src-tauri/src/commands/document.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_reading_external_edit`
 - [x] AC-J-16 Window blur / Document切替 / App close前に即時save — 根拠: `e2e/workspace-and-save.spec.ts::AC-J-16: Window の blur`, `e2e/workspace-and-save.spec.ts::AC-J-16: 文書を切り替えると`, `src/features/shell/use-document-close.test.tsx::AC-J: 終了を許可する前に最新の本文を保存し`
 
 ---
 
 ## K. External change
 
-- [x] AC-K-1 Clean fileの外部変更を検知 — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`
-- [x] AC-K-2 Cleanならreload — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`, `e2e/external-reload.spec.ts::AC-K-2 AC-K-7:`
+- [x] AC-K-1 Clean fileの外部変更を検知 — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`, `src-tauri/src/watcher/mod.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit`, `src-tauri/src/commands/document.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_reading_external_edit`
+- [x] AC-K-2 Cleanならreload — 根拠: `e2e-native/file-io.spec.ts::AC-K-1 AC-K-2:`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2:`, `e2e/external-reload.spec.ts::AC-K-2 AC-K-7:`
 - [x] AC-K-3 Dirtyなら自動上書きしない — 根拠: `e2e-native/file-io.spec.ts::AC-K-3 AC-K-4:`, `src/services/document-service/document-service.test.ts::dirty で外部変更が来たら conflict になり、上書きしない`, `src/services/document-service/recovery.test.ts::AC-O-1 AC-K-3: 復元中の競合後に未通知の外部版`, `src/services/document-service/recovery.test.ts::AC-O-1 AC-K-3: 同じ外部版の重複通知`, `src-tauri/src/commands/document.rs::fn stale_revision_cannot_overwrite_a_second_external_change`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_3_preserves_external_edit_during_sync`, `e2e-native/recovery.spec.ts::AC-O-1 AC-O-3 AC-K-3: v0.1.9`
 - [x] AC-K-4 Conflict stateになる — 根拠: `e2e-native/file-io.spec.ts::AC-K-3 AC-K-4:`, `e2e/external-reload.spec.ts::AC-K-4 AC-K-7:`, `src/services/document-service/recovery.test.ts::AC-K-4: 通知済みの版へ戻ったら`
 - [x] AC-K-5 External deleteを検知 — 根拠: `src/services/document-service/document-service.test.ts::外部削除で missing になり、内容を保持する`, `src/services/document-service/document-service.test.ts::AC-K: 外部削除後に追記しても自動保存や Ctrl+S で復活させない`, `src-tauri/src/filesystem/atomic.rs::fn ac_k_5_preserves_external_deletion_during_sync`, `src-tauri/src/commands/document.rs::fn external_deletion_during_history_write_is_not_recreated`

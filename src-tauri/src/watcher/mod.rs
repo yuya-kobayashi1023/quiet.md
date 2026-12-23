@@ -6,6 +6,7 @@
 //! self-save の判定は時間ではなく content hash で行う（U-028）。
 //! 同期フォルダ経由のイベントは遅れて届くため、時間窓では取りこぼす。
 
+use crate::errors::NativeError;
 use crate::filesystem;
 use notify::RecursiveMode;
 use notify_debouncer_full::{new_debouncer, DebouncedEvent, Debouncer, RecommendedCache};
@@ -67,19 +68,69 @@ impl SelfWrites {
         Some(self.writes.lock().ok()?.get(path)?.hash.clone())
     }
 
-    fn is_self_write(&self, path: &Path, hash: &str) -> bool {
-        let Ok(mut map) = self.writes.lock() else {
-            return false;
-        };
-        let Some(last) = map.get_mut(path) else {
-            return false;
-        };
-        // 別の内容を観測したら次の自己保存まで抑制を解除する。履歴用の hash は残す。
-        if last.hash != hash {
-            last.suppress_notifications = false;
+    /// 画面へ渡す内容や版を読む。監視が止まっているあいだの外部変更は watcher に届かないので、
+    /// 読んだ内容が最後の自己保存と違えば、ここでも通知の抑制を解除する（#78）。
+    ///
+    /// 読み始めに抑制していた内容と違うものを読んだら、読み直す。そのあいだに元の内容へ戻った通知は
+    /// 自己保存として捨てられているかもしれない。抑制は窓をまたいで共有するので、別の窓の watcher が
+    /// 先に解除していても読み直す。読み直したあとの変更は watcher が通知する。
+    pub fn read_observed<T>(
+        &self,
+        path: &Path,
+        mut read: impl FnMut() -> Result<T, NativeError>,
+        hash: impl Fn(&T) -> &str,
+    ) -> Result<T, NativeError> {
+        let suppressed = self.suppressed_hash(path);
+        let value = read()?;
+        let observed = hash(&value);
+        let lifted = self.observe(path, observed) == Observation::Lifted;
+        if lifted || suppressed.is_some_and(|before| before != observed) {
+            let value = read()?;
+            self.observe(path, hash(&value));
+            return Ok(value);
         }
-        last.suppress_notifications
+        Ok(value)
     }
+
+    /// 通知を抑制しているときの最後の自己保存の hash。
+    fn suppressed_hash(&self, path: &Path) -> Option<String> {
+        let map = self.writes.lock().ok()?;
+        let last = map.get(path)?;
+        last.suppress_notifications.then(|| last.hash.clone())
+    }
+
+    /// 見た内容を最後の自己保存と比べる。違えば次の自己保存まで抑制を解除する。履歴用の hash は残す。
+    /// 比較・解除・判定を 1 つのロックの中で行い、そのあいだに入る record で判定が変わらないようにする。
+    fn observe(&self, path: &Path, hash: &str) -> Observation {
+        let Ok(mut map) = self.writes.lock() else {
+            return Observation::Other;
+        };
+        match map.get_mut(path) {
+            Some(last) if last.suppress_notifications && last.hash == hash => {
+                Observation::SelfWrite
+            }
+            Some(last) if last.suppress_notifications => {
+                last.suppress_notifications = false;
+                Observation::Lifted
+            }
+            _ => Observation::Other,
+        }
+    }
+
+    fn is_self_write(&self, path: &Path, hash: &str) -> bool {
+        self.observe(path, hash) == Observation::SelfWrite
+    }
+}
+
+/// `SelfWrites::observe` の結果。
+#[derive(Debug, PartialEq, Eq)]
+enum Observation {
+    /// 抑制中の自己保存と同じ内容。
+    SelfWrite,
+    /// 自己保存と違う内容を見て、今回の呼び出しで抑制を解除した。
+    Lifted,
+    /// 抑制していない（記録が無い、または既に解除済み）。
+    Other,
 }
 
 pub type WorkspaceWatcher = Debouncer<notify::RecommendedWatcher, RecommendedCache>;
@@ -101,7 +152,7 @@ fn is_ignored(path: &Path) -> bool {
     })
 }
 
-fn handle_events(
+pub(crate) fn handle_events(
     self_writes: &SelfWrites,
     events: Vec<DebouncedEvent>,
     mut emit: impl FnMut(FileWatchEvent),
@@ -179,6 +230,87 @@ pub fn watch(
 mod tests {
     use super::*;
 
+    /// #78: B を読んでから抑制を解除するまでに外部で A に戻り、その通知が捨てられても、B を画面へ渡さない。
+    /// 抑制は窓をまたいで共有するので、別の窓の watcher が先に取得済みの B で解除しても同じ（PR #125 の再レビュー）。
+    #[test]
+    fn ac_k_1_rereads_when_saved_content_returns_before_suppression_is_lifted() {
+        for other_window_lifts_first in [false, true] {
+            let path = std::env::temp_dir().join(format!(
+                "quiet-reread-{other_window_lifts_first}-{}.md",
+                std::process::id()
+            ));
+            let writes = SelfWrites::default();
+            let saved = filesystem::atomic::write_atomic(&path, b"A").unwrap();
+            writes.record(&path, &saved.content_hash);
+            std::fs::write(&path, b"B").unwrap();
+            let b = filesystem::hash_bytes(b"B");
+
+            let mut reads = Vec::new();
+            let revision = writes
+                .read_observed(
+                    &path,
+                    || {
+                        let revision = filesystem::current_revision(&path)?;
+                        if reads.is_empty() {
+                            std::fs::write(&path, b"A").unwrap();
+                            let event = notify::Event::new(notify::EventKind::Modify(
+                                notify::event::ModifyKind::Any,
+                            ))
+                            .add_path(path.clone());
+                            let event = DebouncedEvent::new(event, std::time::Instant::now());
+                            // まだ解除していないので、A の通知は自己保存として捨てられる。
+                            handle_events(&writes, vec![event], |payload| panic!("{payload:?}"));
+                            if other_window_lifts_first {
+                                // 別の窓の watcher が、先に取得していた B で解除する。その通知はこの窓に届かない。
+                                assert!(!writes.is_self_write(&path, &b));
+                            }
+                        }
+                        reads.push(revision.content_hash.clone());
+                        Ok(revision)
+                    },
+                    |revision| &revision.content_hash,
+                )
+                .unwrap();
+
+            assert_eq!(
+                reads,
+                [b.clone(), saved.content_hash.clone()],
+                "other_window_lifts_first: {other_window_lifts_first}"
+            );
+            assert_eq!(revision.content_hash, saved.content_hash);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    /// 抑制していない内容を読んでも読み直さない。抑制中の自己保存と同じ内容でも読み直さない。
+    #[test]
+    fn read_observed_reads_once_unless_suppressed_content_differs() {
+        let path = std::env::temp_dir().join(format!("quiet-read-once-{}.md", std::process::id()));
+        let writes = SelfWrites::default();
+        let read_count = |writes: &SelfWrites| {
+            let mut count = 0;
+            writes
+                .read_observed(
+                    &path,
+                    || {
+                        count += 1;
+                        filesystem::current_revision(&path)
+                    },
+                    |revision| &revision.content_hash,
+                )
+                .unwrap();
+            count
+        };
+        let saved = filesystem::atomic::write_atomic(&path, b"A").unwrap();
+        assert_eq!(read_count(&writes), 1, "記録なし");
+        writes.record(&path, &saved.content_hash);
+        assert_eq!(read_count(&writes), 1, "自己保存と同じ");
+        std::fs::write(&path, b"B").unwrap();
+        assert_eq!(read_count(&writes), 2, "抑制中に別の内容");
+        assert_eq!(read_count(&writes), 1, "解除済み");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit() {
         let path = std::env::temp_dir().join(format!("quiet-watch-{}.md", std::process::id()));
@@ -207,7 +339,10 @@ mod tests {
                 if revision.content_hash == filesystem::hash_bytes(bytes)
             ));
             // 外部版を履歴で open と誤判定しないよう、Quiet が最後に書いた版は保持する。
-            assert_eq!(writes.last_written(&path).as_ref(), Some(&saved.content_hash));
+            assert_eq!(
+                writes.last_written(&path).as_ref(),
+                Some(&saved.content_hash)
+            );
         }
         writes.record(&path, &saved.content_hash);
         assert!(observe().is_empty());

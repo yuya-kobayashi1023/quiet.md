@@ -221,6 +221,50 @@ test.describe("LF の文書", () => {
     await expect(app.dirtyDot).toHaveCount(0);
   });
 
+  test.describe("フォルダを切り替えて戻ったとき", () => {
+    test.use({ extraWorkspaces: { "second-ws": { "other-note.md": "# Other\n" } } });
+
+    test("AC-J-15 AC-K-2: 監視が止まっているあいだに B になった文書を開き直したあと、保存時の A に戻しても読み直す", async ({ app, workspace }) => {
+      const file = path.join(workspace, "note.md");
+      const switchTo = async (name: string, note: string) => {
+        await app.tree.getByRole("button", { name: "Workspace を切り替える" }).click();
+        await app.page
+          .getByRole("menu", { name: "Workspace" })
+          .getByRole("menuitem", { name: new RegExp(name) })
+          .click();
+        await expect(app.noteRow(note)).toBeVisible();
+      };
+
+      await app.openNote("note.md");
+      await app.focusEditorEnd();
+      await app.page.keyboard.type("mine");
+      await expect(app.dirtyDot).toBeVisible();
+      await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine");
+      await expect(app.dirtyDot).toHaveCount(0);
+      const saved = await readFile(file);
+
+      // 別のフォルダを開くと元のフォルダの監視は止まるので、B は通知されない。戻って開いた読み込みだけが B を知る（#78）。
+      // フォルダを切り替えても文書は開いたままなので、別の文書へ替えてから B を書き、戻ったときに読み込ませる。
+      await switchTo("second-ws", "other-note.md");
+      await app.openNote("other-note.md");
+      await expect(app.editor).toContainText("Other");
+      await writeFile(file, "# Note\n\nchanged outside\n");
+      await switchTo(path.basename(workspace), "note.md");
+      await app.openNote("note.md");
+      await expect(app.editor).toContainText("changed outside");
+
+      await writeFile(file, saved);
+      await expect(app.editor).toContainText("mine");
+      await expect(app.dirtyDot).toHaveCount(0);
+      await expect(app.page.getByRole("alert")).toHaveCount(0);
+      await app.focusEditorEnd();
+      await app.page.keyboard.type("!");
+      await expect(app.dirtyDot).toBeVisible();
+      await expect.poll(() => read(file)).toBe("# Note\n\nfirst line\nmine!");
+      await expect(app.dirtyDot).toHaveCount(0);
+    });
+  });
+
   test("AC-K-3 AC-K-4: dirty な文書を外で書き換えても上書きせず、競合として知らせる", async ({ app, workspace }) => {
     const file = path.join(workspace, "note.md");
     await app.openNote("note.md");

@@ -334,12 +334,12 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-031 自己保存と同じ内容に戻る外部変更の通知
 - 種類: テスト
 - 状態: 有効
-- 場所: `src-tauri/src/watcher/mod.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit`
-- 防ぐもの: 自己保存 A の重複通知を外部変更と誤認すること、外部 B の観測後に外部 A を自己保存と誤認すること、履歴判定用の最終保存ハッシュを失うこと
-- きっかけ: 保存・監視の監査 3（#78、AUTO-081）、#91 の履歴記録との統合（#75）
-- 意図: G-006 の `e2e-native/file-io.spec.ts`（AC-J-15 / AC-K-2）は B の表示後に A に戻し、追記後の実ファイルまで確かめる。OS が通知をまとめることがあるため、Rust では順序を固定して通知数も検査する
-- 決定論的: はい（実ファイルに対し通知処理を直接呼ぶ）
-- 最終棚卸し: 2026-12-17
+- 場所: `src-tauri/src/watcher/mod.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_external_edit`, `src-tauri/src/commands/document.rs::fn ac_j_15_ac_k_1_reports_return_to_saved_content_after_reading_external_edit`, `src-tauri/src/watcher/mod.rs::fn ac_k_1_rereads_when_saved_content_returns_before_suppression_is_lifted`, `src-tauri/src/watcher/mod.rs::fn read_observed_reads_once_unless_suppressed_content_differs`, `src-tauri/src/commands/document.rs::fn ac_k_1_rename_target_does_not_inherit_old_self_write`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2: 監視が止まっているあいだに B になった文書を開き直したあと、保存時の A に戻しても読み直す`
+- 防ぐもの: 自己保存 A の重複通知を外部変更と誤認すること、外部 B の観測後に外部 A を自己保存と誤認すること、履歴判定用の最終保存ハッシュを失うこと。監視が止まっているあいだの外部 B を読み込みで知ったあと、外部 A を自己保存と誤認すること。B を読んでから抑制を解除するまでに届いた A の通知を落として B を表示すること（別の窓の watcher が先に解除した場合を含む）。Rename 先に以前の自己保存の記録が残り、外部変更を落とすこと
+- きっかけ: 保存・監視の監査 3（#78、AUTO-081）、#91 の履歴記録との統合（#75）、#78 の再確認で見つけた watcher を通らない経路（PR #125）
+- 意図: G-006 の `e2e-native/file-io.spec.ts`（AC-J-15 / AC-K-2）は B の表示後に A に戻し、追記後の実ファイルまで確かめる。OS が通知をまとめることがあるため、Rust では順序を固定して通知数も検査する。B を知る経路は watcher・`read_document`・`document_revision` の 3 つで、読み込みと版の問い合わせは `SelfWrites::read_observed` を通し、読み始めに抑制していた内容と違うものを読んだら読み直す（抑制は窓をまたいで共有するので、自分で解除したかどうかでは決めない）。watcher の判定は比較・解除・判定を 1 つのロックの中で行う。B をどの経路でも観測できなかったときは区別できない（画面も A のままなので表示はずれない）
+- 決定論的: はい（Rust は実ファイルに対し通知処理を直接呼ぶ。実アプリ E2E は本文の表示とディスクの中身を poll で待つ）
+- 最終棚卸し: 2026-12-23
 - 統合・削除候補: なし
 
 ### G-032 コマンドパレットの絞り込み直後の Enter
