@@ -13,14 +13,18 @@
  * documentService が `compare` に持ち、開き始めてから閉じるまで Editor は読み取り専用。
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import type { EditorView } from "@codemirror/view";
 import { assembleFromModel, type CompareModel } from "@/domain/document/compare-view";
 import { countTheirs, toggleChoice, type HunkChoice } from "@/domain/document/conflict-diff";
-import { detectFrontmatter } from "@/domain/document/frontmatter-slice";
 import { CONFLICT_CHANGED_MESSAGE, documentService, type CompareSession, type ConflictOutcome } from "@/services/document-service";
-import CompareView from "./CompareView";
+import CompareView, { type HunkLabels } from "./CompareView";
+import { compositionSettled, showInEditor, type EditorRef } from "./editor-content";
 
-type EditorRef = RefObject<EditorView | null>;
+const LABELS: HunkLabels = {
+  mine: "自分の版を使う",
+  theirs: "外部の版を使う",
+  toTheirs: "外部の版にする",
+  toMine: "自分の版に戻す",
+};
 
 /**
  * 競合の比べる画面を開く（ADR-038 §1 / §4）。IME の変換中は開かず、確定か取り消しのあと、同期した本文で開く（AC-T-10）。
@@ -28,12 +32,7 @@ type EditorRef = RefObject<EditorView | null>;
  */
 export async function openConflictDiff(editorView: EditorRef, notice?: string): Promise<void> {
   const path = documentService.session?.path;
-  while (editorView.current?.compositionStarted) {
-    const { contentDOM } = editorView.current;
-    await new Promise<void>((resolve) =>
-      contentDOM.addEventListener("compositionend", () => setTimeout(resolve, 0), { once: true }),
-    );
-  }
+  await compositionSettled(editorView);
   // 確定を待つあいだに別の文書へ移っていたら、その文書の差分は開かない。
   if (documentService.session?.path === path) await documentService.openConflictCompare(notice);
 }
@@ -81,16 +80,7 @@ export default function ConflictCompare({ view, editorView, frontmatterPrefix, n
   // 部分的な取り込みの結果が本文になった瞬間に、Editor を同じ本文にそろえる（1 回の変更なので Ctrl+Z で決める前に
   // 戻せる）。documentService が決着と同じ同期区間で呼ぶ。書けたあとで競合に戻った（外で変わった・確かめられない）ときも
   // 呼ばれる。決める操作の完了（控えの片付けのあと）まで遅らせると、そのあいだの追記が結果を上書きする。
-  const showDecided = (content: string) => {
-    const editor = editorView.current;
-    const { bodyOffset } = detectFrontmatter(content);
-    const body = content.slice(bodyOffset);
-    frontmatterPrefix.current = content.slice(0, bodyOffset);
-    if (editor && editor.state.doc.toString() !== body) {
-      // 読み取り専用のあいだも、この変更だけは通す。
-      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: body }, filter: false });
-    }
-  };
+  const showDecided = (content: string) => showInEditor(content, editorView, frontmatterPrefix);
 
   const onDecided = (outcome: ConflictOutcome) => {
     // 決めているあいだに閉じた・別の比較を開いたなら、その画面には触れない（理由は競合の banner に出ている）。
@@ -143,6 +133,7 @@ export default function ConflictCompare({ view, editorView, frontmatterPrefix, n
         current,
         onToggle: (i) => setChoices((c) => toggleChoice(c, i)),
         onCurrent: setCurrent,
+        labels: LABELS,
       }}
       actions={
         <>

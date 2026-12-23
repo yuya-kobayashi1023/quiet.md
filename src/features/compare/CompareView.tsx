@@ -11,7 +11,7 @@
  * - 競合では、かたまりごとに「自分 / 外部」を選べる（`selection`。ADR-038 §3）。かたまりの頭の行のボタンと、
  *   `Alt+↑` / `Alt+↓`（前後のかたまり）・`Enter`（切り替え）で選ぶ。選んだ側は文字でも示す（色だけに頼らない）
  *
- * 入口（競合の banner・Command Palette）と決める操作はこの部品の外で作る（ConflictCompare.tsx / PR6）。
+ * 入口（競合の banner・Command Palette）と決める操作はこの部品の外で作る（ConflictCompare.tsx・HistoryPanel.tsx）。
  */
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
@@ -36,11 +36,11 @@ export interface CompareViewProps {
   heading: string;
   /** `theirs` の行に付けるラベル（例: 「外部」「この版」）。 */
   theirsLabel: string;
-  /** 見出し行の右に置く操作（PR5 / PR6 で「すべて自分の版」などを足す）。閉じるボタンの前に並ぶ。 */
+  /** 見出し行の右に置く操作（「すべて自分の版」「この版に戻す」など）。閉じるボタンの前に並ぶ。 */
   actions?: ReactNode;
-  /** 計算が終わったときに呼ぶ（PR5 でかたまりの選択に使う）。 */
+  /** 計算が終わったときに呼ぶ（かたまりの選択に使う）。 */
   onModel?: (model: CompareModel) => void;
-  /** かたまりごとの選択（競合だけ）。無ければ選ぶ操作を出さない（履歴）。 */
+  /** かたまりごとの選択。無ければ選ぶ操作を出さない。 */
   selection?: HunkSelection;
   /** 見出しの下に出す一文（例: 「ファイルが外で再び変更されました。もう一度選んでください。」）。 */
   notice?: string;
@@ -54,6 +54,18 @@ export interface HunkSelection {
   current: number | null;
   onToggle: (index: number) => void;
   onCurrent: (index: number | null) => void;
+  /** かたまりの頭の行の文言。 */
+  labels: HunkLabels;
+  /** 選べないとき（戻せない状態の履歴）。ボタンは見せたまま無効にする。 */
+  disabled?: boolean;
+}
+
+/** 選んでいる側の表示（mine / theirs）と、切り替えるボタン（toTheirs / toMine）の文言。 */
+export interface HunkLabels {
+  mine: string;
+  theirs: string;
+  toTheirs: string;
+  toMine: string;
 }
 
 type Status = { kind: "computing" } | { kind: "ready"; model: CompareModel } | { kind: "failed" };
@@ -159,11 +171,13 @@ export default function CompareView({
 
   const choices = selection?.choices;
   const current = selection?.current ?? null;
+  const labels = selection?.labels;
+  const disabled = selection?.disabled ?? false;
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || status.kind !== "ready" || !choices || choices.length !== status.model.count) return;
+    if (!view || status.kind !== "ready" || !choices || !labels || choices.length !== status.model.count) return;
     const line = current != null ? status.model.hunkLines[current] : undefined;
-    const effects: StateEffect<unknown>[] = [setHunks.of({ choices, current })];
+    const effects: StateEffect<unknown>[] = [setHunks.of({ choices, current, labels, disabled })];
     if (line != null && focusHunk.current) {
       effects.push(EditorView.scrollIntoView(view.state.doc.line(line + 1).from, { y: "center" }));
     }
@@ -172,7 +186,7 @@ export default function CompareView({
       focusHunk.current = false;
       view.dom.querySelector<HTMLButtonElement>(`.compare-hunk[data-hunk="${current}"] button`)?.focus({ preventScroll: true });
     }
-  }, [status, choices, current]);
+  }, [status, choices, current, labels, disabled]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape") {
@@ -191,7 +205,7 @@ export default function CompareView({
     }
     // かたまりのボタンは自分で切り替える。それ以外の場所の Enter は、選んでいるかたまりを切り替える。
     if (e.key === "Enter" && !e.altKey && !e.ctrlKey && !e.metaKey && selection.current != null) {
-      if ((e.target as HTMLElement).closest("button")) return;
+      if (selection.disabled || (e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
       focusHunk.current = true;
       selection.onToggle(selection.current);
@@ -239,7 +253,14 @@ export default function CompareView({
 
 // ---- CodeMirror の表示 ----
 
-const setHunks = StateEffect.define<{ choices: readonly HunkChoice[]; current: number | null }>();
+interface HunkState {
+  choices: readonly HunkChoice[];
+  current: number | null;
+  labels: HunkLabels;
+  disabled: boolean;
+}
+
+const setHunks = StateEffect.define<HunkState>();
 
 /** かたまりの頭に置く、選んだ側の表示と切り替えのボタン。 */
 class HunkWidget extends WidgetType {
@@ -247,12 +268,19 @@ class HunkWidget extends WidgetType {
     readonly index: number,
     readonly choice: HunkChoice,
     readonly current: boolean,
+    readonly labels: HunkLabels,
+    readonly disabled: boolean,
     readonly toggle: (index: number) => void,
   ) {
     super();
   }
   override eq(other: HunkWidget) {
-    return other.index === this.index && other.choice === this.choice && other.current === this.current;
+    return (
+      other.index === this.index &&
+      other.choice === this.choice &&
+      other.current === this.current &&
+      other.disabled === this.disabled
+    );
   }
   toDOM() {
     const box = document.createElement("div");
@@ -262,12 +290,13 @@ class HunkWidget extends WidgetType {
     if (this.current) box.dataset.current = "";
     const state = document.createElement("span");
     state.className = "compare-hunk-state";
-    state.textContent = this.choice === "mine" ? "自分の版を使う" : "外部の版を使う";
+    state.textContent = this.labels[this.choice];
     const button = document.createElement("button");
     button.type = "button";
     button.className = "compare-hunk-toggle";
-    button.textContent = this.choice === "mine" ? "外部の版にする" : "自分の版に戻す";
-    button.setAttribute("aria-label", `${this.index + 1} か所目を${button.textContent}`);
+    button.textContent = this.choice === "mine" ? this.labels.toTheirs : this.labels.toMine;
+    button.disabled = this.disabled;
+    button.setAttribute("aria-label", `${this.index + 1} か所目: ${button.textContent}`);
     button.addEventListener("click", () => this.toggle(this.index));
     box.append(state, button);
     return box;
@@ -278,23 +307,28 @@ class HunkWidget extends WidgetType {
 }
 
 function hunkField(model: CompareModel, toggle: (index: number) => void): Extension {
-  const build = (state: EditorState, choices: readonly HunkChoice[] | null, current: number | null) => {
+  const build = (state: EditorState, hunks: HunkState | null) => {
     const builder = new RangeSetBuilder<Decoration>();
-    if (!choices) return builder.finish();
+    if (!hunks) return builder.finish();
+    const { choices, current, labels, disabled } = hunks;
     model.hunkLines.forEach((line, i) => {
       const at = state.doc.line(line + 1).from;
       builder.add(
         at,
         at,
-        Decoration.widget({ block: true, side: -1, widget: new HunkWidget(i, choices[i] ?? "mine", current === i, toggle) }),
+        Decoration.widget({
+          block: true,
+          side: -1,
+          widget: new HunkWidget(i, choices[i] ?? "mine", current === i, labels, disabled, toggle),
+        }),
       );
     });
     return builder.finish();
   };
   return StateField.define<DecorationSet>({
-    create: (state) => build(state, null, null),
+    create: (state) => build(state, null),
     update(value, tr) {
-      for (const e of tr.effects) if (e.is(setHunks)) return build(tr.state, e.value.choices, e.value.current);
+      for (const e of tr.effects) if (e.is(setHunks)) return build(tr.state, e.value);
       return value;
     },
     provide: (field) => EditorView.decorations.from(field),

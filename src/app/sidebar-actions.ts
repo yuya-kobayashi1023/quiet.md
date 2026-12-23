@@ -20,6 +20,7 @@ export interface SidebarActionDeps {
   showToast: ShowToast;
   notifyQuiet: (msg: string, cue?: string | true, paths?: readonly string[]) => void;
   openDocument: (doc: DocumentSummary) => Promise<boolean>;
+  openHistory: () => void;
   beginRename: (title: string) => void;
   openPath: (path: string) => Promise<boolean>;
   openWorkspacePath: (path: string) => Promise<void>;
@@ -149,6 +150,9 @@ export async function runFileAction(
         break;
       case "rename":
         if (await deps.openDocument(doc)) deps.beginRename(doc.title);
+        break;
+      case "history":
+        if (await deps.openDocument(doc)) deps.openHistory();
         break;
       case "duplicate": {
         const duplicatedPath = await native.duplicateDocument(doc.path);

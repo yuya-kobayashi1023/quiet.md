@@ -672,6 +672,25 @@ export class DocumentService {
     this.scheduleRecovery();
   }
 
+  /** 未同期の入力を取り込んだ、今の文書。履歴の版と比べる前に呼ぶ（ADR-037 §4）。 */
+  synced(): DocumentSession | null {
+    this.syncPendingEdit(true);
+    return this.session;
+  }
+
+  /**
+   * 本文（と BOM・改行コード）を履歴の版に替え、dirty にする（ADR-037 §4）。替えられたら true。
+   * 保存済みの `base` から何か変わっていたら（外部変更・別の文書・入力）替えない。
+   * 本文が同じでも、BOM・改行コードだけの違いを原本へ書くために dirty にする。
+   */
+  restore(base: DocumentSession, to: Pick<DocumentSession, "text" | "hasBom" | "lineEnding">): boolean {
+    if (this.session !== base || base.saveState !== "clean") return false;
+    this.patchSession({ ...to, saveState: "dirty" });
+    this.scheduleAutosave();
+    this.scheduleRecovery();
+    return true;
+  }
+
   setAutosave(enabled: boolean): void {
     if (this.autosave === enabled) return;
     this.autosave = enabled;
