@@ -99,11 +99,11 @@ readHistoryVersion(path: string, id: string): Promise<HistoryContent>;          
 keepRestoreVersion(path: string, expected: DiskRevision): Promise<void>;                  // keep_restore_version
 
 interface HistoryEntry { id: string; at: number; trigger: "open" | "external" | "save" | "leave" | "restore" | "discarded"; size: number }
-interface HistoryContent { content: string; hasBom: boolean | null; lineEnding: "lf" | "crlf" | null }
+interface HistoryContent { content: string; hasBom: boolean | null; lineEnding: "lf" | "crlf" | null; mixedLineEndings: boolean }
 ```
 
 - `list_history` は版と `recovery/discarded/` の退避（`discarded`）を新しい順に返す。読めない・UTF-8 でない版は外すだけ。`incomplete` は残せなかった版があることを表す（一覧の先頭にだけ出す。ADR-037 §6）
-- `read_history_version` の `id` は一覧の `id` だけを受け、その文書の履歴の外を指せない。`hasBom` / `lineEnding` が `null` なら記録が無い（退避など。戻すときは今の文書の値のまま）
+- `read_history_version` の `id` は一覧の `id` だけを受け、その文書の履歴の外を指せない。`hasBom` / `lineEnding` が `null` なら記録が無い（退避など。戻すときは今の文書の値のまま）。`mixedLineEndings` は CRLF と LF が混ざった版で、全体は戻さない（AUTO-140）
 - `keep_restore_version` はディスクの今の内容を `expected` と照合し、一致すれば重複でも `restore` の版として残す。照合が合わない・残せないときは失敗を返し、Frontend は戻さない（ADR-037 §1 の 4）
 
 ---

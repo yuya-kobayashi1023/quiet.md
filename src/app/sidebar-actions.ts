@@ -152,7 +152,9 @@ export async function runFileAction(
         if (await deps.openDocument(doc)) deps.beginRename(doc.title);
         break;
       case "history":
-        if (await deps.openDocument(doc)) deps.openHistory();
+        // 今開いている文書なら開き直さない。開き直すと保存を挟み、自動保存オフの未保存稿を原本に書いてしまう
+        // （競合・保存エラーの間は保存できず一覧も開けない）。履歴は原本を変えずに見られる。
+        if (documentService.session?.path === doc.path || (await deps.openDocument(doc))) deps.openHistory();
         break;
       case "duplicate": {
         const duplicatedPath = await native.duplicateDocument(doc.path);

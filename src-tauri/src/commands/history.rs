@@ -57,6 +57,8 @@ pub struct HistoryContent {
     /// 版の BOM の有無。退避した本文のように、元の値が分からないときは None（今の文書の値のままにする）。
     pub has_bom: Option<bool>,
     pub line_ending: Option<LineEnding>,
+    /// CRLF と LF が混ざった版か。1 つの改行コードでは元のバイト列に戻せないので、全体は戻さない（AUTO-140）。
+    pub mixed_line_endings: bool,
 }
 
 #[tauri::command(async)]
@@ -152,6 +154,7 @@ fn read(state: &WindowState, app_data: &Path, doc: &Path, id: &str) -> Result<Hi
             content: text.content,
             has_bom: Some(text.has_bom),
             line_ending: Some(text.line_ending),
+            mixed_line_endings: filesystem::has_mixed_line_endings(&bytes),
         });
     }
     let (_, _, snapshot) = settings::list_discarded(app_data, doc)
@@ -165,6 +168,7 @@ fn read(state: &WindowState, app_data: &Path, doc: &Path, id: &str) -> Result<Hi
         content: text.content,
         has_bom: text.has_bom.then_some(true),
         line_ending: (text.line_ending == LineEnding::Crlf).then_some(LineEnding::Crlf),
+        mixed_line_endings: filesystem::has_mixed_line_endings(snapshot.content.as_bytes()),
     })
 }
 
@@ -307,6 +311,7 @@ mod tests {
                 content: "一\n二".into(),
                 has_bom: Some(true),
                 line_ending: Some(LineEnding::Crlf),
+                mixed_line_endings: false,
             }
         );
         // BOM・CRLF のまま退避した外部の版も、その値で読む。
@@ -316,6 +321,20 @@ mod tests {
         assert_eq!(read.content, "外\n");
         assert_eq!(read.has_bom, Some(true));
         assert_eq!(read.line_ending, Some(LineEnding::Crlf));
+    }
+
+    /// AC-S-5: CRLF と LF が混ざった版は、その印を付けて返す（全体を戻すと元のバイト列にならないため）。
+    #[test]
+    fn ac_s_5_a_version_with_mixed_line_endings_is_marked() {
+        let f = Fixture::new("mixed");
+        f.keep(T0, "\u{feff}a\r\nb\n".as_bytes());
+        f.keep(T0 + 1000, b"a\r\nb\r\n");
+        let entries = f.list().entries;
+        let mixed = f.read(&entries[1].id).unwrap();
+        assert_eq!(mixed.content, "a\nb\n");
+        assert!(mixed.mixed_line_endings);
+        assert!(!f.read(&entries[0].id).unwrap().mixed_line_endings);
+        assert!(!filesystem::has_mixed_line_endings(b"a\nb\n"));
     }
 
     /// AC-S-12: 壊れた版・UTF-8 でない版は一覧から外れ、ほかの版は読める。一覧に無い名前は読ませない。

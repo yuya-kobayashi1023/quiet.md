@@ -6,12 +6,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isolateHistory, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import type { HistoryContent, HistoryTrigger } from "@/domain/document/types";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
 import * as historyBridge from "@/services/native-bridge/history";
+import * as computeModule from "@/features/compare/compute-compare";
 import {
   externalDelete,
   externalWrite,
@@ -176,7 +177,7 @@ describe("変更履歴（ADR-037）", () => {
     await until(() => compare()!.textContent!.includes("捨てた本文"), "破棄した本文");
   });
 
-  it("AC-S-7: 「変更履歴…」は文書を開いているときだけ Command Palette に出て、Sidebar の行からは開いてから出す", async () => {
+  it("AC-S-7: 「変更履歴…」は文書を開いているときだけ Command Palette に出て、Sidebar の今開いていない行からは開いてから出す", async () => {
     const labels = () => appCommands({} as AppCommandActions).map((c) => c.label);
     expect(labels()).not.toContain("変更履歴…");
     await documentService.open(PATH);
@@ -185,11 +186,13 @@ describe("変更履歴（ADR-037）", () => {
     const openHistory = vi.fn();
     const openDocument = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const deps = { openDocument, openHistory } as unknown as SidebarActionDeps;
-    const doc = { path: PATH } as Parameters<typeof runFileAction>[2];
+    // 今開いていない行は、開けたときだけ一覧を出す。
+    const doc = { path: "/notes/b.md" } as Parameters<typeof runFileAction>[2];
     await runFileAction(deps, "history", doc);
     expect(openHistory).not.toHaveBeenCalled();
     await runFileAction(deps, "history", doc);
     expect(openHistory).toHaveBeenCalledOnce();
+    expect(openDocument).toHaveBeenCalledTimes(2);
   });
 
   it("AC-S-8: キーボードで選んだ版を読み取り専用で比べ、別の版へ移れ、Esc で何も変えずに閉じる", async () => {
@@ -250,6 +253,7 @@ describe("変更履歴（ADR-037）", () => {
     await until(() => rows().length === 2, "一覧へ戻る");
     await click(rows()[0]!);
     await until(() => notice() === "文字は同じで、BOM か改行コードだけが違います", "違いの理由");
+    await until(() => !button("この版に戻す").disabled, "比べ終わる");
     await click(button("この版に戻す"));
     await until(() => compare() == null, "比べる画面が閉じる");
     expect(documentService.session!.saveState).toBe("dirty");
@@ -413,5 +417,221 @@ describe("変更履歴（ADR-037）", () => {
     await tick();
     await typeInEditor("書き足した本文");
     expect(documentService.session!.text).toBe("---\ntitle: 昔\n---\n書き足した本文");
+  });
+  it.each([
+    ["dirty", async () => typeInEditor("自分の未保存稿")],
+    [
+      "conflict",
+      async () => {
+        await typeInEditor("自分");
+        externalWrite(PATH, "外");
+        await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+      },
+    ],
+    [
+      "missing",
+      async () => {
+        externalDelete(PATH);
+        documentService.handleExternalDelete(PATH);
+      },
+    ],
+    [
+      "save_error",
+      async () => {
+        await typeInEditor("自分");
+        setFallbackSaveError("PERMISSION_DENIED");
+        await documentService.save();
+      },
+    ],
+  ])("AC-S-7: 自動保存オフで Sidebar の今開いている行（%s）から開いても、原本に書かずに一覧を開く", async (state, make) => {
+    settingsService.update({ autosave: false });
+    documentService.setAutosave(false);
+    await openApp();
+    await act(make);
+    expect(documentService.session!.saveState).toBe(state);
+    const before = await disk().then((d) => d.content, () => null);
+    const text = documentService.session!.text;
+    setFallbackSaveError(null);
+
+    const openHistory = vi.fn();
+    // App の openDocument と同じく、文書を開く経路（先に保存する）を通す。
+    const deps = {
+      openDocument: (doc: { path: string }) => documentService.open(doc.path),
+      openHistory,
+      showToast: vi.fn(),
+    } as unknown as SidebarActionDeps;
+    await act(() => runFileAction(deps, "history", { path: PATH } as Parameters<typeof runFileAction>[2]));
+    expect(openHistory).toHaveBeenCalledOnce();
+    expect(documentService.session).toMatchObject({ text, saveState: state });
+    expect(await disk().then((d) => d.content, () => null)).toBe(before);
+    documentService.setAutosave(true);
+  });
+
+  it("AC-S-7: 自動保存オフで Sidebar の今開いている行（recovered）から開いても、復元した本文を原本に書かない", async () => {
+    documentService.setAutosave(false);
+    await documentService.close();
+    seedRecovery(PATH, "復元した本文");
+    await openApp();
+    expect(documentService.session!.saveState).toBe("recovered");
+    const openHistory = vi.fn();
+    const deps = {
+      openDocument: (doc: { path: string }) => documentService.open(doc.path),
+      openHistory,
+      showToast: vi.fn(),
+    } as unknown as SidebarActionDeps;
+    await act(() => runFileAction(deps, "history", { path: PATH } as Parameters<typeof runFileAction>[2]));
+    expect(openHistory).toHaveBeenCalledOnce();
+    expect(documentService.session!.saveState).toBe("recovered");
+    expect((await disk()).content).toBe(NOW_TEXT);
+    documentService.setAutosave(true);
+  });
+
+  it.each([
+    ["計算中", () => new Promise<never>(() => {})],
+    ["計算に失敗", () => Promise.reject(new Error("比べられない"))],
+  ])("AC-S-9: 比べる画面が%sでも、文字も BOM も改行コードも同じ版は戻せない", async (_label, compute) => {
+    await openApp();
+    seed(3, "save", NOW_TEXT);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(computeModule, "computeCompare").mockImplementation(compute);
+    await openList();
+    await click(rows()[0]!);
+    await until(() => compare() != null, "比べる画面");
+    await tick();
+    expect(button("この版に戻す").disabled).toBe(true);
+  });
+
+  it("AC-S-9: 比べる画面の計算が終わるまでは、違う版でも戻せない", async () => {
+    await openApp();
+    seed(3, "save", OLD_TEXT);
+    vi.spyOn(computeModule, "computeCompare").mockImplementation(() => new Promise<never>(() => {}));
+    await openList();
+    await click(rows()[0]!);
+    await until(() => compare() != null, "比べる画面");
+    await tick();
+    expect(button("この版に戻す").disabled).toBe(true);
+  });
+
+  it("AC-S-7: 一覧を開いているあいだに外で変わったら、字数の差を新しい内容で求め直す", async () => {
+    await openApp();
+    seed(3, "save", `${NOW_TEXT}ろく`);
+    await openList();
+    await until(() => rowTexts()[0]!.endsWith("字"), "字数の差");
+    expect(rowTexts()[0]).toBe("3 分前|保存|+2 / −0 字");
+    await act(async () => {
+      externalWrite(PATH, `${NOW_TEXT}ろくなな`);
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+    });
+    await until(() => rowTexts()[0] === "3 分前|保存|+0 / −2 字", "求め直した字数の差");
+  });
+
+  it("AC-S-7: 保存済みの内容がバイト数で 1 MB を超えたら字数の差を求めない", async () => {
+    // 字数は 1 MB 未満でも、UTF-8 では 1 MB を超える。
+    const big = "あ".repeat(400_000);
+    await openApp(big);
+    seed(3, "save", `${big}い`);
+    const read = vi.spyOn(historyBridge, "readHistoryVersion");
+    await openList();
+    await tick(50);
+    expect(rowTexts()).toEqual(["3 分前|保存|"]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  describe("AC-S-9: Front Matter を戻したあとの Undo / Redo", () => {
+    const NOW_FM = "---\ntitle: 今\n---\n";
+    const OLD_FM = "---\ntitle: 昔\nunknown_key: 残す\n---\n";
+
+    it("Front Matter だけ違う版に戻して Undo すると、Front Matter だけが今に戻り、直前の本文入力は消えない", async () => {
+      await openApp(`${NOW_FM}本文`);
+      seed(3, "save", `${OLD_FM}本文と追記`);
+      await typeInEditor("本文と追記");
+      await act(() => documentService.flush());
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      expect(documentService.session!.text).toBe(`${OLD_FM}本文と追記`);
+
+      await act(async () => {
+        undo(editorOf());
+      });
+      expect(editorOf().state.doc.toString()).toBe("本文と追記");
+      expect(documentService.session!.text).toBe(`${NOW_FM}本文と追記`);
+      await act(async () => {
+        redo(editorOf());
+      });
+      expect(editorOf().state.doc.toString()).toBe("本文と追記");
+      expect(documentService.session!.text).toBe(`${OLD_FM}本文と追記`);
+      await act(() => documentService.flush());
+      expect((await disk()).content).toBe(`${OLD_FM}本文と追記`);
+    });
+
+    it("Front Matter と本文の両方が違う版に戻して Undo すると、両方が今の内容に戻る", async () => {
+      await openApp(`${NOW_FM}今の本文`);
+      seed(3, "save", `${OLD_FM}昔の本文`);
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      await act(async () => {
+        undo(editorOf());
+      });
+      expect(editorOf().state.doc.toString()).toBe("今の本文");
+      expect(documentService.session!.text).toBe(`${NOW_FM}今の本文`);
+      await act(async () => {
+        redo(editorOf());
+      });
+      expect(documentService.session!.text).toBe(`${OLD_FM}昔の本文`);
+      await act(() => documentService.flush());
+      expect((await disk()).content).toBe(`${OLD_FM}昔の本文`);
+    });
+
+    it("Front Matter のかたまりだけを選んで戻し、Undo すると Front Matter が今に戻る", async () => {
+      await openApp(`${NOW_FM}今の本文`);
+      seed(3, "save", `${OLD_FM}昔の本文`);
+      await openVersion();
+      expect(hunks()).toHaveLength(2);
+      await click(hunks()[0]!.querySelector("button")!);
+      await click(button("選んだ部分を戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      expect(documentService.session!.text).toBe(`${OLD_FM}今の本文`);
+      await act(async () => {
+        undo(editorOf());
+      });
+      expect(documentService.session!.text).toBe(`${NOW_FM}今の本文`);
+      await act(async () => {
+        redo(editorOf());
+      });
+      expect(documentService.session!.text).toBe(`${OLD_FM}今の本文`);
+    });
+  });
+
+  it("AC-S-5: CRLF と LF が混ざった版は、全体を戻さず（バイト列を書き換えない）、かたまりは戻せる", async () => {
+    await openApp();
+    seed(3, "save", OLD_TEXT, { hasBom: true, lineEnding: "crlf", mixedLineEndings: true });
+    await openVersion();
+    expect(notice()).toBe("この版は改行コードが混ざっているため、全体は戻せません。かたまりを選べば戻せます");
+    expect(button("この版に戻す").disabled).toBe(true);
+    await click(hunks()[1]!.querySelector("button")!);
+    await click(button("選んだ部分を戻す"));
+    await until(() => compare() == null, "比べる画面が閉じる");
+    await act(() => documentService.flush());
+    expect(await disk()).toMatchObject({ content: NOW_TEXT.replace("今の二", "昔の二"), hasBom: false, lineEnding: "lf" });
+  });
+
+  it("AC-S-5: ブラウザ版でも、戻す前に残した版に BOM と改行コードが記録される", async () => {
+    await openApp();
+    seed(3, "save", OLD_TEXT, { hasBom: true, lineEnding: "crlf" });
+    await openVersion();
+    await click(button("この版に戻す"));
+    await until(() => compare() == null, "比べる画面が閉じる");
+    await act(() => documentService.flush());
+    const revision = documentService.session!.revision!;
+    await historyBridge.keepRestoreVersion(PATH, revision);
+    const { entries } = await historyBridge.listHistory(PATH);
+    expect(await historyBridge.readHistoryVersion(PATH, entries[0]!.id)).toEqual({
+      content: OLD_TEXT,
+      hasBom: true,
+      lineEnding: "crlf",
+      mixedLineEndings: false,
+    });
   });
 });

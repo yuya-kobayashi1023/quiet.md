@@ -40,6 +40,8 @@ export interface CompareViewProps {
   actions?: ReactNode;
   /** 計算が終わったときに呼ぶ（かたまりの選択に使う）。 */
   onModel?: (model: CompareModel) => void;
+  /** 計算できなかったときに呼ぶ。 */
+  onFailed?: () => void;
   /** かたまりごとの選択。無ければ選ぶ操作を出さない。 */
   selection?: HunkSelection;
   /** 見出しの下に出す一文（例: 「ファイルが外で再び変更されました。もう一度選んでください。」）。 */
@@ -77,6 +79,7 @@ export default function CompareView({
   theirsLabel,
   actions,
   onModel,
+  onFailed,
   selection,
   notice,
   onClose,
@@ -97,6 +100,8 @@ export default function CompareView({
   const [status, setStatus] = useState<Status>({ kind: "computing" });
   const onModelRef = useRef(onModel);
   onModelRef.current = onModel;
+  const onFailedRef = useRef(onFailed);
+  onFailedRef.current = onFailed;
 
   // 下の画面を隠し、閉じたら元へ戻す。フォーカスも開く前の場所へ返す（AC-R-5）。
   useLayoutEffect(() => {
@@ -138,6 +143,7 @@ export default function CompareView({
         if (!abort.signal.aborted) {
           console.error(error);
           setStatus({ kind: "failed" });
+          onFailedRef.current?.();
         }
       },
     );

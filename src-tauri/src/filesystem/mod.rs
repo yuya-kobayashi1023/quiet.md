@@ -75,6 +75,13 @@ fn detect_line_ending(text: &str) -> LineEnding {
     }
 }
 
+/// CRLF と LF が混ざっているか。混ざった版は、1 つの改行コードで保存し直すと元のバイト列に戻らない（AUTO-140）。
+pub fn has_mixed_line_endings(bytes: &[u8]) -> bool {
+    let lf = bytes.iter().filter(|&&b| b == b'\n').count();
+    let crlf = bytes.windows(2).filter(|w| *w == b"\r\n").count();
+    crlf > 0 && crlf < lf
+}
+
 /// メモリ上の本文と、保存時に戻す BOM・改行コード。
 pub struct DecodedText {
     /// 常に LF・BOM なし。

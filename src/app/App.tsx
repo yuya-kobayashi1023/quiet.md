@@ -63,7 +63,7 @@ import {
 import { workspaceForPath, type WorkspaceEntry } from "@/domain/document/workspaces";
 import { EMPTY_SELECTION, type SidebarSelection } from "@/domain/document/selection";
 import type { SidebarActionDeps } from "./sidebar-actions";
-import { documentService } from "@/services/document-service";
+import { documentService, type DocumentState } from "@/services/document-service";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
 import * as native from "@/services/native-bridge";
@@ -208,9 +208,13 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
-  /** 変更履歴（ADR-037 §4）。開くたびに増える番号。0 は閉じている。 */
-  const [history, setHistory] = useState(0);
-  const openHistory = useCallback(() => setHistory((n) => n + 1), []);
+  /**
+   * 変更履歴（ADR-037 §4）。開くたびに替わる番号と、開こうとしたときの文書。null は閉じている。
+   * 初回は読み込みを待つので、その間に文書が替わったら替わった先の履歴を開かない。
+   */
+  const [history, setHistory] = useState<{ n: number; opened: DocumentState } | null>(null);
+  // n は開き直すたびに作り直すための key（同じ瞬間に 2 回開くことはない）。
+  const openHistory = useCallback(() => setHistory({ n: Date.now(), opened: documentService.store.get() }), []);
   // 比べる画面そのもの。開発時だけ E2E から直接開ける。競合の比べる画面は docState.compare。
   const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
   if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
@@ -1533,14 +1537,15 @@ export function App() {
                     <CompareView {...compare} onClose={() => setCompare(null)} />
                   </Suspense>
                 )}
-                {history > 0 && (
+                {history && (
                   <Suspense>
                     <HistoryPanel
-                      key={history}
+                      key={history.n}
+                      opened={history.opened}
                       editorView={editorView}
                       frontmatterPrefix={frontmatterPrefix}
                       notifyQuiet={notifyQuiet}
-                      onClose={() => setHistory(0)}
+                      onClose={() => setHistory(null)}
                     />
                   </Suspense>
                 )}

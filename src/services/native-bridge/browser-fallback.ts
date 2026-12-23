@@ -619,7 +619,7 @@ export async function browserFallback<T>(
     case "list_history": {
       const path = arg("path") as string;
       const entries = historyOf(path)
-        .map(({ id, at, trigger, content }) => ({ id, at, trigger, size: content.length }))
+        .map(({ id, at, trigger, content }) => ({ id, at, trigger, size: new TextEncoder().encode(content).length }))
         .sort((a, b) => b.at - a.at);
       return { entries, incomplete: historyIncomplete } as T;
     }
@@ -628,8 +628,8 @@ export async function browserFallback<T>(
       const path = arg("path") as string;
       const version = historyOf(path).find((v) => v.id === arg("id"));
       if (!version) throw new NativeError("NOT_FOUND", { path });
-      const { content, hasBom = null, lineEnding = null } = version;
-      return { content, hasBom, lineEnding } as T;
+      const { content, hasBom = null, lineEnding = null, mixedLineEndings = false } = version;
+      return { content, hasBom, lineEnding, mixedLineEndings } as T;
     }
 
     case "keep_restore_version": {
@@ -640,7 +640,13 @@ export async function browserFallback<T>(
         throw new NativeError("CONFLICT", { path });
       }
       if (restoreKeepError) throw new NativeError("IO_ERROR", { path });
-      seedHistory(path, { at: Date.now(), trigger: "restore", content: file.content });
+      seedHistory(path, {
+        at: Date.now(),
+        trigger: "restore",
+        content: file.content,
+        hasBom: file.hasBom ?? false,
+        lineEnding: file.lineEnding ?? "lf",
+      });
       return undefined as T;
     }
 

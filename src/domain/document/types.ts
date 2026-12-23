@@ -144,6 +144,8 @@ export interface HistoryContent {
   content: string;
   hasBom: boolean | null;
   lineEnding: LineEnding | null;
+  /** CRLF と LF が混ざった版。1 つの改行コードでは元のバイト列に戻せないので、全体は戻さない（AUTO-140）。 */
+  mixedLineEndings: boolean;
 }
 
 export interface RecoverySnapshot {

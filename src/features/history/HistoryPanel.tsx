@@ -17,7 +17,7 @@ import type { DocumentSession, HistoryContent, HistoryEntry, HistoryList } from 
 import CompareView, { type HunkLabels } from "@/features/compare/CompareView";
 import { computeCompare } from "@/features/compare/compute-compare";
 import { compositionSettled, showInEditor, type EditorRef } from "@/features/compare/editor-content";
-import { documentService } from "@/services/document-service";
+import { documentService, type DocumentState } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
 import * as historyBridge from "@/services/native-bridge/history";
 import { whenNotComposing } from "@/ui/ime";
@@ -47,6 +47,8 @@ interface ChosenVersion {
 }
 
 interface HistoryPanelProps {
+  /** 開こうとしたときの文書。読み込みを待つ間に替わっていたら開かない。 */
+  opened: DocumentState;
   editorView: EditorRef;
   /** Editor の外に持つ Front Matter。戻すときに一緒に替える。 */
   frontmatterPrefix: RefObject<string>;
@@ -55,8 +57,12 @@ interface HistoryPanelProps {
   onClose: () => void;
 }
 
-export default function HistoryPanel({ editorView, frontmatterPrefix, notifyQuiet, onClose }: HistoryPanelProps) {
-  const [path] = useState(() => documentService.session?.path ?? null);
+export default function HistoryPanel({ opened, editorView, frontmatterPrefix, notifyQuiet, onClose }: HistoryPanelProps) {
+  const [path] = useState(() => {
+    const { session, loadId } = documentService.store.get();
+    const path = opened.session?.path;
+    return path && session?.path === path && loadId === opened.loadId ? path : null;
+  });
   const [version, setVersion] = useState<ChosenVersion | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -124,6 +130,9 @@ function VersionList({ path, editorView, onChoose, onClose }: VersionListProps) 
   const listRef = useRef<HTMLDivElement>(null);
   const life = useRef<AbortController | null>(null);
   const request = useRef(0);
+  // 字数の差は保存済みの内容と比べる。外で変わった・保存したら求め直す。
+  const { subscribe, get } = documentService.store;
+  const saved = useSyncExternalStore(subscribe, () => get().session?.revision?.contentHash ?? null);
 
   useEffect(() => {
     listRef.current?.focus({ preventScroll: true });
@@ -139,12 +148,21 @@ function VersionList({ path, editorView, onChoose, onClose }: VersionListProps) 
         if (!signal.aborted) setError("変更履歴を読み込めませんでした");
         return;
       }
-      if (signal.aborted) return;
-      setList(loaded);
-      await fillDeltas(path, loaded.entries, signal, (id, delta) => setDeltas((prev) => ({ ...prev, [id]: delta })));
-    })().catch(() => {}); // 字数の差は手がかりなので、求められなければ出さないだけにする。
+      if (!signal.aborted) setList(loaded);
+    })();
     return () => abort.abort();
   }, [path, editorView]);
+
+  useEffect(() => {
+    if (!list) return;
+    const abort = new AbortController();
+    setDeltas({});
+    // 字数の差は手がかりなので、求められなければ出さないだけにする。
+    fillDeltas(path, list.entries, abort.signal, (id, delta) => setDeltas((prev) => ({ ...prev, [id]: delta }))).catch(
+      () => {},
+    );
+    return () => abort.abort();
+  }, [path, list, saved]);
 
   useEffect(() => {
     listRef.current?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView?.({ block: "nearest" });
@@ -232,13 +250,14 @@ async function fillDeltas(
   onDelta: (id: string, delta: string) => void,
 ): Promise<void> {
   const { content: saved } = await native.readDocument(path);
-  if (saved.length > DELTA_MAX_BYTES) return;
+  if (signal.aborted || new TextEncoder().encode(saved).length > DELTA_MAX_BYTES) return;
   for (const { id, size } of entries) {
     if (signal.aborted) return;
     if (size > DELTA_MAX_BYTES) continue;
     try {
       const { content } = await historyBridge.readHistoryVersion(path, id);
-      onDelta(id, formatCharDelta(charDelta(await computeCompare(saved, content, signal))));
+      const delta = formatCharDelta(charDelta(await computeCompare(saved, content, signal)));
+      if (!signal.aborted) onDelta(id, delta);
     } catch {
       // 読めない版は差を出さない。ほかの版は続ける（AC-S-12）。
     }
@@ -247,7 +266,7 @@ async function fillDeltas(
 
 // ---- 選んだ版と比べる・戻す ----
 
-interface VersionCompareProps extends Omit<HistoryPanelProps, "onClose"> {
+interface VersionCompareProps extends Omit<HistoryPanelProps, "onClose" | "opened"> {
   path: string;
   version: ChosenVersion;
   onAnother: () => void;
@@ -287,6 +306,7 @@ function VersionCompareView({
   const { subscribe, get } = documentService.store;
   const { session } = useSyncExternalStore(subscribe, get, get);
   const [model, setModel] = useState<CompareModel | null>(null);
+  const [failed, setFailed] = useState(false);
   const [choices, setChoices] = useState<HunkChoice[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -342,7 +362,10 @@ function VersionCompareView({
     session != null &&
     ((content.hasBom ?? session.hasBom) !== session.hasBom ||
       (content.lineEnding ?? session.lineEnding) !== session.lineEnding);
-  const same = model?.count === 0;
+  // 同じかどうかは差分の結果を待たずに文字で決める（計算中・計算できなかったときも同じ版を戻させない）。
+  const same = content.content === mine;
+  // 差分を見せる前には戻させない。計算できなかったときは、違う版なら全体を戻せる。
+  const unseen = model == null && !failed;
   const chosen = countTheirs(choices);
   return (
     <CompareView
@@ -353,9 +376,15 @@ function VersionCompareView({
       notice={
         blocked
           ? "今の問題を解いてから戻せます"
-          : notice ?? (same && encodingDiffers ? "文字は同じで、BOM か改行コードだけが違います" : undefined)
+          : (notice ??
+            (content.mixedLineEndings
+              ? "この版は改行コードが混ざっているため、全体は戻せません。かたまりを選べば戻せます"
+              : same && encodingDiffers
+                ? "文字は同じで、BOM か改行コードだけが違います"
+                : undefined))
       }
       onModel={onModel}
+      onFailed={() => setFailed(true)}
       selection={{
         choices,
         current,
@@ -377,7 +406,7 @@ function VersionCompareView({
           ) : null}
           <button
             type="button"
-            disabled={blocked || busy || (same && !encodingDiffers)}
+            disabled={blocked || busy || unseen || content.mixedLineEndings || (same && !encodingDiffers)}
             onClick={() => void restore(null)}
           >
             この版に戻す
