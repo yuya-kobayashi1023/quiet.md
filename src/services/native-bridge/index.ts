@@ -13,8 +13,6 @@ import type {
   DocumentContent,
   DocumentSummary,
   LineEnding,
-  HistoryContent,
-  HistoryList,
   RecoverySnapshot,
   RenameResult,
   SavedImage,
@@ -56,7 +54,8 @@ export function assetUrl(absolutePath: string): string {
   return internals.convertFileSrc ? internals.convertFileSrc(absolutePath, "asset") : absolutePath;
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+/** native-bridge の中（遅延読み込みの `history.ts`）からだけ使う。 */
+export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isNative()) {
     if (!fallbackImpl) {
       const mod = await import("./browser-fallback");
@@ -261,20 +260,6 @@ export const backupExternalRevision = (path: string, expected: DiskRevision) =>
 
 export const listRecoverySnapshots = () =>
   invoke<RecoverySnapshot[]>("list_recovery_snapshots");
-
-/* ------------------------------------------------------------------ *
- * 変更履歴（ADR-037 §4）
- * ------------------------------------------------------------------ */
-
-/** その文書の版と、破棄した本文の退避。新しい順。 */
-export const listHistory = (path: string) => invoke<HistoryList>("list_history", { path });
-
-export const readHistoryVersion = (path: string, id: string) =>
-  invoke<HistoryContent>("read_history_version", { path, id });
-
-/** 「戻す」の前に、ディスクの今の内容を版に残す。残せなければ reject する（呼び出し元は戻さない）。 */
-export const keepRestoreVersion = (path: string, expected: DiskRevision) =>
-  invoke<void>("keep_restore_version", { path, expected });
 
 /* ------------------------------------------------------------------ *
  * Settings

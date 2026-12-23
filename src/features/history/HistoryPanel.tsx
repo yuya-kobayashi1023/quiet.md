@@ -19,6 +19,7 @@ import { computeCompare } from "@/features/compare/compute-compare";
 import { compositionSettled, showInEditor, type EditorRef } from "@/features/compare/editor-content";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
+import * as historyBridge from "@/services/native-bridge/history";
 import { whenNotComposing } from "@/ui/ime";
 import "@/features/command-palette/palette.css";
 import "./history.css";
@@ -133,7 +134,7 @@ function VersionList({ path, editorView, onChoose, onClose }: VersionListProps) 
       await compositionSettled(editorView);
       let loaded: HistoryList;
       try {
-        loaded = await native.listHistory(path);
+        loaded = await historyBridge.listHistory(path);
       } catch {
         if (!signal.aborted) setError("変更履歴を読み込めませんでした");
         return;
@@ -156,7 +157,7 @@ function VersionList({ path, editorView, onChoose, onClose }: VersionListProps) 
     const id = (request.current += 1);
     const current = () => !signal?.aborted && request.current === id;
     try {
-      const content = await native.readHistoryVersion(path, entry.id);
+      const content = await historyBridge.readHistoryVersion(path, entry.id);
       if (current()) onChoose({ name: versionName(entry.at, now), content });
     } catch {
       if (current()) setError("この版を読み込めませんでした");
@@ -236,7 +237,7 @@ async function fillDeltas(
     if (signal.aborted) return;
     if (size > DELTA_MAX_BYTES) continue;
     try {
-      const { content } = await native.readHistoryVersion(path, id);
+      const { content } = await historyBridge.readHistoryVersion(path, id);
       onDelta(id, formatCharDelta(charDelta(await computeCompare(saved, content, signal))));
     } catch {
       // 読めない版は差を出さない。ほかの版は続ける（AC-S-12）。
@@ -255,7 +256,10 @@ interface VersionCompareProps extends Omit<HistoryPanelProps, "onClose"> {
 
 /** 今の内容が外の変更などで替わったら、新しい内容と比べ直す（見せていない内容を戻す相手にしない）。 */
 function VersionCompare(props: VersionCompareProps) {
-  const [mine, setMine] = useState(() => documentService.synced()?.text ?? "");
+  const [mine, setMine] = useState(() => {
+    documentService.syncPendingEdit(true);
+    return documentService.session?.text ?? "";
+  });
   const [rebuilt, setRebuilt] = useState(0);
   useEffect(() => {
     const check = () => {
@@ -311,7 +315,7 @@ function VersionCompareView({
       if (!alive.current || !base || base.text !== mine) return;
       try {
         if (!base.revision) throw new Error("基準の版が無い");
-        await native.keepRestoreVersion(base.path, base.revision);
+        await historyBridge.keepRestoreVersion(base.path, base.revision);
       } catch {
         return setNotice("今の内容を履歴に残せないため戻せません");
       }

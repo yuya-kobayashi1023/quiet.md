@@ -90,6 +90,22 @@ Rust は同じ command の中で、(1) ディスクを読んで hash が `expect
 `EXTERNAL_TOO_LARGE` を返す。ふだんの保存（`keepExternal` なし）では、版を残せなくても原本の保存は止めない（ADR-037 §6）。
 Frontend は B を照合にだけ使い、保存が成功するまで原稿の基準版（`revision`）にしない。
 
+[DECIDED: ADR-037 §4] 変更履歴の一覧・読み込み・戻す前の記録は、次の 3 つの command で行う（Frontend は `src/services/native-bridge/history.ts`。比べる画面と一緒に遅延読み込みする）。
+どれも対象窓で許可されたパスだけを受ける。
+
+```ts
+listHistory(path: string): Promise<{ entries: HistoryEntry[]; incomplete: boolean }>;   // list_history
+readHistoryVersion(path: string, id: string): Promise<HistoryContent>;                    // read_history_version
+keepRestoreVersion(path: string, expected: DiskRevision): Promise<void>;                  // keep_restore_version
+
+interface HistoryEntry { id: string; at: number; trigger: "open" | "external" | "save" | "leave" | "restore" | "discarded"; size: number }
+interface HistoryContent { content: string; hasBom: boolean | null; lineEnding: "lf" | "crlf" | null }
+```
+
+- `list_history` は版と `recovery/discarded/` の退避（`discarded`）を新しい順に返す。読めない・UTF-8 でない版は外すだけ。`incomplete` は残せなかった版があることを表す（一覧の先頭にだけ出す。ADR-037 §6）
+- `read_history_version` の `id` は一覧の `id` だけを受け、その文書の履歴の外を指せない。`hasBom` / `lineEnding` が `null` なら記録が無い（退避など。戻すときは今の文書の値のまま）
+- `keep_restore_version` はディスクの今の内容を `expected` と照合し、一致すれば重複でも `restore` の版として残す。照合が合わない・残せないときは失敗を返し、Frontend は戻さない（ADR-037 §1 の 4）
+
 ---
 
 ## 4. Rename

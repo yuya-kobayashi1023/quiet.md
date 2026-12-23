@@ -275,8 +275,8 @@ export class DocumentService {
     }
   }
 
-  /** 未同期の Editor 本文があれば現在のセッションへ取り込む。 */
-  private syncPendingEdit(scheduleSave: boolean): void {
+  /** 未同期の Editor 本文があれば現在のセッションへ取り込む。履歴の版と比べる前にも呼ぶ（ADR-037 §4）。 */
+  syncPendingEdit(scheduleSave: boolean): void {
     const pending = this.pendingEdit;
     if (!pending) return;
     const state = this.store.get();
@@ -670,12 +670,6 @@ export class DocumentService {
 
     this.scheduleAutosave();
     this.scheduleRecovery();
-  }
-
-  /** 未同期の入力を取り込んだ、今の文書。履歴の版と比べる前に呼ぶ（ADR-037 §4）。 */
-  synced(): DocumentSession | null {
-    this.syncPendingEdit(true);
-    return this.session;
   }
 
   /**

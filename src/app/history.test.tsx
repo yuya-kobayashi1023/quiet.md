@@ -11,6 +11,7 @@ import { EditorView } from "@codemirror/view";
 import type { HistoryContent, HistoryTrigger } from "@/domain/document/types";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
+import * as historyBridge from "@/services/native-bridge/history";
 import {
   externalDelete,
   externalWrite,
@@ -227,9 +228,9 @@ describe("変更履歴（ADR-037）", () => {
     expect(documentService.session).toMatchObject({ text: OLD_TEXT, saveState: "dirty" });
     expect(announced()).toContain("3 分前の版に戻しました");
     expect(host.querySelector(".toast")).toBeNull();
-    const { entries } = await native.listHistory(PATH);
+    const { entries } = await historyBridge.listHistory(PATH);
     expect(entries[0]!.trigger).toBe("restore");
-    expect((await native.readHistoryVersion(PATH, entries[0]!.id)).content).toBe(NOW_TEXT);
+    expect((await historyBridge.readHistoryVersion(PATH, entries[0]!.id)).content).toBe(NOW_TEXT);
 
     await act(() => documentService.flush());
     expect(await disk()).toMatchObject({ content: OLD_TEXT, hasBom: true, lineEnding: "crlf" });
@@ -274,7 +275,7 @@ describe("変更履歴（ADR-037）", () => {
     seed(3, "save", OLD_TEXT);
     await openVersion();
     let finish!: () => void;
-    vi.spyOn(native, "keepRestoreVersion").mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    vi.spyOn(historyBridge, "keepRestoreVersion").mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
     await click(button("この版に戻す"));
     await press(compare()!, "Escape");
     expect(compare()).toBeNull();
@@ -288,7 +289,7 @@ describe("変更履歴（ADR-037）", () => {
     seed(3, "save", OLD_TEXT);
     await openVersion();
     let finish!: () => void;
-    vi.spyOn(native, "keepRestoreVersion").mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    vi.spyOn(historyBridge, "keepRestoreVersion").mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
     await click(button("この版に戻す"));
     await act(async () => {
       externalWrite(PATH, "外の本文");
@@ -320,7 +321,7 @@ describe("変更履歴（ADR-037）", () => {
     await until(() => compare() == null, "比べる画面が閉じる");
     const mixed = NOW_TEXT.replace("今の二", "昔の二");
     expect(editorOf().state.doc.toString()).toBe(mixed);
-    expect((await native.listHistory(PATH)).entries[0]!.trigger).toBe("restore");
+    expect((await historyBridge.listHistory(PATH)).entries[0]!.trigger).toBe("restore");
     await act(() => documentService.flush());
     expect(await disk()).toMatchObject({ content: mixed, hasBom: false, lineEnding: "lf" });
   });
@@ -370,14 +371,14 @@ describe("変更履歴（ADR-037）", () => {
     await click(button("この版に戻す"));
     await until(() => notice() === "今の問題を解いてから戻せます", "理由");
     expect(documentService.session).toMatchObject({ text: `${NOW_TEXT}追記`, saveState: "save_error" });
-    expect((await native.listHistory(PATH)).entries.map((e) => e.trigger)).toEqual(["save"]);
+    expect((await historyBridge.listHistory(PATH)).entries.map((e) => e.trigger)).toEqual(["save"]);
 
     setFallbackSaveError(null);
     await act(() => documentService.save());
     await click(button("この版に戻す"));
     await until(() => compare() == null, "比べる画面が閉じる");
-    const [kept] = (await native.listHistory(PATH)).entries;
-    expect((await native.readHistoryVersion(PATH, kept!.id)).content).toBe(`${NOW_TEXT}追記`);
+    const [kept] = (await historyBridge.listHistory(PATH)).entries;
+    expect((await historyBridge.readHistoryVersion(PATH, kept!.id)).content).toBe(`${NOW_TEXT}追記`);
   });
 
   it("AC-S-12: 残せなかった版・読めない版は一覧の先頭にだけ出し、ほかの版は開ける", async () => {
@@ -385,8 +386,8 @@ describe("変更履歴（ADR-037）", () => {
     seed(3, "save", OLD_TEXT);
     seed(8, "open", OLD_TEXT);
     setHistoryFailure({ incomplete: true });
-    const read = native.readHistoryVersion;
-    vi.spyOn(native, "readHistoryVersion").mockImplementation(async (path, id) => {
+    const read = historyBridge.readHistoryVersion;
+    vi.spyOn(historyBridge, "readHistoryVersion").mockImplementation(async (path, id) => {
       if (id === "version-0") throw new Error("読めない");
       return read(path, id);
     });
