@@ -482,6 +482,13 @@ export async function browserFallback<T>(
         if (!file || !input.expectedRevision) throw new NativeError("CONFLICT", { path: input.path });
         if (externalKeepError) throw new NativeError(externalKeepError, { path: input.path });
         keptExternals.push({ path: input.path, content: file.content });
+        seedHistory(input.path, {
+          at: Date.now(),
+          trigger: "external",
+          content: file.content,
+          hasBom: file.hasBom ?? false,
+          lineEnding: file.lineEnding ?? "lf",
+        });
       }
       const next: FakeFile = {
         content: input.content,
@@ -764,6 +771,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
     externalChange: simulateExternalChange,
     seedRecovery,
     seedHistory,
+    setHistoryFailure,
     recoveryState,
     setSaveError: setFallbackSaveError,
     setReadError: setFallbackReadError,

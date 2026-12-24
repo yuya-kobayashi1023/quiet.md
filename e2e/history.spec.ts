@@ -95,3 +95,38 @@ test("AC-S-9: Metadata を新設して Raw で足したあと、本文の Ctrl+Z
   await expect(raw).toHaveValue(created);
   await expect(app.editor).toHaveText("my body");
 });
+
+/** 競合を banner の操作で解き、残した本文を一覧から取り出す（競合の差分と履歴の一覧の結合）。 */
+for (const { action, kept, label, result } of [
+  { action: "ディスクから再読込", kept: "自分の本文", label: "保存されなかった変更（破棄）", result: "外の本文" },
+  { action: "自分の変更を残す", kept: "外の本文", label: "外で変更された版", result: "自分の本文" },
+]) {
+  test(`AC-T-14 AC-T-7: 競合を「${action}」で解くと、残した本文が変更履歴の一覧に並び、比べて戻せる`, async ({ app, page }) => {
+    await app.setAutosave(false);
+    await app.openNote("scratch.md");
+    await app.replaceBody("自分の本文");
+    await expect(app.dirtyDot).not.toHaveCount(0);
+    await page.evaluate(() =>
+      (
+        window as unknown as { __quietFallback: { externalChange: (path: string, content: string) => void } }
+      ).__quietFallback.externalChange("/notes/scratch.md", "外の本文"),
+    );
+    await page.getByRole("alert").getByRole("button", { name: action }).click();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(app.editor).toHaveText(result);
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.type(">変更履歴");
+    await page.keyboard.press("Enter");
+    await expect(list(page).getByRole("option")).toHaveCount(1);
+    await expect(list(page).getByRole("option")).toContainText(label);
+    await page.keyboard.press("Enter");
+
+    const compare = page.getByRole("region", { name: /と比べています$/ });
+    await expect(compare.locator(".compare-line--theirs")).toContainText(kept);
+    await expect(compare.locator(".compare-line--mine")).toContainText(result);
+    await compare.getByRole("button", { name: "この版に戻す" }).click();
+    await expect(app.editor).toHaveText(kept);
+  });
+}
