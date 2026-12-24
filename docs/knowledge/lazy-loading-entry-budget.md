@@ -27,6 +27,7 @@
   理由と実測値を PR に書いて上限を上げる（#89 で 110 → 112 kB。#95 で 98.6 kB に減らして 110 kB に戻した）。黙って上げない。
 - **遅延画面だけが使う command の wrapper も、`native-bridge/index.ts` に足すと Entry に入る。** `index.ts` は保存の経路が使うので Entry に残る。遅延画面専用の command は `native-bridge/history.ts` のように別ファイルに置き、`index.ts` の `invoke` を使う（#124 は 110.16 → 110.01 kB。あわせて薄い wrapper メソッドを足さず既存のメソッドを公開して 109.95 kB）。テストの `vi.spyOn` も新しいモジュールを相手にする。
 - **遅延画面だけが使う Editor の拡張は、`extensions.ts` に足さず初めて使うときに `StateEffect.appendConfig` で入れる。** #124 の Front Matter の付け替えを取り消せるようにする `invertedEffects` と、Editor の変更通知より先に走る `Prec.highest` の updateListener は、比べる画面のチャンク（`features/compare/editor-content.ts`）に置いた。Editor は `StateEffect.reconfigure` を使わないので、入れた拡張は Editor を作り直すまで残る。入れるのは「変更が無ければ早く抜ける」判定より前にする（文字が同じ版を初回に戻すと入らず、後のメタデータ変更が履歴に積まれなかった）。文書だけを `documentService.edit` で替えて本文の先頭が動くと Editor とずれるので、Editor にも同じ変更を出す（「Metadata を追加」の空行）。
+- **遅延画面にだけ渡すコールバックを `App.tsx` に書くと、その処理も使う純粋関数も Entry に入る。** 画面と同じチャンクの薄い包み（#128 の `features/frontmatter/DocumentMetadata.tsx`）に移し、`frontmatter-slice.ts` のような Entry が使うファイルから遅延側専用の関数を別ファイルへ出す（110.63 → 109.93 kB）。
 - **遅延読み込みが終わる前の状態を、読み込んだ部品がマウント時に読む** → 待つ間に文書が替わると、替わった先を相手にする（#124 の変更履歴）。開こうとしたときの対象（path と loadId）を state に持って渡し、マウント時に違えば閉じる。テストでは `vi.mock` の factory で import を待たせると、初回の読み込み中を作れる（`src/app/history-lazy.test.tsx`）。
 - **`lazy()` にした部品の CSS が効かなくなる** → CSS の import も一緒に遅れる。最初から要る要素（#87 の `moreMenu`）の CSS は元のファイルに import を残す。
 - **動的 import のあとに古い状態を使う** → `await` の間に文書やモードが変わる。読み込んだあとに対象（Read モードかどうか、今の本文）を取り直す（#84）。

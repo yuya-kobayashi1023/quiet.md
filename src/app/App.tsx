@@ -40,7 +40,7 @@ import { whenNotComposing } from "@/ui/ime";
 import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
 import {
   detectFrontmatter,
-  replaceFrontmatter,
+  joinFrontmatter,
 } from "@/domain/document/frontmatter-slice";
 import {
   countCharacters,
@@ -105,7 +105,7 @@ const Preview = lazy(() => loadPreview().then((m) => ({ default: m.Preview })));
 const loadPrintSheet = () => import("@/features/preview/PrintSheet");
 const PrintSheet = lazy(() => loadPrintSheet().then((m) => ({ default: m.PrintSheet })));
 const Metadata = lazy(() =>
-  import("@/features/frontmatter/Metadata").then((m) => ({ default: m.Metadata })),
+  import("@/features/frontmatter/DocumentMetadata").then((m) => ({ default: m.DocumentMetadata })),
 );
 const TocOutline = lazy(() => loadTocPopover().then((m) => ({ default: m.TocOutline })));
 /*
@@ -710,8 +710,26 @@ export function App() {
 
   // Editor は本文だけを編集する。Front Matter は Metadata UI が持つ（ADR-002）。
   // 保存時に元へ戻すため、前置き部分を保持しておく。
+  //
+  // 全文は常に「前置き + Editor の本文」。Editor から来た全文を切り直して前置きを決めると、本文の入力で
+  // 境目が動いたとき（閉じフェンスの直後への入力、本文に書いた Front Matter）に、Editor の本文と合わなくなり、
+  // 次の入力で YAML が消えたり二重になったりする（#128）。切り直すのは、Editor の外で全文が変わったときだけ。
   const frontmatterPrefix = useRef("");
-  frontmatterPrefix.current = (session?.text ?? "").slice(0, slice.bodyOffset);
+  /** 今の前置きと対になる全文。 */
+  const joinedText = useRef("");
+  const joinBody = (body: string) =>
+    (joinedText.current = joinFrontmatter(frontmatterPrefix.current, body));
+  const sessionText = session?.text ?? "";
+  const resetPrefix = () => {
+    joinedText.current = sessionText;
+    frontmatterPrefix.current = sessionText.slice(0, slice.bodyOffset);
+  };
+  if (sessionText !== joinedText.current) {
+    const body = editorView.current?.state.doc.toString();
+    if (body == null || joinBody(body) !== sessionText) {
+      resetPrefix();
+    }
+  }
 
   const sessionPath = session?.path ?? null;
   const sessionFilename = session?.filename ?? null;
@@ -788,11 +806,6 @@ export function App() {
     const sep = sessionPath.includes("\\") ? "\\" : "/";
     return sessionPath.slice(0, sessionPath.lastIndexOf(sep));
   }, [sessionPath]);
-
-  const handleFrontmatterChange = useCallback((nextRaw: string) => {
-    const current = documentService.session?.text;
-    if (current != null) documentService.edit(replaceFrontmatter(current, nextRaw));
-  }, []);
 
   /* ---------------------------------------------------------------- *
    * 操作
@@ -1433,7 +1446,8 @@ export function App() {
                           <Metadata
                             compact={live}
                             raw={slice.raw}
-                            onChangeRaw={handleFrontmatterChange}
+                            editorView={editorView}
+                            frontmatterPrefix={frontmatterPrefix}
                           />
                         </Suspense>
                       ) : null}
@@ -1455,7 +1469,7 @@ export function App() {
                       // 競合の差分を開き始めてから閉じるまでも、見せる本文と控えがずれないよう入力を止める（ADR-040）。
                       locked={docState.deciding || (docState.compare != null && session.saveState === "conflict")}
                       onChange={(body) =>
-                        documentService.edit(frontmatterPrefix.current + body)
+                        documentService.edit(joinBody(body))
                       }
                       onPendingChange={(readBody) => {
                         const origin = editorOrigin.current;
@@ -1463,7 +1477,7 @@ export function App() {
                         documentService.markPendingEdit(
                           origin.path,
                           origin.loadId,
-                          () => frontmatterPrefix.current + readBody(),
+                          () => joinBody(readBody()),
                         );
                       }}
                       onCursorChange={(info) => {
@@ -1472,6 +1486,8 @@ export function App() {
                       }}
                       onReady={(view) => {
                         editorView.current = view;
+                        // 作り直した Editor の本文は、全文を切り直したもの（initialText）。
+                        resetPrefix();
                         const carry = reloadCarry.current;
                         reloadCarry.current = null;
                         editorOrigin.current = { path: session.path, loadId: docState.loadId };
