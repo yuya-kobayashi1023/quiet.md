@@ -702,6 +702,39 @@ describe("変更履歴（ADR-037）", () => {
       expect((await disk()).content).toBe(edited);
     });
 
+    it("初回の復元が BOM・改行コードだけでも、Raw で足したあとの Undo / Redo は足したキーだけに効く", async () => {
+      await openApp(KEEP);
+      await act(async () => {
+        const view = editorOf();
+        view.dispatch({ changes: { from: view.state.doc.length, insert: " typed" } });
+      });
+      await save();
+      const typed = `${KEEP} typed`;
+      expect((await disk()).content).toBe(typed);
+      seed(3, "save", typed, { hasBom: true, lineEnding: "crlf" });
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      await save();
+      const format = { hasBom: true, lineEnding: "crlf" };
+      expect(await disk()).toMatchObject({ content: typed, ...format });
+
+      await addReviewer();
+      await save();
+      const added = "---\ncustom: keep\nreviewer: alice # keep me\n---\nbefore typed";
+      expect((await disk()).content).toBe(added);
+      await step(undo);
+      await save();
+      expect(await disk()).toMatchObject({ content: typed, ...format });
+      await step(redo);
+      await save();
+      expect(await disk()).toMatchObject({ content: added, ...format });
+      await step(undo);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(KEEP);
+    });
+
     it("かたまりを選んで戻したあとも、Raw で足したキーは本文での Undo で巻き込まれない", async () => {
       await openApp(`${KEEP}\n今の本文`);
       seed(3, "save", `${OLD}\n昔の本文`);
@@ -733,6 +766,109 @@ describe("変更履歴（ADR-037）", () => {
     });
   });
 
+  describe("AC-S-9: 「Metadata を追加」で新設したあとの変更も、本文での Undo / Redo で飛び越えない", () => {
+    const save = () => act(() => documentService.flush());
+    const saved = async () => {
+      await save();
+      return (await disk()).content;
+    };
+    const step = (command: typeof undo) =>
+      act(async () => {
+        command(editorOf());
+      });
+    const append = (text: string) =>
+      act(async () => {
+        const view = editorOf();
+        view.dispatch({ changes: { from: view.state.doc.length, insert: text }, annotations: isolateHistory.of("full") });
+      });
+    const addMetadata = async () => {
+      await click(host.querySelector<HTMLElement>('[aria-label="その他"]')!);
+      const entry = () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent === "Metadata を追加");
+      await until(() => entry() != null, "Metadata を追加");
+      await click(entry()!);
+    };
+    const addReviewer = async () => {
+      await openMetadata("Raw");
+      await setValue(rawInput(), `${rawInput().value}\nreviewer: alice # keep me`);
+    };
+    const restoreVersion = async (old: string) => {
+      seed(3, "save", old);
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      expect(await saved()).toBe(old);
+    };
+
+    it("戻した版を Undo してから新設して Raw で足すと、古い Redo は効かず、本文と足したキーが残る", async () => {
+      await openApp("my body");
+      await append(" typed");
+      await save();
+      await restoreVersion("---\ncustom: old\n---\npast body");
+      await step(undo);
+      expect(await saved()).toBe("my body typed");
+
+      await addMetadata();
+      await addReviewer();
+      const added = await saved();
+      expect(added).toMatch(/^---\ntags: \[\]\n[^]*\nreviewer: alice # keep me\n---\n\nmy body typed$/);
+
+      await step(redo);
+      expect(await saved()).toBe(added);
+    });
+
+    it("Undo は Raw の編集・新設・本文の入力の順に 1 つずつ戻り、Redo で同じ順にやり直せる", async () => {
+      await openApp("---\ncustom: keep\n---\nmy body");
+      await restoreVersion("past body");
+      await append(" typed");
+      await save();
+      await addMetadata();
+      const created = await saved();
+      expect(created).toMatch(/\n---\n\npast body typed$/);
+      await addReviewer();
+      const added = await saved();
+      expect(added).toContain("reviewer: alice # keep me");
+
+      const states = [created, "past body typed", "past body"];
+      for (const state of states) {
+        await step(undo);
+        expect(await saved()).toBe(state);
+      }
+      for (const state of ["past body typed", created, added]) {
+        await step(redo);
+        expect(await saved()).toBe(state);
+      }
+    });
+
+    it("版を戻していない文書でも、新設した空行は本文の続きを打っても消えず、カーソルは同じ文字の前に残る", async () => {
+      await openApp("my body");
+      await addMetadata();
+      const created = await saved();
+      expect(created).toMatch(/\n---\n\nmy body$/);
+      expect(editorOf().state.doc.toString()).toBe("\nmy body");
+      expect(editorOf().state.selection.main.head).toBe(1);
+      await append(" typed");
+      expect(await saved()).toBe(`${created} typed`);
+      await step(undo);
+      await step(undo);
+      expect(await saved()).toBe("my body");
+    });
+
+    it("Raw に閉じフェンスを書いて本文との境目が動いても、Undo で元に戻り、本文の入力で消えない", async () => {
+      await openApp("---\ncustom: keep\n---\nmy body");
+      await restoreVersion("---\ncustom: old\n---\nmy body");
+      await openMetadata("Raw");
+      await setValue(rawInput(), "custom: old\n---\nmoved");
+      const moved = "---\ncustom: old\n---\nmoved\n---\nmy body";
+      expect(await saved()).toBe(moved);
+      await append(" typed");
+      expect(await saved()).toBe(`${moved} typed`);
+      await step(undo);
+      await step(undo);
+      expect(await saved()).toBe("---\ncustom: old\n---\nmy body");
+    });
+  });
+
   it("AC-S-5: CRLF と LF が混ざった版は、全体を戻さず（バイト列を書き換えない）、かたまりは戻せる", async () => {
     await openApp();
     seed(3, "save", OLD_TEXT, { hasBom: true, lineEnding: "crlf", mixedLineEndings: true });
@@ -752,6 +888,23 @@ describe("変更履歴（ADR-037）", () => {
     await openVersion();
     expect(hunks()).toHaveLength(0);
     expect(notice()).toBe("この版は改行コードが混ざっているため、全体は戻せません");
+    expect(button("この版に戻す").disabled).toBe(true);
+  });
+
+  it.each([
+    ["差分が無くなったら理由だけを", OLD_TEXT, ""],
+    ["差分が残れば部分の案内も", NOW_TEXT.replace("今の一", "昔の一"), "。かたまりを選べば戻せます"],
+  ])("AC-S-5: 混ざった版を開いたまま外で変わって比べ直しても、%s併記する", async (_, outside, guide) => {
+    await openApp();
+    seed(3, "save", OLD_TEXT, { lineEnding: "crlf", mixedLineEndings: true });
+    await openVersion();
+    externalWrite(PATH, outside);
+    await act(async () => documentService.handleExternalChange(PATH, await native.documentRevision(PATH)));
+    const expected = `今の内容が変わったため、比べ直しました。この版は改行コードが混ざっているため、全体は戻せません${guide}`;
+    await until(() => notice() === expected, "知らせと理由");
+    await tick(50);
+    expect(notice()).toBe(expected);
+    expect(hunks()).toHaveLength(guide ? 1 : 0);
     expect(button("この版に戻す").disabled).toBe(true);
   });
 

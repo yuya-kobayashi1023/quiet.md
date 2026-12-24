@@ -39,7 +39,6 @@ import {
 import { whenNotComposing } from "@/ui/ime";
 import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
 import {
-  addFrontmatter,
   detectFrontmatter,
   replaceFrontmatter,
 } from "@/domain/document/frontmatter-slice";
@@ -1701,10 +1700,8 @@ export function App() {
           <MoreMenu
             position={moreMenu}
             canAddMetadata={session != null && slice.raw == null}
-            onAddMetadata={() => {
-              const current = documentService.session;
-              if (current) documentService.edit(addFrontmatter(current.text));
-            }}
+            editorView={editorView}
+            frontmatterPrefix={frontmatterPrefix}
             onFind={() => openFind()}
             onSearchAll={() => setSearchAllOpen(true)}
             onOpenWorkspace={openWorkspace}

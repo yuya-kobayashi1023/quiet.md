@@ -293,6 +293,8 @@ function VersionCompare(props: VersionCompareProps) {
   return <VersionCompareView key={rebuilt} {...props} mine={mine} rebuilt={rebuilt > 0} />;
 }
 
+const REBUILT = "今の内容が変わったため、比べ直しました。";
+
 function VersionCompareView({
   version: { name, content },
   mine,
@@ -310,7 +312,7 @@ function VersionCompareView({
   const [choices, setChoices] = useState<HunkChoice[]>([]);
   const [current, setCurrent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(rebuilt ? "今の内容が変わったため、比べ直しました。" : undefined);
+  const [notice, setNotice] = useState(rebuilt ? REBUILT : undefined);
   const alive = useRef(false);
   useEffect(() => {
     alive.current = true;
@@ -367,6 +369,12 @@ function VersionCompareView({
   // 差分を見せる前には戻させない。計算できなかったときは、違う版なら全体を戻せる。
   const unseen = model == null && !failed;
   const chosen = countTheirs(choices);
+  const reason = content.mixedLineEndings
+    ? // 選べるかたまりがあるときだけ部分を案内する（計算中・計算できない・差分が無いときは理由だけ）。
+      `この版は改行コードが混ざっているため、全体は戻せません${model?.count ? "。かたまりを選べば戻せます" : ""}`
+    : same && encodingDiffers
+      ? "文字は同じで、BOM か改行コードだけが違います"
+      : undefined;
   return (
     <CompareView
       mine={mine}
@@ -376,13 +384,10 @@ function VersionCompareView({
       notice={
         blocked
           ? "今の問題を解いてから戻せます"
-          : (notice ??
-            (content.mixedLineEndings
-              ? // 選べるかたまりがあるときだけ部分を案内する（計算中・計算できない・差分が無いときは理由だけ）。
-                `この版は改行コードが混ざっているため、全体は戻せません${model?.count ? "。かたまりを選べば戻せます" : ""}`
-              : same && encodingDiffers
-                ? "文字は同じで、BOM か改行コードだけが違います"
-                : undefined))
+          : // 比べ直した知らせで、戻せない理由を隠さない。
+            notice === REBUILT && reason
+            ? REBUILT + reason
+            : (notice ?? reason)
       }
       onModel={onModel}
       onFailed={() => setFailed(true)}

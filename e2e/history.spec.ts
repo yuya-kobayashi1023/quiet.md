@@ -61,3 +61,37 @@ test("AC-S-7: Sidebar の行の Context Menu から、その文書の一覧を�
   await expect(list(page)).toHaveCount(0);
   await expect(app.editor).toBeFocused();
 });
+
+test("AC-S-9: Metadata を新設して Raw で足したあと、本文の Ctrl+Z は Raw の編集だけを戻し、古い Ctrl+Y は効かない", async ({ app, page }) => {
+  await app.noteRow("scratch.md").click();
+  await expect(app.titleInput).toHaveValue("scratch");
+  await app.editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("my body");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(app.dirtyDot).toHaveCount(0);
+  await seedHistory(page, "/notes/scratch.md", "---\ncustom: old\n---\npast body");
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">変更履歴");
+  await page.keyboard.press("Enter");
+  await list(page).getByRole("option").click();
+  await page.getByRole("button", { name: "この版に戻す" }).click();
+  await expect(app.editor).toHaveText("past body");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(app.editor).toHaveText("my body");
+
+  await page.getByRole("button", { name: "その他" }).click();
+  await page.getByRole("menuitem", { name: "Metadata を追加" }).click();
+  await page.getByRole("button", { name: "メタデータ", exact: true }).click();
+  await page.getByRole("tab", { name: "Raw" }).click();
+  const raw = page.getByRole("textbox", { name: "YAML front matter" });
+  const created = await raw.inputValue();
+  await raw.fill(`${created}\nreviewer: alice # keep me`);
+  await app.editor.click();
+  await page.keyboard.press("ControlOrMeta+y");
+  await expect(app.editor).toHaveText("my body");
+  await expect(raw).toHaveValue(`${created}\nreviewer: alice # keep me`);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(raw).toHaveValue(created);
+  await expect(app.editor).toHaveText("my body");
+});
