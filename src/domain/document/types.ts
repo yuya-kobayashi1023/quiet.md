@@ -119,6 +119,35 @@ export interface SavedImage {
   relativePath: string;
 }
 
+/** 版のきっかけ（ADR-037 §1）。`discarded` は保存されなかった変更の退避（ADR-035）。 */
+export type HistoryTrigger = "open" | "external" | "save" | "leave" | "restore" | "discarded";
+
+/** 変更履歴の一覧の 1 行。 */
+export interface HistoryEntry {
+  id: string;
+  /** epoch ms */
+  at: number;
+  trigger: HistoryTrigger;
+  /** bytes */
+  size: number;
+}
+
+export interface HistoryList {
+  /** 新しい順。 */
+  entries: HistoryEntry[];
+  /** 残せなかった版がある。一覧の先頭にだけ出す（ADR-037 §6）。 */
+  incomplete: boolean;
+}
+
+/** 版の中身。BOM・改行コードが null なら版に記録が無い（戻すときは今の文書の値のまま）。 */
+export interface HistoryContent {
+  content: string;
+  hasBom: boolean | null;
+  lineEnding: LineEnding | null;
+  /** CRLF と LF が混ざった版。1 つの改行コードでは元のバイト列に戻せないので、全体は戻さない（AUTO-140）。 */
+  mixedLineEndings: boolean;
+}
+
 export interface RecoverySnapshot {
   path: string;
   content: string;

@@ -20,6 +20,7 @@ export interface SidebarActionDeps {
   showToast: ShowToast;
   notifyQuiet: (msg: string, cue?: string | true, paths?: readonly string[]) => void;
   openDocument: (doc: DocumentSummary) => Promise<boolean>;
+  openHistory: () => void;
   beginRename: (title: string) => void;
   openPath: (path: string) => Promise<boolean>;
   openWorkspacePath: (path: string) => Promise<void>;
@@ -149,6 +150,11 @@ export async function runFileAction(
         break;
       case "rename":
         if (await deps.openDocument(doc)) deps.beginRename(doc.title);
+        break;
+      case "history":
+        // 今開いている文書なら開き直さない。開き直すと保存を挟み、自動保存オフの未保存稿を原本に書いてしまう
+        // （競合・保存エラーの間は保存できず一覧も開けない）。履歴は原本を変えずに見られる。
+        if (documentService.session?.path === doc.path || (await deps.openDocument(doc))) deps.openHistory();
         break;
       case "duplicate": {
         const duplicatedPath = await native.duplicateDocument(doc.path);

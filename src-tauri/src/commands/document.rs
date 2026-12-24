@@ -1149,7 +1149,7 @@ pub fn save_pasted_image(
     })
 }
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
+pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf> {
     app.path().app_data_dir().map_err(|e| NativeError::IoError {
         message: e.to_string(),
     })

@@ -33,6 +33,8 @@ export interface AppCommandActions {
   editorView: () => EditorView | null;
   /** 競合の比べる画面を開く（ADR-038 §1）。競合の間だけ渡し、そのときだけ候補に出す。 */
   openConflictDiff?: () => void;
+  /** 変更履歴の一覧を開く（ADR-037 §4）。文書を開いている間だけ候補に出す。 */
+  openHistory: () => void;
 }
 
 interface Props {
@@ -87,6 +89,7 @@ export function appCommands(actions: AppCommandActions): Command[] {
   const a = actions;
   return [
     ...(a.openConflictDiff ? [{ id: "conflict-diff", label: "差分を見る", run: a.openConflictDiff }] : []),
+    ...(documentService.session ? [{ id: "history", label: "変更履歴…", run: a.openHistory }] : []),
     { id: "new", label: "新規ノート", shortcut: "Ctrl+N", run: a.newNote },
     { id: "save", label: "保存", shortcut: "Ctrl+S", run: () => void documentService.save() },
     { id: "open-workspace", label: "フォルダを開く", run: a.openWorkspace },

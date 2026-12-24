@@ -54,7 +54,8 @@ export function assetUrl(absolutePath: string): string {
   return internals.convertFileSrc ? internals.convertFileSrc(absolutePath, "asset") : absolutePath;
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+/** native-bridge の中（遅延読み込みの `history.ts`）からだけ使う。 */
+export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isNative()) {
     if (!fallbackImpl) {
       const mod = await import("./browser-fallback");

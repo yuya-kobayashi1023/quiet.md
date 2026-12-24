@@ -1,0 +1,21 @@
+/* 変更履歴の一覧（ADR-037 §4）。枠と行は Command Palette（palette.css）と同じ。 */
+
+.history-list {
+  outline: none;
+}
+
+.history-when {
+  flex: 0 0 104px;
+  color: var(--text-primary);
+}
+
+.history-message {
+  padding: 10px 15px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.history-message p {
+  margin: 0;
+}

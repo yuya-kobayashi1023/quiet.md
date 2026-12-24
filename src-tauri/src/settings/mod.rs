@@ -272,6 +272,30 @@ fn store_discarded(
     Ok(())
 }
 
+/// その文書の退避を、ファイルと退避した時刻の組で返す（順序は決めない。ADR-037 §4）。
+/// 読めないもの・別の文書のものは外す。退避には触れない。
+pub fn list_discarded(dir: &Path, doc_path: &Path) -> Vec<(PathBuf, u64, RecoverySnapshot)> {
+    let key = blake3::hash(doc_path.display().to_string().as_bytes()).to_hex();
+    let Ok(entries) = std::fs::read_dir(dir.join("recovery").join("discarded")) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let file = e.path();
+            // 名前は `{時刻}-{鍵}[-連番].json`。鍵が違えば本文を読まない。
+            let (stamp, rest) = file.file_stem()?.to_str()?.split_once('-')?;
+            let at = stamp.parse().ok()?;
+            if !rest.starts_with(key.as_str()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(&file).ok()?;
+            let snapshot = serde_json::from_str::<RecoverySnapshot>(&text).ok()?;
+            (Path::new(&snapshot.path) == doc_path).then_some((file, at, snapshot))
+        })
+        .collect()
+}
+
 /// 名前の先頭が退避した時刻なので、その時刻の古いものから消す。
 fn prune_discarded(discarded: &Path, keep: usize, newest: &Path) {
     let Ok(entries) = std::fs::read_dir(discarded) else {

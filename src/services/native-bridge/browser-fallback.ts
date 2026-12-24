@@ -13,6 +13,9 @@ import { NativeError, type NativeErrorCode } from "@/domain/document/errors";
 import type {
   DiskRevision,
   DocumentSummary,
+  HistoryContent,
+  HistoryTrigger,
+  LineEnding,
   RecoverySnapshot,
   SearchFileResult,
   SearchMatch,
@@ -57,6 +60,8 @@ together they compete with the page.
 
 interface FakeFile {
   content: string;
+  hasBom?: boolean | undefined;
+  lineEnding?: LineEnding | undefined;
   modifiedAt: number;
   createdAt: number;
 }
@@ -200,6 +205,39 @@ function snapshot(root = currentRoot) {
 const recovery = new Map<string, RecoverySnapshot>();
 /** 破棄を選んで退避した snapshot（ADR-035）。 */
 const discardedRecovery: RecoverySnapshot[] = [];
+
+interface FakeVersion extends Partial<HistoryContent> {
+  id: string;
+  at: number;
+  trigger: HistoryTrigger;
+  content: string;
+}
+
+const history = new Map<string, FakeVersion[]>();
+let historyIncomplete = false;
+let restoreKeepError = false;
+
+/** 版と、破棄した本文の退避（Rust の list と同じく 1 つの一覧にする）。 */
+function historyOf(path: string): FakeVersion[] {
+  return [
+    ...(history.get(path) ?? []),
+    ...discardedRecovery
+      .map((s, i): FakeVersion => ({ id: `discarded-${i}`, at: s.savedAt, trigger: "discarded", content: s.content }))
+      .filter((_, i) => discardedRecovery[i]?.path === path),
+  ];
+}
+
+/** テスト用。変更履歴の版を足す。 */
+export function seedHistory(path: string, version: Omit<FakeVersion, "id">): void {
+  const versions = history.get(path) ?? [];
+  history.set(path, [...versions, { ...version, id: `version-${versions.length}` }]);
+}
+
+/** テスト用。履歴の失敗（残せなかった版がある・戻す前の記録ができない）を模す。 */
+export function setHistoryFailure(failure: { incomplete?: boolean; restore?: boolean }): void {
+  historyIncomplete = failure.incomplete ?? false;
+  restoreKeepError = failure.restore ?? false;
+}
 
 /** テスト用。前回クラッシュしたときに残った snapshot を模す。base を省くと v0.1.9 の形式（版情報なし）。 */
 export function seedRecovery(path: string, content: string, base?: DiskRevision): void {
@@ -416,8 +454,8 @@ export async function browserFallback<T>(
         filename,
         content: file.content,
         encoding: "utf-8",
-        hasBom: false,
-        lineEnding: "lf",
+        hasBom: file.hasBom ?? false,
+        lineEnding: file.lineEnding ?? "lf",
         revision: revisionOf(file),
       } as T;
     }
@@ -426,6 +464,8 @@ export async function browserFallback<T>(
       const input = arg("input") as {
         path: string;
         content: string;
+        hasBom?: boolean;
+        lineEnding?: LineEnding;
         expectedRevision: DiskRevision | null;
         keepExternal?: boolean;
       };
@@ -445,6 +485,8 @@ export async function browserFallback<T>(
       }
       const next: FakeFile = {
         content: input.content,
+        hasBom: input.hasBom,
+        lineEnding: input.lineEnding,
         modifiedAt: Date.now(),
         createdAt: file?.createdAt ?? Date.now(),
       };
@@ -574,6 +616,40 @@ export async function browserFallback<T>(
       return undefined as T;
     }
 
+    case "list_history": {
+      const path = arg("path") as string;
+      const entries = historyOf(path)
+        .map(({ id, at, trigger, content }) => ({ id, at, trigger, size: new TextEncoder().encode(content).length }))
+        .sort((a, b) => b.at - a.at);
+      return { entries, incomplete: historyIncomplete } as T;
+    }
+
+    case "read_history_version": {
+      const path = arg("path") as string;
+      const version = historyOf(path).find((v) => v.id === arg("id"));
+      if (!version) throw new NativeError("NOT_FOUND", { path });
+      const { content, hasBom = null, lineEnding = null, mixedLineEndings = false } = version;
+      return { content, hasBom, lineEnding, mixedLineEndings } as T;
+    }
+
+    case "keep_restore_version": {
+      const path = arg("path") as string;
+      const file = files.get(path);
+      if (!file) throw new NativeError("NOT_FOUND", { path });
+      if (revisionOf(file).contentHash !== (arg("expected") as DiskRevision).contentHash) {
+        throw new NativeError("CONFLICT", { path });
+      }
+      if (restoreKeepError) throw new NativeError("IO_ERROR", { path });
+      seedHistory(path, {
+        at: Date.now(),
+        trigger: "restore",
+        content: file.content,
+        hasBom: file.hasBom ?? false,
+        lineEnding: file.lineEnding ?? "lf",
+      });
+      return undefined as T;
+    }
+
     case "discard_recovery_snapshot": {
       const path = arg("path") as string;
       const snapshot = recovery.get(path);
@@ -631,6 +707,8 @@ export function resetFallback(): void {
   appSettings = null;
   recovery.clear();
   discardedRecovery.length = 0;
+  history.clear();
+  setHistoryFailure({});
   saveError = null;
   readError = null;
   recoveryWriteError = null;
@@ -685,6 +763,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") {
   (window as unknown as { __quietFallback?: unknown }).__quietFallback = {
     externalChange: simulateExternalChange,
     seedRecovery,
+    seedHistory,
     recoveryState,
     setSaveError: setFallbackSaveError,
     setReadError: setFallbackReadError,

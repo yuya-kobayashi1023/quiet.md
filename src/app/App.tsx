@@ -39,7 +39,6 @@ import {
 import { whenNotComposing } from "@/ui/ime";
 import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
 import {
-  addFrontmatter,
   detectFrontmatter,
   replaceFrontmatter,
 } from "@/domain/document/frontmatter-slice";
@@ -63,7 +62,7 @@ import {
 import { workspaceForPath, type WorkspaceEntry } from "@/domain/document/workspaces";
 import { EMPTY_SELECTION, type SidebarSelection } from "@/domain/document/selection";
 import type { SidebarActionDeps } from "./sidebar-actions";
-import { documentService } from "@/services/document-service";
+import { documentService, type DocumentState } from "@/services/document-service";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
 import * as native from "@/services/native-bridge";
@@ -130,6 +129,7 @@ const SearchAllPanel = preloadable(() =>
 const CompareView = lazy(() => import("@/features/compare/CompareView"));
 const loadConflictCompare = () => import("@/features/compare/ConflictCompare");
 const ConflictCompare = lazy(loadConflictCompare);
+const HistoryPanel = lazy(() => import("@/features/history/HistoryPanel"));
 const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
 const SyncScroll = lazy(() =>
   import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
@@ -207,7 +207,14 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** Find bar。開いているあいだの初期検索語も持つ（ADR-025 §2）。 */
   const [find, setFind] = useState<{ query: string } | null>(null);
-  // 比べる画面（履歴の入口は PR6）。開発時だけ E2E から直接開ける。競合の比べる画面は docState.compare。
+  /**
+   * 変更履歴（ADR-037 §4）。開くたびに替わる番号と、開こうとしたときの文書。null は閉じている。
+   * 初回は読み込みを待つので、その間に文書が替わったら替わった先の履歴を開かない。
+   */
+  const [history, setHistory] = useState<{ n: number; opened: DocumentState } | null>(null);
+  // n は開き直すたびに作り直すための key（同じ瞬間に 2 回開くことはない）。
+  const openHistory = useCallback(() => setHistory({ n: Date.now(), opened: documentService.store.get() }), []);
+  // 比べる画面そのもの。開発時だけ E2E から直接開ける。競合の比べる画面は docState.compare。
   const [compare, setCompare] = useState<Omit<CompareViewProps, "onClose"> | null>(null);
   if (import.meta.env.DEV) (window as { __quietCompare?: unknown }).__quietCompare = setCompare;
   /** 競合の比べる画面（ADR-038）。入口は競合の banner と Command Palette の「差分を見る」。 */
@@ -835,6 +842,7 @@ export function App() {
         showToast,
         notifyQuiet,
         openDocument,
+        openHistory,
         beginRename,
         openPath,
         openWorkspacePath,
@@ -846,7 +854,7 @@ export function App() {
         // 読み込みの失敗。操作そのものの失敗は run の中で Toast にしている。
         .catch(() => showToast({ urgency: "action_required", message: "操作に失敗しました" }));
     },
-    [beginRename, forgetMissingWorkspace, notifyQuiet, openDocument, openPath, openWorkspacePath, showToast],
+    [beginRename, forgetMissingWorkspace, notifyQuiet, openDocument, openHistory, openPath, openWorkspacePath, showToast],
   );
   const newNote = useCallback(() => runSidebarAction((m, deps) => m.newNote(deps)), [runSidebarAction]);
   const openFile = useCallback(() => runSidebarAction((m, deps) => m.openFile(deps)), [runSidebarAction]);
@@ -1035,6 +1043,7 @@ export function App() {
     // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
     startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
     showToast,
+    openHistory,
     editorView: () => editorView.current,
     // 競合の間だけ候補に出す（ADR-038 §1）。
     openConflictDiff: session?.problem?.kind === "conflict" ? () => void handleProblem(() => openConflictDiff()) : undefined,
@@ -1527,6 +1536,18 @@ export function App() {
                     <CompareView {...compare} onClose={() => setCompare(null)} />
                   </Suspense>
                 )}
+                {history && (
+                  <Suspense>
+                    <HistoryPanel
+                      key={history.n}
+                      opened={history.opened}
+                      editorView={editorView}
+                      frontmatterPrefix={frontmatterPrefix}
+                      notifyQuiet={notifyQuiet}
+                      onClose={() => setHistory(null)}
+                    />
+                  </Suspense>
+                )}
                 {conflictView && (
                   <Suspense>
                     <ConflictCompare
@@ -1679,10 +1700,8 @@ export function App() {
           <MoreMenu
             position={moreMenu}
             canAddMetadata={session != null && slice.raw == null}
-            onAddMetadata={() => {
-              const current = documentService.session;
-              if (current) documentService.edit(addFrontmatter(current.text));
-            }}
+            editorView={editorView}
+            frontmatterPrefix={frontmatterPrefix}
             onFind={() => openFind()}
             onSearchAll={() => setSearchAllOpen(true)}
             onOpenWorkspace={openWorkspace}

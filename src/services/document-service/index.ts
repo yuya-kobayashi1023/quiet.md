@@ -275,8 +275,8 @@ export class DocumentService {
     }
   }
 
-  /** 未同期の Editor 本文があれば現在のセッションへ取り込む。 */
-  private syncPendingEdit(scheduleSave: boolean): void {
+  /** 未同期の Editor 本文があれば現在のセッションへ取り込む。履歴の版と比べる前にも呼ぶ（ADR-037 §4）。 */
+  syncPendingEdit(scheduleSave: boolean): void {
     const pending = this.pendingEdit;
     if (!pending) return;
     const state = this.store.get();
@@ -670,6 +670,19 @@ export class DocumentService {
 
     this.scheduleAutosave();
     this.scheduleRecovery();
+  }
+
+  /**
+   * 本文（と BOM・改行コード）を履歴の版に替え、dirty にする（ADR-037 §4）。替えられたら true。
+   * 保存済みの `base` から何か変わっていたら（外部変更・別の文書・入力）替えない。
+   * 本文が同じでも、BOM・改行コードだけの違いを原本へ書くために dirty にする。
+   */
+  restore(base: DocumentSession, to: Pick<DocumentSession, "text" | "hasBom" | "lineEnding">): boolean {
+    if (this.session !== base || base.saveState !== "clean") return false;
+    this.patchSession({ ...to, saveState: "dirty" });
+    this.scheduleAutosave();
+    this.scheduleRecovery();
+    return true;
   }
 
   setAutosave(enabled: boolean): void {
