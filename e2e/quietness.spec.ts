@@ -22,7 +22,7 @@ import {
   type ControlDescriptor,
   type SettingsModalSnapshot,
 } from "../src/domain/quietness/allowlist";
-import { clearNotices, expect, notices, QuietApp, test as base, watchNotices } from "./fixtures";
+import { clearNotices, expect, notices, pauseClock, QuietApp, test as base, watchNotices } from "./fixtures";
 
 /**
  * addEventListener で付けたクリック系のリスナーを数えるため、アプリより先に記録の仕組みを入れる（G-062）。
@@ -370,8 +370,8 @@ async function shoot(page: Page): Promise<Buffer> {
 }
 
 /**
- * 2 枚の画面で違う範囲。同じなら null。描き直しのたびに角丸の縁が少し（実測で最大 10 / 255）揺れるので、
- * それを超える違いだけを数える。
+ * 2 枚の画面で違う範囲。同じなら null。描き直しのたびに角丸やアイコンの曲線の縁が揺れる（実測で最大 22 / 255、
+ * 縦横 3 画素まで）ので、1 画素でも大きく違うところと、小さくても 4×4 画素の面で揃って違うところ（淡い塗り）を数える。
  */
 async function screenDiff(page: Page, before: Buffer, after: Buffer): Promise<string | null> {
   return page.evaluate(
@@ -388,11 +388,20 @@ async function screenDiff(page: Page, before: Buffer, after: Buffer): Promise<st
       if (a!.width !== b!.width || a!.height !== b!.height) return "画面の大きさ";
       const xs: number[] = [];
       const ys: number[] = [];
+      const { width, height } = a!;
+      const gap = new Uint8Array(width * height);
       a!.data.forEach((value, i) => {
-        if (Math.abs(value - b!.data[i]!) <= 16) return;
         const pixel = Math.floor(i / 4);
-        xs.push(pixel % a!.width);
-        ys.push(Math.floor(pixel / a!.width));
+        gap[pixel] = Math.max(gap[pixel]!, Math.abs(value - b!.data[i]!));
+      });
+      const offsets = Array.from({ length: 16 }, (_, k) => (k % 4) + Math.floor(k / 4) * width);
+      gap.forEach((value, pixel) => {
+        const x = pixel % width;
+        const y = Math.floor(pixel / width);
+        const filled = value > 4 && x + 4 <= width && y + 4 <= height && offsets.every((o) => gap[pixel + o]! > 4);
+        if (value <= 40 && !filled) return;
+        xs.push(x);
+        ys.push(y);
       });
       const min = (values: number[]) => values.reduce((m, v) => Math.min(m, v));
       const max = (values: number[]) => values.reduce((m, v) => Math.max(m, v));
@@ -429,7 +438,7 @@ test("AC-R-3: 版があるとき・版を残せないとき・競合を解いて
   await page.evaluate((path) => {
     const { __quietFallback } = window as unknown as QuietWindow;
     for (const [i, trigger] of ["open", "save", "external", "restore", "leave"].entries()) {
-      __quietFallback.seedHistory(path, { at: Date.now() - (i + 1) * 60_000, trigger, content: `昔の本文 ${i}` });
+      __quietFallback.seedHistory(path, { at: Date.UTC(2026, 10, 30 - i), trigger, content: `昔の本文 ${i}` });
     }
   }, SCRATCH);
   await leaveAndSave(app);
@@ -441,12 +450,16 @@ test("AC-R-3: 版があるとき・版を残せないとき・競合を解いて
   expect(await notices(page)).toEqual([]);
 
   // 競合の banner は問題のある間だけ出る。解いたあとに履歴の跡が残らないこと。
+  await pauseClock(page);
   await app.replaceBody("自分の本文");
   await page.evaluate((path) => (window as unknown as QuietWindow).__quietFallback.externalChange(path, "外の本文"), SCRATCH);
   await page.getByRole("alert").getByRole("button", { name: "自分の変更を残す" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(app.dirtyDot).toHaveCount(0);
+  // 「残した」の静かな返事（約 2 秒）が消えたところから、また通知を数える。
+  await page.clock.runFor(3000);
   await expect(app.srStatus).toHaveText("");
+  await page.clock.resume();
   await clearNotices(page);
   await leaveAndSave(app);
   await expectSameScreen(page, baseline, "外部の版を残したあと");
@@ -465,6 +478,11 @@ test("AC-R-3: 履歴の印（CSS だけの点・押せない文字）と一瞬�
   expect(await screenDiff(page, baseline, await shoot(page))).not.toBeNull();
   await style.evaluate((el) => (el as Element).remove());
   await expectSameScreen(page, baseline, "点を外したあと");
+
+  const tint = await page.addStyleTag({ content: ".tree-row--file { background: rgb(0 0 0 / 4%) !important; }" });
+  expect(await screenDiff(page, baseline, await shoot(page))).not.toBeNull();
+  await tint.evaluate((el) => (el as Element).remove());
+  await expectSameScreen(page, baseline, "淡い塗りを外したあと");
 
   await page.locator("footer.statusbar").evaluate((el) => {
     const badge = document.createElement("span");
