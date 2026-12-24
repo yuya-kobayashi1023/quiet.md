@@ -378,7 +378,8 @@ function VersionCompareView({
           ? "今の問題を解いてから戻せます"
           : (notice ??
             (content.mixedLineEndings
-              ? "この版は改行コードが混ざっているため、全体は戻せません。かたまりを選べば戻せます"
+              ? // 選べるかたまりがあるときだけ部分を案内する（計算中・計算できない・差分が無いときは理由だけ）。
+                `この版は改行コードが混ざっているため、全体は戻せません${model?.count ? "。かたまりを選べば戻せます" : ""}`
               : same && encodingDiffers
                 ? "文字は同じで、BOM か改行コードだけが違います"
                 : undefined))

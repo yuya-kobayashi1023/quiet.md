@@ -117,6 +117,30 @@ async function openVersion(index = 0) {
   await tick();
 }
 
+/** Front Matter の「メタデータ」を開き、Fields か Raw に切り替える。 */
+async function openMetadata(mode: "Fields" | "Raw") {
+  const summary = () => host.querySelector<HTMLElement>('[aria-label="メタデータ"]');
+  await until(() => summary() != null, "メタデータ");
+  if (summary()!.getAttribute("aria-expanded") !== "true") await click(summary()!);
+  await click([...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === mode)!);
+}
+
+/** React の入力欄に値を入れる（利用者の入力と同じ input イベント）。 */
+async function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await tick();
+}
+
+const rawInput = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="YAML front matter"]')!;
+const fieldInput = (key: string) =>
+  [...host.querySelectorAll<HTMLElement>(".metadata-field")]
+    .find((f) => f.querySelector(".metadata-key")?.textContent === key)!
+    .querySelector<HTMLInputElement>("input")!;
+
 async function typeInEditor(text: string) {
   await act(async () => {
     const view = editorOf();
@@ -604,6 +628,111 @@ describe("変更履歴（ADR-037）", () => {
     });
   });
 
+  describe("AC-S-9: 戻したあとに足したメタデータは、本文での Undo / Redo で消えない", () => {
+    const KEEP = "---\ncustom: keep\n---\nbefore";
+    const OLD = "---\ncustom: old\n---\nbefore";
+    const ADDED = "---\ncustom: old\nreviewer: alice # keep me\n---\nbefore";
+    const save = () => act(() => documentService.flush());
+    const step = (command: typeof undo) =>
+      act(async () => {
+        command(editorOf());
+      });
+    const addReviewer = async () => {
+      await openMetadata("Raw");
+      await setValue(rawInput(), `${rawInput().value.replace(/\n?$/, "\n")}reviewer: alice # keep me`);
+    };
+
+    async function restore(now = KEEP, old = OLD) {
+      await openApp(now);
+      seed(3, "save", old);
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      await save();
+      expect((await disk()).content).toBe(old);
+    }
+
+    it("Raw で足して保存したあと本文で Undo すると、足したキーとコメントだけが戻り、次の Undo で戻した版が戻る", async () => {
+      await restore();
+      await addReviewer();
+      await save();
+      expect((await disk()).content).toBe(ADDED);
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(OLD);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(KEEP);
+      await step(redo);
+      await step(redo);
+      await save();
+      expect((await disk()).content).toBe(ADDED);
+    });
+
+    it("Undo のあとに Raw で足すと、古い Redo は効かず、足したキーが保存に残る", async () => {
+      await restore();
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(KEEP);
+      await addReviewer();
+      await save();
+      const added = "---\ncustom: keep\nreviewer: alice # keep me\n---\nbefore";
+      expect((await disk()).content).toBe(added);
+
+      await step(redo);
+      await save();
+      expect((await disk()).content).toBe(added);
+    });
+
+    it("Fields で替えたあと本文で Undo すると、Fields の変更だけが戻る", async () => {
+      await restore();
+      await openMetadata("Fields");
+      await setValue(fieldInput("status"), "draft");
+      await save();
+      const edited = (await disk()).content;
+      expect(edited).toContain("status: draft");
+      expect(edited).toContain("custom: old");
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(OLD);
+      await step(redo);
+      await save();
+      expect((await disk()).content).toBe(edited);
+    });
+
+    it("かたまりを選んで戻したあとも、Raw で足したキーは本文での Undo で巻き込まれない", async () => {
+      await openApp(`${KEEP}\n今の本文`);
+      seed(3, "save", `${OLD}\n昔の本文`);
+      await openVersion();
+      await click(hunks()[0]!.querySelector("button")!);
+      await click(button("選んだ部分を戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      await addReviewer();
+      await save();
+      expect((await disk()).content).toBe(`${ADDED}\n今の本文`);
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(`${OLD}\n今の本文`);
+    });
+
+    it("本文も違う版を戻したあと Raw で足して Undo を重ねると、本文と Front Matter は一緒に戻る", async () => {
+      await restore(`${KEEP}\n今の本文`, `${OLD}\n昔の本文`);
+      await addReviewer();
+      await save();
+      expect((await disk()).content).toBe(`${ADDED}\n昔の本文`);
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(`${OLD}\n昔の本文`);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(`${KEEP}\n今の本文`);
+    });
+  });
+
   it("AC-S-5: CRLF と LF が混ざった版は、全体を戻さず（バイト列を書き換えない）、かたまりは戻せる", async () => {
     await openApp();
     seed(3, "save", OLD_TEXT, { hasBom: true, lineEnding: "crlf", mixedLineEndings: true });
@@ -615,6 +744,15 @@ describe("変更履歴（ADR-037）", () => {
     await until(() => compare() == null, "比べる画面が閉じる");
     await act(() => documentService.flush());
     expect(await disk()).toMatchObject({ content: NOW_TEXT.replace("今の二", "昔の二"), hasBom: false, lineEnding: "lf" });
+  });
+
+  it("AC-S-5: 改行コードの混ざり方だけが違う版では、選べるかたまりが無いので、全体を戻せない理由だけを示す", async () => {
+    await openApp();
+    seed(3, "save", NOW_TEXT, { lineEnding: "crlf", mixedLineEndings: true });
+    await openVersion();
+    expect(hunks()).toHaveLength(0);
+    expect(notice()).toBe("この版は改行コードが混ざっているため、全体は戻せません");
+    expect(button("この版に戻す").disabled).toBe(true);
   });
 
   it("AC-S-5: ブラウザ版でも、戻す前に残した版に BOM と改行コードが記録される", async () => {

@@ -2,7 +2,7 @@
 import type { RefObject } from "react";
 import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { Prec, StateEffect } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, ViewPlugin } from "@codemirror/view";
 import { detectFrontmatter } from "@/domain/document/frontmatter-slice";
 import { documentService } from "@/services/document-service";
 
@@ -30,8 +30,26 @@ const prepared = new WeakSet<EditorView>();
 function prepare(editor: EditorView, prefix: RefObject<string>): void {
   if (prepared.has(editor)) return;
   prepared.add(editor);
+  // 履歴が知っている Front Matter。メタデータ（Fields / Raw）での変更は Editor を通らないので、
+  // 文書の変化から見つけて同じ履歴に 1 回の変更として積む。古い付け替えで後の変更を消さず、古い Redo も効かなくなる。
+  let known = prefix.current;
+  const watch = ViewPlugin.define((view) => ({
+    destroy: documentService.store.subscribe(() => {
+      const text = documentService.session?.text ?? "";
+      const { bodyOffset } = detectFrontmatter(text);
+      const now = text.slice(0, bodyOffset);
+      if (now === known) return;
+      const from = known;
+      known = now;
+      // 本文の入力で境目が動いたときは、メタデータの変更ではない。
+      if (view.state.doc.toString() === text.slice(bodyOffset)) {
+        view.dispatch({ effects: frontmatterChange.of({ from, to: now }), annotations: isolateHistory.of("full"), filter: false });
+      }
+    }),
+  }));
   editor.dispatch({
     effects: StateEffect.appendConfig.of([
+      watch,
       invertedEffects.of((tr) =>
         tr.effects.flatMap((e) => (e.is(frontmatterChange) ? [frontmatterChange.of({ from: e.value.to, to: e.value.from })] : [])),
       ),
@@ -42,13 +60,14 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
           for (const tr of update.transactions) {
             for (const e of tr.effects) {
               if (e.is(frontmatterChange)) {
-                prefix.current = e.value.to;
+                prefix.current = known = e.value.to;
                 changed = true;
               }
             }
           }
           // 本文が変わらないときは Editor から通知が来ないので、ここで文書に反映する。
-          if (changed && !update.docChanged) documentService.edit(prefix.current + update.state.doc.toString());
+          const next = prefix.current + update.state.doc.toString();
+          if (changed && !update.docChanged && next !== documentService.session?.text) documentService.edit(next);
         }),
       ),
     ]),
