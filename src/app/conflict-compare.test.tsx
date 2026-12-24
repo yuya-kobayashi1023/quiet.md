@@ -6,7 +6,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isolateHistory, undo } from "@codemirror/commands";
+import { isolateHistory, redo, undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { App } from "./App";
 import { appCommands, type AppCommandActions } from "./AppCommandPalette";
@@ -602,5 +602,61 @@ describe("競合の差分（ADR-038）", () => {
     // 文書の切り替えも、競合のままでは行わない。
     expect(await documentService.open("/notes/b.md")).toBe(false);
     expect(documentService.session?.path).toBe(PATH);
+  });
+  it("AC-T-5 AC-S-9: Front Matter のかたまりを外部の版にして決めたあと Raw で足しても、本文での Undo / Redo は 1 つずつ効く", async () => {
+    const body = (who: string) => `# A\n前\n${who}の一\n1\n2\n3\n4\n5\n6\n7\n8\n${who}の二\n後`;
+    const KEEP = "---\ncustom: keep\n---\n";
+    const THEIRS_FM = "---\ncustom: theirs\n---\n";
+    externalWrite(PATH, KEEP + body("元"));
+    await documentService.open(PATH);
+    await act(async () => {
+      root.render(<App />);
+    });
+    await tick();
+    await act(async () => {
+      const view = editorOf();
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: body("自分") }, annotations: isolateHistory.of("full") });
+      externalWrite(PATH, THEIRS_FM + body("外部"));
+      await documentService.handleExternalChange(PATH, await native.documentRevision(PATH));
+    });
+    await until(() => conflictBanner() != null, "競合の banner");
+    await click(button(conflictBanner()!, "差分を見る"));
+    await until(() => hunkStates().length === 3, "かたまりの表示");
+    await click(button(host.querySelector('.compare-hunk[data-hunk="0"]')!, "外部の版にする"));
+    await click(button(compare()!, "この内容で決める"));
+    await until(() => compare() == null, "比べる画面が閉じる");
+    const decided = THEIRS_FM + body("自分");
+    expect((await native.readDocument(PATH)).content).toBe(decided);
+
+    const summary = () => host.querySelector<HTMLElement>('[aria-label="メタデータ"]');
+    await until(() => summary() != null, "メタデータ");
+    await click(summary()!);
+    await click([...host.querySelectorAll<HTMLElement>('[role="tab"]')].find((x) => x.textContent === "Raw")!);
+    const raw = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="YAML front matter"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(raw, `${raw.value}\nreviewer: alice # keep me`);
+      raw.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await tick();
+    const saved = async () => {
+      await act(() => documentService.flush());
+      return (await native.readDocument(PATH)).content;
+    };
+    const added = "---\ncustom: theirs\nreviewer: alice # keep me\n---\n" + body("自分");
+    expect(await saved()).toBe(added);
+
+    await act(async () => {
+      undo(editorOf());
+    });
+    expect(await saved()).toBe(decided);
+    await act(async () => {
+      undo(editorOf());
+    });
+    expect(await saved()).toBe(KEEP + body("自分"));
+    await act(async () => {
+      redo(editorOf());
+      redo(editorOf());
+    });
+    expect(await saved()).toBe(added);
   });
 });

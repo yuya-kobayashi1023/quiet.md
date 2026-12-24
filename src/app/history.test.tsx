@@ -735,6 +735,74 @@ describe("変更履歴（ADR-037）", () => {
       expect((await disk()).content).toBe(KEEP);
     });
 
+    it("戻したあと Raw を空にして保存しても、本文での Undo は空にした変更だけを戻す", async () => {
+      await restore();
+      await typeInEditor("before typed");
+      await openMetadata("Raw");
+      await setValue(rawInput(), "");
+      await save();
+      expect((await disk()).content).toBe("---\n\n---\nbefore typed");
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe("---\ncustom: old\n---\nbefore typed");
+      await step(redo);
+      await save();
+      expect((await disk()).content).toBe("---\n\n---\nbefore typed");
+    });
+
+    it("2 回目の復元のあとに Raw で足しても、Undo は足したキー・2 回目・1 回目の順に 1 つずつ戻る", async () => {
+      await restore();
+      const second = "---\ncustom: second\n---\nbefore and more";
+      seed(1, "save", second);
+      // 一番上は 1 回目の復元の前に残した restore の版。
+      await openList();
+      await click(rows().find((r) => r.textContent?.startsWith("1 分前"))!);
+      await until(() => compare()?.querySelector('[data-status="ready"]') != null, "比べる画面");
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      await save();
+      expect((await disk()).content).toBe(second);
+      await addReviewer();
+      await save();
+      expect((await disk()).content).toBe("---\ncustom: second\nreviewer: alice # keep me\n---\nbefore and more");
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(second);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(OLD);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(KEEP);
+    });
+
+    it("Front Matter の無い版に戻してから「Metadata を追加」して Raw で足しても、Undo は 1 つずつ戻る", async () => {
+      await restore(KEEP, "plain body");
+      await click(host.querySelector<HTMLElement>('[aria-label="その他"]')!);
+      const entry = () =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((e) => e.textContent === "Metadata を追加");
+      await until(() => entry() != null, "Metadata を追加");
+      await click(entry()!);
+      await save();
+      const added = (await disk()).content;
+      expect(added).toMatch(/^---\ntags: \[\]\nstatus: draft\ncreated: .+\n---\n\nplain body$/);
+      await addReviewer();
+      await save();
+      expect((await disk()).content).toBe(added.replace("\n---\n\n", "\nreviewer: alice # keep me\n---\n\n"));
+
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(added);
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe("plain body");
+      await step(undo);
+      await save();
+      expect((await disk()).content).toBe(KEEP);
+    });
+
     it("かたまりを選んで戻したあとも、Raw で足したキーは本文での Undo で巻き込まれない", async () => {
       await openApp(`${KEEP}\n今の本文`);
       seed(3, "save", `${OLD}\n昔の本文`);
