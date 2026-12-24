@@ -3,7 +3,8 @@ import type { RefObject } from "react";
 import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { Prec, StateEffect, type ChangeSpec } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
-import { addFrontmatter, detectFrontmatter } from "@/domain/document/frontmatter-slice";
+import { addFrontmatter } from "@/domain/document/frontmatter-edit";
+import { joinFrontmatter, splitFrontmatter } from "@/domain/document/frontmatter-slice";
 import { documentService } from "@/services/document-service";
 
 export type EditorRef = RefObject<EditorView | null>;
@@ -56,16 +57,15 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
       // 保存状態だけの通知では見ない（変換中は Editor の本文が文書より先に進んでいる）。
       if (text === seen) return;
       seen = text;
-      const { bodyOffset } = detectFrontmatter(text);
-      const now = text.slice(0, bodyOffset);
+      const { prefix: now, body: rest } = splitFrontmatter(text);
       // Front Matter も長さも同じなら、Editor から来た本文の入力。
-      if (now === known && text.length === now.length + view.state.doc.length) return;
+      if (now === known && rest.length === view.state.doc.length) return;
       const from = known;
       known = now;
       // 本文の入力で境目が動いたときは、メタデータの変更ではない。
       const body = view.state.doc.toString();
-      if (from + body === text) return;
-      const changes = view.state.changes(bodyChange(body, text.slice(bodyOffset)));
+      if (from + body === now + rest) return;
+      const changes = view.state.changes(bodyChange(body, rest));
       view.dispatch({
         changes,
         // 先頭に空行が入っても、カーソルは同じ文字の前に残す。
@@ -95,8 +95,9 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
             }
           }
           // 本文が変わらないときは Editor から通知が来ないので、ここで文書に反映する。
-          const next = prefix.current + update.state.doc.toString();
-          if (changed && !update.docChanged && next !== documentService.session?.text) documentService.edit(next);
+          const current = documentService.session?.text;
+          const next = joinFrontmatter(prefix.current, update.state.doc.toString(), current);
+          if (changed && !update.docChanged && next !== current) documentService.edit(next);
         }),
       ),
     ]),
@@ -109,10 +110,8 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
  */
 export function showInEditor(content: string, editorView: EditorRef, prefix: RefObject<string>): void {
   const editor = editorView.current;
-  const { bodyOffset } = detectFrontmatter(content);
-  const body = content.slice(bodyOffset);
+  const { prefix: to, body } = splitFrontmatter(content);
   const from = prefix.current;
-  const to = content.slice(0, bodyOffset);
   prefix.current = to;
   if (!editor) return;
   // 文字が同じ（BOM・改行コードだけを戻した）ときも、このあとのメタデータの変更は履歴に積む。

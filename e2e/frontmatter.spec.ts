@@ -81,3 +81,38 @@ test("AC-G-10: Title を編集しても Front Matter が増えない", async ({ 
   await expect(page.getByRole("button", { name: "メタデータ", exact: true })).toHaveCount(0);
   await expect(app.editor).not.toContainText("title:");
 });
+
+test("AC-G-11 AC-G-12: 閉じフェンスで終わる Front Matter だけの版に戻して a・保存・b・保存しても、YAML が残る（#128 #129）", async ({
+  app,
+  page,
+}) => {
+  await app.noteRow("scratch.md").click();
+  await expect(app.titleInput).toHaveValue("scratch");
+  await page.clock.install({ time: new Date("2026-12-01T09:00:00") });
+  await page.evaluate(
+    ([p, at, text]) =>
+      (
+        window as unknown as { __quietFallback: { seedHistory: (path: string, version: unknown) => void } }
+      ).__quietFallback.seedHistory(p, { at, trigger: "save", content: text }),
+    ["/notes/scratch.md", new Date("2026-12-01T08:55:00").getTime(), "---\ncustom: old # keep me\n---"] as const,
+  );
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">変更履歴");
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog", { name: "変更履歴" }).getByRole("option").first().press("Enter");
+  await page.getByRole("button", { name: "この版に戻す" }).click();
+  await expect(app.editor).toBeFocused();
+
+  await page.keyboard.type("a");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(app.dirtyDot).toHaveCount(0);
+  await page.keyboard.type("b");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(app.dirtyDot).toHaveCount(0);
+
+  await expect(app.editor).toHaveText("ab");
+  await app.useSourceEditing();
+  await page.getByRole("button", { name: "メタデータ", exact: true }).click();
+  await page.getByRole("tab", { name: "Raw" }).click();
+  await expect(page.getByRole("textbox", { name: "YAML front matter" })).toHaveValue("custom: old # keep me");
+});

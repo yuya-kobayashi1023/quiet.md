@@ -82,19 +82,26 @@ export function detectFrontmatter(text: string): FrontmatterSlice {
   return { raw: null, body: text, bodyOffset: 0 };
 }
 
-/** Front Matter を差し替えた全文を返す。本文には触れない。 */
-export function replaceFrontmatter(text: string, nextRaw: string): string {
-  const slice = detectFrontmatter(text);
-  if (slice.raw == null) {
-    return `---\n${nextRaw}\n---\n\n${text}`;
-  }
-  return `---\n${nextRaw}\n---\n${text.slice(slice.bodyOffset)}`;
+/**
+ * Editor の外に持つ前置き（Front Matter と閉じフェンスの改行）と、Editor に出す本文に分ける。
+ * 閉じフェンスで文書が終わっていても、前置きは改行で終える。前置きと本文をつなぐだけで、
+ * 最初に書いた本文が閉じフェンスの行に続かない（`---a` になって Front Matter ごと消えない。#128 #129）。
+ * 書かないうちは文書を替えないので、開いた原文はそのまま残る。
+ */
+export function splitFrontmatter(text: string): { prefix: string; body: string } {
+  const { bodyOffset } = detectFrontmatter(text);
+  if (bodyOffset <= text.length) return { prefix: text.slice(0, bodyOffset), body: text.slice(bodyOffset) };
+  return { prefix: text + (/^---[ \t]*\r\n/.test(text) ? "\r\n" : "\n"), body: "" };
 }
 
-/** Front Matter を持たない文書へ Metadata を追加する（U-018 の `Add metadata`）。 */
-export function addFrontmatter(text: string): string {
-  const slice = detectFrontmatter(text);
-  if (slice.raw != null) return text;
-  const today = new Date().toISOString().slice(0, 10);
-  return `---\ntags: []\nstatus: draft\ncreated: ${today}\n---\n\n${text}`;
+/**
+ * 前置きと本文をつないだ全文。今の文書がすでに同じ前置きと本文に分かれるなら、今の文書を返す
+ * （閉じフェンスで終わる版を戻したときに、補う改行で版の内容を替えない）。
+ */
+export function joinFrontmatter(prefix: string, body: string, current: string | undefined): string {
+  if (current != null && body === "") {
+    const now = splitFrontmatter(current);
+    if (now.prefix === prefix && now.body === "") return current;
+  }
+  return prefix + body;
 }

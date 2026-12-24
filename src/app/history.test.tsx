@@ -993,4 +993,86 @@ describe("変更履歴（ADR-037）", () => {
       mixedLineEndings: false,
     });
   });
+  describe("AC-G-11 AC-G-12: 閉じフェンスで終わる Front Matter だけの文書も、本文を書いて保存すると YAML が残る（#128 #129）", () => {
+    const BARE = "---\ncustom: old # keep me\n---";
+    const save = () => act(() => documentService.flush());
+    const saved = async () => {
+      await save();
+      return (await disk()).content;
+    };
+    const step = (command: typeof undo) =>
+      act(async () => {
+        command(editorOf());
+      });
+    const append = (text: string) =>
+      act(async () => {
+        const view = editorOf();
+        view.dispatch({ changes: { from: view.state.doc.length, insert: text }, annotations: isolateHistory.of("full") });
+      });
+
+    it.each([
+      ["---", BARE],
+      ["...", "---\ncustom: old # keep me\n..."],
+    ])("閉じフェンスが %s の文書を開いて a・保存・b・保存すると、YAML とコメントが残る", async (_fence, bare) => {
+      await openApp(bare);
+      expect(editorOf().state.doc.toString()).toBe("");
+      await append("a");
+      expect(await saved()).toBe(`${bare}\na`);
+      await append("b");
+      expect(await saved()).toBe(`${bare}\nab`);
+      await openMetadata("Raw");
+      expect(rawInput().value).toBe("custom: old # keep me");
+    });
+
+    it("書かずに保存しても、開いた原文のまま変えない", async () => {
+      await openApp(BARE);
+      await act(() => documentService.save());
+      expect((await disk()).content).toBe(BARE);
+      expect(documentService.session!.saveState).toBe("clean");
+    });
+
+    it("閉じフェンスで終わる版に全体を戻してから a・保存・b・保存しても、YAML が残る", async () => {
+      await openApp("今の本文");
+      seed(3, "save", BARE);
+      await openVersion();
+      await click(button("この版に戻す"));
+      await until(() => compare() == null, "比べる画面が閉じる");
+      expect(await saved()).toBe(BARE);
+      await append("a");
+      expect(await saved()).toBe(`${BARE}\na`);
+      await append("b");
+      expect(await saved()).toBe(`${BARE}\nab`);
+    });
+
+    it("Undo で本文を空に戻しても YAML は残り、続けて書いても閉じフェンスとつながらない", async () => {
+      await openApp(BARE);
+      await append("a");
+      await append("b");
+      expect(await saved()).toBe(`${BARE}\nab`);
+      await step(undo);
+      expect(await saved()).toBe(`${BARE}\na`);
+      await step(undo);
+      // 補った改行は Front Matter の側に残る。閉じフェンスのあとの改行だけの違いで、YAML は変わらない。
+      expect(await saved()).toBe(`${BARE}\n`);
+      await append("c");
+      expect(await saved()).toBe(`${BARE}\nc`);
+      await step(undo);
+      await step(redo);
+      expect(await saved()).toBe(`${BARE}\nc`);
+      await openMetadata("Raw");
+      expect(rawInput().value).toBe("custom: old # keep me");
+    });
+
+    it("Raw で足したあとも、本文の入力と Undo で YAML を失わない", async () => {
+      await openApp(BARE);
+      await openMetadata("Raw");
+      await setValue(rawInput(), `${rawInput().value}\nreviewer: alice`);
+      expect(await saved()).toBe("---\ncustom: old # keep me\nreviewer: alice\n---\n");
+      await append("a");
+      expect(await saved()).toBe("---\ncustom: old # keep me\nreviewer: alice\n---\na");
+      await step(undo);
+      expect(await saved()).toBe("---\ncustom: old # keep me\nreviewer: alice\n---\n");
+    });
+  });
+
 });

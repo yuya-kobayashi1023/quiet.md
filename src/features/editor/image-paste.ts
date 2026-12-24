@@ -11,7 +11,7 @@ import { EditorView } from "@codemirror/view";
 /** 画像を保存し、ノートから見た相対パスを返す。保存できなければ null。 */
 export type ImageSaver = (file: File) => Promise<string | null>;
 
-const isImage = (file: File) => file.type.startsWith("image/");
+export const isImage = (file: File) => file.type.startsWith("image/");
 
 /** クリップボードの中の最初の画像ファイル。無ければ null。 */
 export function imageFileIn(data: DataTransfer | null): File | null {
@@ -22,35 +22,6 @@ export function imageFileIn(data: DataTransfer | null): File | null {
     if (item.kind === "file" && item.type.startsWith("image/")) return item.getAsFile();
   }
   return null;
-}
-
-/**
- * テストから直接叩くための入口。
- *
- * `paste` の DOM イベントは jsdom で組みにくいので、ファイルを受け取った後の
- * 「保存して挿入する」部分をここへ切り出してある。挿入したら true。
- */
-export async function handleImagePaste(
-  view: EditorView,
-  file: File,
-  saver: ImageSaver,
-): Promise<boolean> {
-  if (!isImage(file)) return false;
-  // IME の変換中は横取りしない。確定前の文字列を壊す。
-  if (view.composing) return false;
-
-  const path = await saver(file);
-  if (path === null) return false;
-
-  const { from, to } = view.state.selection.main;
-  const insert = `![](${path})`;
-  view.dispatch({
-    changes: { from, to, insert },
-    selection: { anchor: from + insert.length },
-    scrollIntoView: true,
-    userEvent: "input.paste",
-  });
-  return true;
 }
 
 /**
@@ -65,7 +36,10 @@ export function imagePaste(save: () => ImageSaver | undefined): Extension {
       const saver = save();
       if (!saver) return false;
       event.preventDefault();
-      void handleImagePaste(view, file, saver);
+      // 保存して挿入するところは、貼り付けたときに読む（起動時のコードに置かない。G-010）。
+      import("./image-paste-insert")
+        .then((m) => m.handleImagePaste(view, file, saver))
+        .catch(() => {});
       return true;
     },
   });

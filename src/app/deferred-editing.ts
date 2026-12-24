@@ -13,7 +13,7 @@
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { NativeError } from "@/domain/document/errors";
-import { detectFrontmatter } from "@/domain/document/frontmatter-slice";
+import { splitFrontmatter } from "@/domain/document/frontmatter-slice";
 import { pastedImageFilename } from "@/domain/document/pasted-image";
 import { toggleTaskLine } from "@/domain/document/task-list";
 import { HEADING_ID_PREFIX } from "@/domain/document/types";
@@ -125,7 +125,7 @@ export function goToHeading(
 export function selectSearchHit(view: EditorView, fileText: string, hit: SearchHit): void {
   // 検索結果の行番号はファイル先頭からの通し番号。
   // Editor が持つのは本文だけなので、Front Matter の行数を引く（ADR-002）。
-  const prefix = fileText.slice(0, detectFrontmatter(fileText).bodyOffset);
+  const { prefix } = splitFrontmatter(fileText);
   const frontmatterLines = prefix === "" ? 0 : prefix.split("\n").length - 1;
   const target = Math.min(Math.max(1, hit.line - frontmatterLines), view.state.doc.lines);
 

@@ -6,6 +6,7 @@ import {
   patchField,
   replaceFrontmatter,
 } from "./frontmatter";
+import { splitFrontmatter } from "./frontmatter-slice";
 
 const SAMPLE = `---
 title: Designing quieter software
@@ -156,5 +157,27 @@ describe("addFrontmatter", () => {
     expect(next).toContain("# Hello");
     // 既にある場合は何もしない
     expect(addFrontmatter(SAMPLE)).toBe(SAMPLE);
+  });
+});
+
+describe("splitFrontmatter（#128 #129）", () => {
+  it.each([
+    ["---\na: 1\n---", "---\na: 1\n---\n"],
+    ["---\na: 1\n...", "---\na: 1\n...\n"],
+    ["---\r\na: 1\r\n---", "---\r\na: 1\r\n---\r\n"],
+    ["---\n---", "---\n---\n"],
+  ])("閉じフェンスで終わる %j も、前置きを改行で終えて本文を空にする", (text, prefix) => {
+    expect(splitFrontmatter(text)).toEqual({ prefix, body: "" });
+    // 前置きと本文をつないでも、Front Matter が本文に混ざらない。
+    expect(detectFrontmatter(`${prefix}a`)).toMatchObject({ raw: detectFrontmatter(text).raw, body: "a" });
+  });
+
+  it.each([
+    ["---\na: 1\n---\nbody", "---\na: 1\n---\n", "body"],
+    ["---\na: 1\n---\n", "---\na: 1\n---\n", ""],
+    ["plain", "", "plain"],
+    ["---\nnot closed", "", "---\nnot closed"],
+  ])("%j は前置きと本文をつなぐと元に戻る", (text, prefix, body) => {
+    expect(splitFrontmatter(text)).toEqual({ prefix, body });
   });
 });

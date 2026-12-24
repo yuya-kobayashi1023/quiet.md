@@ -40,7 +40,8 @@ import { whenNotComposing } from "@/ui/ime";
 import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
 import {
   detectFrontmatter,
-  replaceFrontmatter,
+  joinFrontmatter,
+  splitFrontmatter,
 } from "@/domain/document/frontmatter-slice";
 import {
   countCharacters,
@@ -711,7 +712,7 @@ export function App() {
   // Editor は本文だけを編集する。Front Matter は Metadata UI が持つ（ADR-002）。
   // 保存時に元へ戻すため、前置き部分を保持しておく。
   const frontmatterPrefix = useRef("");
-  frontmatterPrefix.current = (session?.text ?? "").slice(0, slice.bodyOffset);
+  frontmatterPrefix.current = useMemo(() => splitFrontmatter(session?.text ?? "").prefix, [session?.text]);
 
   const sessionPath = session?.path ?? null;
   const sessionFilename = session?.filename ?? null;
@@ -788,11 +789,6 @@ export function App() {
     const sep = sessionPath.includes("\\") ? "\\" : "/";
     return sessionPath.slice(0, sessionPath.lastIndexOf(sep));
   }, [sessionPath]);
-
-  const handleFrontmatterChange = useCallback((nextRaw: string) => {
-    const current = documentService.session?.text;
-    if (current != null) documentService.edit(replaceFrontmatter(current, nextRaw));
-  }, []);
 
   /* ---------------------------------------------------------------- *
    * 操作
@@ -1433,7 +1429,6 @@ export function App() {
                           <Metadata
                             compact={live}
                             raw={slice.raw}
-                            onChangeRaw={handleFrontmatterChange}
                           />
                         </Suspense>
                       ) : null}
@@ -1455,7 +1450,7 @@ export function App() {
                       // 競合の差分を開き始めてから閉じるまでも、見せる本文と控えがずれないよう入力を止める（ADR-040）。
                       locked={docState.deciding || (docState.compare != null && session.saveState === "conflict")}
                       onChange={(body) =>
-                        documentService.edit(frontmatterPrefix.current + body)
+                        documentService.edit(joinFrontmatter(frontmatterPrefix.current, body, documentService.session?.text))
                       }
                       onPendingChange={(readBody) => {
                         const origin = editorOrigin.current;
@@ -1463,7 +1458,7 @@ export function App() {
                         documentService.markPendingEdit(
                           origin.path,
                           origin.loadId,
-                          () => frontmatterPrefix.current + readBody(),
+                          () => joinFrontmatter(frontmatterPrefix.current, readBody(), documentService.session?.text),
                         );
                       }}
                       onCursorChange={(info) => {

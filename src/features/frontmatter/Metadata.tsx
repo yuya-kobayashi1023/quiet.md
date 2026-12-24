@@ -13,6 +13,8 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { parseFrontmatter, patchField } from "@/domain/document/frontmatter";
+import { replaceFrontmatter } from "@/domain/document/frontmatter-edit";
+import { documentService } from "@/services/document-service";
 import { ChevronDownIcon } from "@/ui/components/icons";
 import "./metadata.css";
 
@@ -20,12 +22,17 @@ interface MetadataProps {
   compact?: boolean;
   /** Front Matter のフェンス内 YAML。無ければ null。 */
   raw: string | null;
-  onChangeRaw: (nextRaw: string) => void;
+}
+
+/** Fields / Raw での変更を文書に入れる。本文には触れない。起動時のコードに置かないよう、ここで持つ（G-010）。 */
+function onChangeRaw(nextRaw: string): void {
+  const current = documentService.session?.text;
+  if (current != null) documentService.edit(replaceFrontmatter(current, nextRaw));
 }
 
 type Mode = "fields" | "raw";
 
-export const Metadata = memo(function Metadata({ raw, onChangeRaw, compact }: MetadataProps) {
+export const Metadata = memo(function Metadata({ raw, compact }: MetadataProps) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<Mode>("fields");
   const rawRef = useRef<HTMLTextAreaElement>(null);

@@ -168,8 +168,8 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-G-8 created — 根拠: `e2e/frontmatter.spec.ts::AC-G-8`
 - [x] AC-G-9 `title` キーがあってもTitle UIの表示が変わらない — 根拠: `e2e/frontmatter.spec.ts::AC-G-4 AC-G-9:`
 - [x] AC-G-10 Titleを編集してもFront Matterが増えない — 根拠: `e2e/frontmatter.spec.ts::AC-G-10:`
-- [x] AC-G-11 Unknown YAML keyを失わない — 根拠: `e2e/frontmatter.spec.ts::AC-G-11:`, `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`
-- [x] AC-G-12 YAML commentsを可能な限り保持 — 根拠: `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`, `src/domain/document/frontmatter.test.ts::触っていない行を 1 文字も変えない`
+- [x] AC-G-11 Unknown YAML keyを失わない — 根拠: `e2e/frontmatter.spec.ts::AC-G-11:`, `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`, `e2e/frontmatter.spec.ts::AC-G-11 AC-G-12: 閉じフェンスで終わる`, `src/app/history.test.tsx::AC-G-11 AC-G-12: 閉じフェンスで終わる`
+- [x] AC-G-12 YAML commentsを可能な限り保持 — 根拠: `src/domain/document/frontmatter.test.ts::未知キー・コメント・引用符を保持する`, `src/domain/document/frontmatter.test.ts::触っていない行を 1 文字も変えない`, `src/app/history.test.tsx::AC-G-11 AC-G-12: 閉じフェンスで終わる`
 - [x] AC-G-13 Invalid YAML入力を勝手に破棄しない — 根拠: `e2e/frontmatter.spec.ts::AC-G-13 AC-G-14:`, `src/domain/document/frontmatter.test.ts::壊れた YAML を勝手に直さない`
 - [x] AC-G-14 Invalid時にFeedback — 根拠: `e2e/frontmatter.spec.ts::AC-G-13 AC-G-14:`
 - [x] AC-G-15 PreviewにRaw YAMLを見せない — 根拠: `e2e/view-modes.spec.ts::AC-E-11 AC-G-15:`

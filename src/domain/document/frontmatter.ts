@@ -11,12 +11,11 @@
 import { parseDocument, isMap, isSeq, isScalar, stringify } from "yaml";
 import type { Node, Pair } from "yaml";
 import type { FrontmatterFields, ParsedFrontmatter } from "./frontmatter-slice";
+export { replaceFrontmatter, addFrontmatter } from "./frontmatter-edit";
 
 export {
   KNOWN_FIELDS,
   detectFrontmatter,
-  replaceFrontmatter,
-  addFrontmatter,
   type KnownField,
   type FrontmatterSlice,
   type FrontmatterFields,

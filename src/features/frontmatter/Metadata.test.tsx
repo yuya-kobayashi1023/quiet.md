@@ -23,7 +23,7 @@ afterEach(async () => {
 
 it("ADR-036 §2.2(B): YAML を解析できないときの .metadata-error は Fields / Raw の両方で role=alert で伝える", async () => {
   await act(async () => {
-    root.render(<Metadata raw={"title: [閉じていない"} onChangeRaw={() => {}} />);
+    root.render(<Metadata raw={"title: [閉じていない"} />);
   });
   await act(async () => {
     host.querySelector<HTMLButtonElement>(".metadata-summary")!.click();

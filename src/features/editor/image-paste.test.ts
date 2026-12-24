@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { coreExtensions } from "./extensions";
-import { handleImagePaste, type ImageSaver } from "./image-paste";
+import type { ImageSaver } from "./image-paste";
+import { handleImagePaste } from "./image-paste-insert";
 
 let view: EditorView | null = null;
 

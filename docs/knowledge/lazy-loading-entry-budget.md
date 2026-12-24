@@ -26,6 +26,7 @@
   取り込んだあとに `check:bundle` をやり直し、PR 本文の数字を実測値に直す。遅延読み込みで減らせないデータ保全の修正などで正当に超えたときは、
   理由と実測値を PR に書いて上限を上げる（#89 で 110 → 112 kB。#95 で 98.6 kB に減らして 110 kB に戻した）。黙って上げない。
 - **遅延画面だけが使う command の wrapper も、`native-bridge/index.ts` に足すと Entry に入る。** `index.ts` は保存の経路が使うので Entry に残る。遅延画面専用の command は `native-bridge/history.ts` のように別ファイルに置き、`index.ts` の `invoke` を使う（#124 は 110.16 → 110.01 kB。あわせて薄い wrapper メソッドを足さず既存のメソッドを公開して 109.95 kB）。テストの `vi.spyOn` も新しいモジュールを相手にする。
+- **遅延画面だけが使う純粋な関数も、起動時に要る関数と同じファイルに置くと Entry に入る。** #128 の修正では、Front Matter の差し替えと新設（`replaceFrontmatter`・`addFrontmatter`）を `frontmatter-edit.ts` に分け、Raw / Fields の変更を文書に入れる処理を App から Metadata のチャンクへ移した。画像の貼り付けも、拡張（貼り付けを受けるところ）だけを Entry に残し、保存して挿入するところ（`image-paste-insert.ts`）は貼り付けたときに読む（110.31 → 109.83 kB）。
 - **遅延画面だけが使う Editor の拡張は、`extensions.ts` に足さず初めて使うときに `StateEffect.appendConfig` で入れる。** #124 の Front Matter の付け替えを取り消せるようにする `invertedEffects` と、Editor の変更通知より先に走る `Prec.highest` の updateListener は、比べる画面のチャンク（`features/compare/editor-content.ts`）に置いた。Editor は `StateEffect.reconfigure` を使わないので、入れた拡張は Editor を作り直すまで残る。入れるのは「変更が無ければ早く抜ける」判定より前にする（文字が同じ版を初回に戻すと入らず、後のメタデータ変更が履歴に積まれなかった）。文書だけを `documentService.edit` で替えて本文の先頭が動くと Editor とずれるので、Editor にも同じ変更を出す（「Metadata を追加」の空行）。
 - **遅延読み込みが終わる前の状態を、読み込んだ部品がマウント時に読む** → 待つ間に文書が替わると、替わった先を相手にする（#124 の変更履歴）。開こうとしたときの対象（path と loadId）を state に持って渡し、マウント時に違えば閉じる。テストでは `vi.mock` の factory で import を待たせると、初回の読み込み中を作れる（`src/app/history-lazy.test.tsx`）。
 - **`lazy()` にした部品の CSS が効かなくなる** → CSS の import も一緒に遅れる。最初から要る要素（#87 の `moreMenu`）の CSS は元のファイルに import を残す。
@@ -34,7 +35,7 @@
 
 ## 根拠
 
-- PR #124（変更履歴の command を `native-bridge/history.ts` へ。レビュー対応後 Entry JS 109.987 kB）、PR #84（読了時間の動的 import）、#87（`SidebarContextMenus` の `lazy()`）、#89（上限を 112 kB に）、#95（Entry JS 111.47 kB → 98.6 kB、上限 112 kB → 110 kB）
+- #128 #129 の修正 PR（`frontmatter-edit.ts`・`image-paste-insert.ts`。Entry JS 109.83 kB）、PR #124（変更履歴の command を `native-bridge/history.ts` へ。レビュー対応後 Entry JS 109.987 kB）、PR #84（読了時間の動的 import）、#87（`SidebarContextMenus` の `lazy()`）、#89（上限を 112 kB に）、#95（Entry JS 111.47 kB → 98.6 kB、上限 112 kB → 110 kB）
 - `.specs/quality/guards.md` の G-010（バンドルサイズの上限）・G-003（通知の統一ルール）
 - `src/ui/preloadable.tsx`、`src/app/App.tsx::preloadWhenIdle`、`scripts/check-bundle-size.mjs::VENDOR_CHUNK_NAMES`
 - React の `lazy`: https://react.dev/reference/react/lazy
