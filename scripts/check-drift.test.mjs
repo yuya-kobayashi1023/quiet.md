@@ -328,13 +328,21 @@ it('実アプリの E2E の globalSetup・connectOverCDP 全ファイル検査�
 });
 
 it('実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す', () => {
-  // 入力 → 点が出た → ディスク → 点が無い の順は通る。for の本体も自分の順で見る。
+  // 入力 → 点が出た → ディスク → 点が無い の順と、ディスク poll の無い手動保存は通る。for の本体も自分の順で見る。
   write('e2e-native/save.spec.ts', [
     'test("例", async ({ app }) => {',
     '  await app.page.keyboard.type("x");',
     '  await expect(app.dirtyDot).toBeVisible();',
     '  await expect.poll(() => read(file)).toBe("x");',
     '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  await expect.poll(() => read(other)).toBe("y");',
+    '  await app.page.keyboard.type("m");',
+    '  await expect(app.dirtyDot).toBeVisible();',
+    '  await app.page.keyboard.press("Control+s");',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  expect(await read(file)).toBe("m");',
+    '  await app.openNote("other.md");',
+    '  await expect.poll(() => read(other)).toBe("y");',
     '  for (const win of [app]) {',
     '    await win.replaceBody("y");',
     '    await expect(win.dirtyDot).toBeVisible();',
@@ -345,7 +353,8 @@ it('実アプリの E2E で入力の直後に点が無いことだけで保存�
   const ok = check();
   expect(ok.status, ok.stderr).toBe(0);
 
-  // 入力の直後に点が無いことだけを待つ（keyboard.type・insertText・replaceBody）と止める。
+  // 入力の直後に点が無いことだけを待つ（keyboard.type・insertText・replaceBody）、
+  // および点が出たあとディスクの中身（expect.poll）より先に点が無いことを待つ逆順を止める。
   write('e2e-native/save.spec.ts', [
     'test("例", async ({ app }) => {',
     '  await app.page.keyboard.type("x");',
@@ -356,13 +365,26 @@ it('実アプリの E2E で入力の直後に点が無いことだけで保存�
     '    await expect(win.dirtyDot).toHaveCount(0);',
     '  }',
     '  await app.page.keyboard.insertText("z");',
+    '  await expect.poll(() => read(file)).toBe("z");',
     '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  await app.page.keyboard.type("w");',
+    '  await expect(app.dirtyDot).toBeVisible();',
+    '  await expect(app.dirtyDot).toHaveCount(0);',
+    '  await expect.poll(() => read(file)).toContain("w");',
+    '  for (const win of [app]) {',
+    '    await win.replaceBody("v");',
+    '    await expect(win.dirtyDot).toBeVisible();',
+    '    await expect(win.dirtyDot).toHaveCount(0);',
+    '    await expect.poll(() => readFile(file, "utf8")).toBe("v");',
+    '  }',
     '});',
   ].join('\n'));
   expectErrors(
     /save\.spec\.ts:3 .*vacuous-save-wait、G-029/,
     /save\.spec\.ts:7 .*vacuous-save-wait、G-029/,
-    /save\.spec\.ts:10 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:11 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:14 .*vacuous-save-wait、G-029/,
+    /save\.spec\.ts:19 .*vacuous-save-wait、G-029/,
   );
 });
 

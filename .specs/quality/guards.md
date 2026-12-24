@@ -455,11 +455,11 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-029 実アプリの E2E で、入力の直後に「点が無い」ことだけで保存を待たない（check-drift）
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/check-drift.mjs::実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない`, `scripts/check-drift.test.mjs::実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、外部で B から保存時の A に戻しても読み直す`, `src-tauri/src/commands/document.rs::SLOW_SAVE`, `npm run check:drift`
-- 防ぐもの: `e2e-native/` のテストが、入力（`keyboard.type` / `keyboard.insertText` / `replaceBody`）の直後に `dirtyDot` の `toHaveCount(0)` だけで保存を待つこと。(1) 点が出る前の最初の確認で空振りして通り、保存を確かめないまま次へ進む（外部変更のテストでは自分の保存と外部の書込みが競る）、(2) 自動保存の 700ms と保存の IO（#91 から最初の保存は上書き前の版・`path.json`・原本の 3 回の `sync_all`）を 1 つの待ちに押し込み、CI の一時的な IO の詰まりでそのまま落ちる。あわせて、保存の command が 1 秒以上かかったら区間ごとの時間を `log::warn!` で残し、実アプリの E2E の添付 `quiet.log` から遅れた区間を切り分けられるようにする
-- きっかけ: PR #100 の master 追従後の run 50064255930 の `file-io.spec.ts:77` 失敗（点が 5 秒消えなかった）。同じ SHA の再実行・前後 20 回超の run では通り、保存は遅れて完了していた（失敗後のスクリーンショットで点は消え、終了時に破棄の確認も出ていない）。同じ run の他のテストも 1 本 4 秒以上遅れていた
+- 場所: `scripts/check-drift.mjs::実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない`, `scripts/check-drift.test.mjs::実アプリの E2E で入力の直後に点が無いことだけで保存を待つ形を検出し、点が出たのを見てから待つ形は通す`, `e2e-native/file-io.spec.ts::AC-J-3 AC-J-9 AC-J-10 AC-J-11: 自動保存はディスクへ書き、改行コードと BOM を保ち、他の行を整形しない`, `e2e-native/file-io.spec.ts::AC-J-15 AC-K-2: 自分の保存は外部変更として扱わず、外部で B から保存時の A に戻しても読み直す`, `src-tauri/src/commands/document.rs::SLOW_SAVE`, `npm run check:drift`
+- 防ぐもの: `e2e-native/` のテストが、(1) 入力（`keyboard.type` / `keyboard.insertText` / `replaceBody`）の直後に `dirtyDot` の `toBeVisible()` を見ずに `toHaveCount(0)` だけで保存を待つこと（点が出る前の最初の確認で空振りして通り保存を確かめないまま次へ進む、または自動保存の 700ms と保存の IO を 1 つの待ちに押し込む）、(2) `dirtyDot` の `toBeVisible()` のあとにディスクの中身（`expect.poll` による `read` / `readFile`）より先に `dirtyDot` の `toHaveCount(0)` を待つこと（自動保存の 700ms と保存の IO — #91 から最初の保存は上書き前の版・`path.json`・原本の 3 回の `sync_all` — を 1 つの 5 秒待ちに押し込み、CI の一時的な IO の詰まりで落ちる）。あわせて、保存の command が 1 秒以上かかったら区間ごとの時間を `log::warn!` で残し、実アプリの E2E の添付 `quiet.log` から遅れた区間を切り分けられるようにする
+- きっかけ: PR #100 の master 追従後の run 50064255930 の `file-io.spec.ts:77` 失敗（点が 5 秒消えなかった）。同じ SHA の再実行・前後 20 回超の run では通り、保存は遅れて完了していた（失敗後のスクリーンショットで点は消え、終了時に破棄の確認も出ていない）。同じ run の他のテストも 1 本 4 秒以上遅れていた。その後 `file-io.spec.ts` の CRLF + BOM 自動保存テスト（`AC-J-3 AC-J-9 AC-J-10 AC-J-11`）に `toBeVisible()` → `toHaveCount(0)` → `expect.poll(read)` の逆順が残っていたため、ディスク確認より先の `toHaveCount(0)` も検出するよう拡張した
 - 意図: 待ち時間を伸ばすのではなく、入力が届いた（点が出た）→ 保存の結果（ディスクの中身）→ 点が消えた、の因果の順に待つ形を静的に固定する。正当な例外は `scripts/test-exceptions.json` に `rule: "vacuous-save-wait"`・行番号・理由で書く。保存の状態を点以外（専用の印や User Timing）で待つ仕組みに替えたら、検査をそちらへ移すか削除する
-- 決定論的: はい（同じブロックの葉の文を AST の順に見る。ブロックを含む文は中のブロックを別に見る）
+- 決定論的: はい（同じブロックの葉の文および `expect.poll` を AST の順に見る。ブロックを含む文は中のブロックを別に見る）
 - 最終棚卸し: 2026-12-24
 - 統合・削除候補: なし（G-027 / G-028 と同じスクリプトに同居。防ぐものがテストの待ち方で、窓の扱い・起動の不安定と違うため項目は分けた）
 
