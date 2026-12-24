@@ -3,7 +3,8 @@ import type { RefObject } from "react";
 import { invertedEffects, isolateHistory } from "@codemirror/commands";
 import { Prec, StateEffect, type ChangeSpec } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
-import { addFrontmatter, detectFrontmatter } from "@/domain/document/frontmatter-slice";
+import { addFrontmatter } from "@/domain/document/add-frontmatter";
+import { detectFrontmatter, joinFrontmatter } from "@/domain/document/frontmatter-slice";
 import { documentService } from "@/services/document-service";
 
 export type EditorRef = RefObject<EditorView | null>;
@@ -60,11 +61,11 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
       const now = text.slice(0, bodyOffset);
       // Front Matter も長さも同じなら、Editor から来た本文の入力。
       if (now === known && text.length === now.length + view.state.doc.length) return;
+      // 本文の入力で境目が動いたときは、メタデータの変更ではない。Editor の外の Front Matter もそのまま（#128）。
+      const body = view.state.doc.toString();
+      if (joinFrontmatter(known, body) === text) return;
       const from = known;
       known = now;
-      // 本文の入力で境目が動いたときは、メタデータの変更ではない。
-      const body = view.state.doc.toString();
-      if (from + body === text) return;
       const changes = view.state.changes(bodyChange(body, text.slice(bodyOffset)));
       view.dispatch({
         changes,
@@ -95,7 +96,7 @@ function prepare(editor: EditorView, prefix: RefObject<string>): void {
             }
           }
           // 本文が変わらないときは Editor から通知が来ないので、ここで文書に反映する。
-          const next = prefix.current + update.state.doc.toString();
+          const next = joinFrontmatter(prefix.current, update.state.doc.toString());
           if (changed && !update.docChanged && next !== documentService.session?.text) documentService.edit(next);
         }),
       ),
