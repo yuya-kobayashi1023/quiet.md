@@ -10,18 +10,18 @@
 
 import { parseDocument, isMap, isSeq, isScalar, stringify } from "yaml";
 import type { Node, Pair } from "yaml";
+import { detectFrontmatter, joinFrontmatter } from "./frontmatter-slice";
 import type { FrontmatterFields, ParsedFrontmatter } from "./frontmatter-slice";
 
 export {
   KNOWN_FIELDS,
   detectFrontmatter,
-  replaceFrontmatter,
-  addFrontmatter,
   type KnownField,
   type FrontmatterSlice,
   type FrontmatterFields,
   type ParsedFrontmatter,
 } from "./frontmatter-slice";
+export { addFrontmatter } from "./add-frontmatter";
 
 function scalarString(node: unknown): string | undefined {
   if (isScalar(node)) {
@@ -144,4 +144,17 @@ export function patchField(
     : serializeScalar(value);
 
   return source.slice(0, start) + replacement + source.slice(end);
+}
+
+/** Front Matter を差し替えた全文を返す。本文には触れない。 */
+export function replaceFrontmatter(text: string, nextRaw: string): string {
+  const slice = detectFrontmatter(text);
+  if (slice.raw == null) {
+    return `---\n${nextRaw}\n---\n\n${text}`;
+  }
+  // 閉じフェンスで終わる文書には、末尾の改行を足さない。
+  return joinFrontmatter(
+    slice.bodyOffset > text.length ? `---\n${nextRaw}\n---` : `---\n${nextRaw}\n---\n`,
+    slice.body,
+  );
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { joinFrontmatter } from "./frontmatter-slice";
 import {
   addFrontmatter,
   detectFrontmatter,
@@ -57,6 +58,27 @@ describe("detectFrontmatter", () => {
     const slice = detectFrontmatter("---\ntitle: x\n---\na\n\n---\n\nb\n");
     expect(slice.raw).toBe("title: x");
     expect(slice.body).toBe("a\n\n---\n\nb\n");
+  });
+});
+
+describe("joinFrontmatter（#128）", () => {
+  it.each(["---\nx: 1\n---", "---\nx: 1\n...", "---\n---", "---\nx: 1\n---\n", ""])(
+    "切り出した前置き %j に本文をつないでも、同じ前置きと本文に切り出せる",
+    (text) => {
+      const slice = detectFrontmatter(text);
+      const prefix = text.slice(0, slice.bodyOffset);
+      expect(joinFrontmatter(prefix, slice.body)).toBe(text);
+      for (const body of ["a", "\n", "\na", "---", "---\na"]) {
+        const joined = detectFrontmatter(joinFrontmatter(prefix, body));
+        expect(joined.raw).toBe(slice.raw);
+        expect(joined.body).toBe(body);
+      }
+    },
+  );
+
+  it("Front Matter を替えても、末尾改行の有無を変えない", () => {
+    expect(replaceFrontmatter("---\nx: 1\n---", "x: 2")).toBe("---\nx: 2\n---");
+    expect(replaceFrontmatter("---\nx: 1\n---\n", "x: 2")).toBe("---\nx: 2\n---\n");
   });
 });
 
