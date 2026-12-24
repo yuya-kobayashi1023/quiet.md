@@ -273,4 +273,36 @@ describe("EditorContextMenu", () => {
     expect(onError).toHaveBeenCalledWith("クリップボードから貼り付けられませんでした");
     expect(view.state.doc.toString()).toBe("hello world");
   });
+
+  it("AC-C-28: 表の中を右クリックしたときだけ「表を整形」が出て、押すとその場で桁揃えする", () => {
+    const outside = viewWith("hello world", 0, 0);
+    const outsideHost = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={outside}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(outsideHost.textContent).not.toContain("表を整形");
+
+    const tableDoc = "項目 | 値\n-|-:\nりんご | 12";
+    const inside = viewWith(tableDoc, 1, 1);
+    const onClose = vi.fn();
+    const insideHost = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={inside}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={onClose}
+      />,
+    );
+    act(() => buttonWith(insideHost, "表を整形").click());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(inside.state.doc.toString()).toBe(
+      "| 項目   |  値 |\n| ------ | --: |\n| りんご |  12 |",
+    );
+  });
 });

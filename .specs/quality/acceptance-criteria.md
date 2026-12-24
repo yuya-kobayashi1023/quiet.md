@@ -102,6 +102,7 @@ E2E のテスト名はこの ID で始める（`test-strategy.md` §11）。ID �
 - [x] AC-C-25 表の行・列の追加削除、配置、タブ区切り貼り付けに対応する。確定した表は1回で Undo できる — 根拠: `src/domain/document/table.test.ts::列・行の挿入と削除はアラインメントと一緒に動かす`, `src/domain/document/table.test.ts::複数セルの貼り付けは必要な範囲を広げて反映する`, `src/features/editor/table-edit.test.ts::挿入は1操作で取り消し・やり直しでき`
 - [x] AC-C-26 表を開いただけでは本文を書き換えない。編集中に再読込した文書への上書きを防ぐ — 根拠: `src/features/editor/EditorContextMenu.test.tsx::テーブル挿入のメニューを開く操作だけでは選択文字列を変更しない`, `src/features/editor/table-edit.test.ts::ダイアログを開いた後に本文が変わった場合は置き換えない`
 - [x] AC-C-27 コマンドパレットから「文字数と読了時間」を実行すると、Front Matter を除いた本文（選択範囲があれば選択範囲）の文字数と読了目安を Toast で一時表示し、常設 UI を増やさない — 根拠: `e2e/command-palette.spec.ts::AC-C-27:`, `src/domain/document/reading-time.test.ts::AC-C-27:`
+- [x] AC-C-28 コマンドパレットまたは本文右クリックから「表を整形」を実行すると、カーソル位置の GFM 表だけを全角・半角幅に合わせて桁揃えし、1 回の Undo で元に戻せる。表の外では候補に出さず、常設 UI・設定項目・Toast を増やさない（IDEA-019） — 根拠: `src/domain/document/table-format.test.ts::AC-C-28:`, `src/features/editor/table-edit.test.ts::AC-C-28:`, `src/features/editor/EditorContextMenu.test.tsx::AC-C-28:`, `e2e/live-table-palette.spec.ts::AC-C-28:`
 
 ---
 

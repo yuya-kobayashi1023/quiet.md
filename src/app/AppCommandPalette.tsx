@@ -10,6 +10,7 @@ import type { EditorView } from "@codemirror/view";
 import type { DocumentSummary } from "@/domain/document/types";
 import type { ShowToast } from "@/ui/components/Banner";
 import { CommandPalette, type Command } from "@/features/command-palette/CommandPalette";
+import { canFormatTableAt, formatTableAt } from "@/features/editor/table-edit";
 import { FOCUS_TOGGLES, type FocusToggle } from "@/features/shell/focus-toggles";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
@@ -87,6 +88,14 @@ async function exportPdf(actions: AppCommandActions): Promise<void> {
 
 export function appCommands(actions: AppCommandActions): Command[] {
   const a = actions;
+  const activeView =
+    settingsService.get().viewMode !== "read" && typeof a.editorView === "function"
+      ? a.editorView()
+      : null;
+  const canFormatTable =
+    activeView !== null &&
+    !activeView.composing &&
+    canFormatTableAt(activeView.state, activeView.state.selection.main.head);
   return [
     ...(a.openConflictDiff ? [{ id: "conflict-diff", label: "差分を見る", run: a.openConflictDiff }] : []),
     ...(documentService.session ? [{ id: "history", label: "変更履歴…", run: a.openHistory }] : []),
@@ -120,6 +129,23 @@ export function appCommands(actions: AppCommandActions): Command[] {
       run: a.openSearchAll,
     },
     { id: "toc", label: "目次", run: a.openToc },
+    ...(canFormatTable
+      ? [
+          {
+            id: "format-table",
+            label: "表を整形",
+            run: () => {
+              const view =
+                settingsService.get().viewMode !== "read" && typeof a.editorView === "function"
+                  ? a.editorView()
+                  : null;
+              if (!view) return;
+              formatTableAt(view);
+              view.focus();
+            },
+          },
+        ]
+      : []),
     { id: "reading-time", label: "文字数と読了時間", run: () => void showReadingTime(a) },
     { id: "export-pdf", label: "PDFを生成", run: () => void exportPdf(a) },
   ];

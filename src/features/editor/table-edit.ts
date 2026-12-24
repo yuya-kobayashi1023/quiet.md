@@ -3,7 +3,14 @@ import { syntaxTree } from "@codemirror/language";
 import { StateEffect, type EditorState, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Span } from "@/domain/document/live-markdown";
-import { formatTable, insertTable, type TableData, type Cell } from "@/domain/document/table";
+import {
+  formatTable,
+  insertTable,
+  parseTable,
+  type TableData,
+  type Cell,
+} from "@/domain/document/table";
+import { formatTableSource } from "@/domain/document/table-format";
 
 export interface TableTarget {
   view: EditorView;
@@ -44,6 +51,51 @@ export function applyTable(target: TableTarget, data: TableData): boolean {
     scrollIntoView: true,
     annotations: isolateHistory.of("full"),
     userEvent: "input.table",
+  });
+  return true;
+}
+
+/** 指定位置が整形可能なトップレベルの GFM 表の中にあるか判定する（IDEA-019）。 */
+export function canFormatTableAt(state: EditorState, pos: number): boolean {
+  if (state.readOnly) return false;
+  const range = tableAt(state, pos);
+  if (!range) return false;
+  return parseTable(state.doc.sliceString(range.from, range.to)) !== null;
+}
+
+/**
+ * カーソル位置（または指定位置）の GFM 表だけを桁揃え整形する（IDEA-019）。
+ * すでに揃っている場合や readOnly / IME 変換中 / 非対応の表では変更せず false を返す。
+ */
+export function formatTableAt(view: EditorView, pos?: number): boolean {
+  if (view.state.readOnly || view.composing || !view.dom.isConnected) return false;
+  const targetPos = pos ?? view.state.selection.main.head;
+  const range = tableAt(view.state, targetPos);
+  if (!range) return false;
+  const original = view.state.doc.sliceString(range.from, range.to);
+  const formatted = formatTableSource(original);
+  if (formatted === null || formatted === original) return false;
+
+  // 整形前と同じ行番号・近い列へカーソルを保ち、表の末尾へ飛ばないようにする。
+  const startLine = view.state.doc.lineAt(range.from);
+  const clampedPos = Math.min(range.to, Math.max(range.from, targetPos));
+  const curLine = view.state.doc.lineAt(clampedPos);
+  const relLine = curLine.number - startLine.number;
+  const relCol = clampedPos - curLine.from;
+  const nextLines = formatted.split("\n");
+  const targetLineIndex = Math.min(relLine, nextLines.length - 1);
+  let nextOffset = 0;
+  for (let i = 0; i < targetLineIndex; i++) {
+    nextOffset += nextLines[i]!.length + 1;
+  }
+  nextOffset += Math.min(relCol, nextLines[targetLineIndex]!.length);
+
+  view.dispatch({
+    changes: { from: range.from, to: range.to, insert: formatted },
+    selection: { anchor: range.from + nextOffset },
+    scrollIntoView: true,
+    annotations: isolateHistory.of("full"),
+    userEvent: "input.format",
   });
   return true;
 }

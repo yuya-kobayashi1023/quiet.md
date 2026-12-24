@@ -62,19 +62,17 @@ export function parseTable(source: string): TableData | null {
   return { rows, align };
 }
 
+export function escapeTableCell(value: string): string {
+  return value
+    .trim()
+    .replace(/(\\*)\|/g, (_, slashes: string) => "\\".repeat(slashes.length * 2 + 1) + "|");
+}
+
 export function formatTable({ rows, align }: TableData) {
   function line(values: string[]) {
     return "| " + values.join(" | ") + " |";
   }
-  const result = rows.map((row) =>
-    line(
-      row.map((value) =>
-        value
-          .trim()
-          .replace(/(\\*)\|/g, (_, slashes: string) => "\\".repeat(slashes.length * 2 + 1) + "|"),
-      ),
-    ),
-  );
+  const result = rows.map((row) => line(row.map(escapeTableCell)));
   const marks = { left: ":---", center: ":---:", right: "---:" };
   result.splice(1, 0, line(align.map((value) => (value ? marks[value] : "---"))));
   return result.join("\n");

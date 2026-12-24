@@ -6,7 +6,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { emptyTable, parseTable } from "@/domain/document/table";
 import { liveMarkdown } from "./live-markdown";
-import { applyTable, tableAt } from "./table-edit";
+import { applyTable, canFormatTableAt, formatTableAt, tableAt } from "./table-edit";
 
 let view: EditorView;
 const openTable = vi.fn();
@@ -85,5 +85,53 @@ it("末尾に改行のない表も適用直後は表の状態を保ち、余分�
   expect(el.querySelectorAll("td")[1]!.textContent).toBe("更新");
   expect(view.state.doc.toString().endsWith("\n")).toBe(false);
   undo(view);
+  expect(view.state.doc.toString()).toBe(source);
+});
+
+it("AC-C-28: カーソル位置の表だけを桁揃え整形し、他の表は触らず 1 回で Undo できる", () => {
+  const first = "項目 | 数\n:--|--:\nりんご | 12";
+  const second = "x | y\n-|-\n1 | 2";
+  setup(`${first}\n\n${second}`);
+  const rowPos = view.state.doc.line(3).from + 2;
+  view.dispatch({ selection: { anchor: rowPos } });
+
+  expect(canFormatTableAt(view.state, rowPos)).toBe(true);
+  expect(formatTableAt(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(
+    `| 項目   |  数 |\n| :----- | --: |\n| りんご |  12 |\n\n${second}`,
+  );
+  // カーソルは同じ 3 行目の範囲内に留まる。
+  expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(3);
+
+  // すでに揃っていれば変更せず false を返す（不要な dirty を作らない）。
+  const alignedDoc = view.state.doc;
+  expect(formatTableAt(view)).toBe(false);
+  expect(view.state.doc).toBe(alignedDoc);
+
+  // 1 回の Undo で元の原文へ戻る。
+  expect(undo(view)).toBe(true);
+  expect(view.state.doc.toString()).toBe(`${first}\n\n${second}`);
+  expect(redo(view)).toBe(true);
+  expect(view.state.doc.toString()).toContain("| 項目   |  数 |");
+});
+
+it("AC-C-28: 表の外・コードブロック内・読み取り専用では整形しない", () => {
+  const doc = `本文\n\n\`\`\`\n${source}\n\`\`\``;
+  setup(doc);
+  expect(canFormatTableAt(view.state, 0)).toBe(false);
+  expect(formatTableAt(view, 0)).toBe(false);
+  expect(canFormatTableAt(view.state, doc.indexOf("A | B"))).toBe(false);
+  expect(formatTableAt(view, doc.indexOf("A | B"))).toBe(false);
+  view.destroy();
+
+  view = new EditorView({
+    parent: document.body,
+    state: EditorState.create({
+      doc: source,
+      extensions: [markdown({ base: markdownLanguage }), EditorState.readOnly.of(true)],
+    }),
+  });
+  expect(canFormatTableAt(view.state, 0)).toBe(false);
+  expect(formatTableAt(view, 0)).toBe(false);
   expect(view.state.doc.toString()).toBe(source);
 });
