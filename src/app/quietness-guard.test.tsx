@@ -826,3 +826,23 @@ describe("AC-R-2: 設定項目（UI・定義）の許可一覧照合", () => {
     );
   });
 });
+
+describe("AC-R-4: v0.3.0 の機能の入口の場所", () => {
+  it("AC-R-4: 「変更履歴…」「差分を見る」を出すソースは、Command Palette・Sidebar の行の Context Menu・競合の banner だけ", () => {
+    const sources = readdirSync(resolve("src"), { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+    // コメントは入口ではないので、文字列か JSX の文として書いたところだけを数える。
+    const entries = sources.flatMap((file) =>
+      [...readFileSync(resolve("src", file), "utf8").matchAll(/["'`>](変更履歴…|差分を見る)["'`<]/g)].map(
+        (match) => `${file}: ${match[1]}`,
+      ),
+    );
+    expect(entries.sort()).toEqual([
+      "app/App.tsx: 差分を見る", // 競合の banner
+      "app/AppCommandPalette.tsx: 変更履歴…",
+      "app/AppCommandPalette.tsx: 差分を見る",
+      "features/sidebar/SidebarContextMenus.tsx: 変更履歴…",
+    ].sort());
+  });
+});

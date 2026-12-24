@@ -32,3 +32,5 @@
 | `dom-control-scan.md` | 画面の操作要素を DOM から漏れなく数える（aria-hidden・onClick だけの要素・Shadow DOM、React のルートの空 onclick、E2E へ同じ関数を渡す。#111 / #115） |
 | `e2e-deterministic-worker-checks.md` | E2E で壁時計タイマー閾値を使わず、Worker 退避を決定論的に確かめる（UI が固まらないことは検査できない。StrictMode 二重 `postMessage` 抑止、G-005 静的ガード） |
 | `quiet-feedback-selection.md` | `QuietStatus` / `.status-cue` / `.is-quiet-flash` の使い分けと、通知を足すときの判断フロー（#94） |
+| `screen-comparison-e2e.md` | 画面の見た目を E2E で比べて「何も足されていない」ことを確かめる（描画の揺れ、淡い塗り、一瞬の通知。#127） |
+| `playwright-dev-server-reuse.md` | 手元の E2E が別の worktree の dev サーバー（5173 番）を再利用してしまう見分け方と避け方（#127） |

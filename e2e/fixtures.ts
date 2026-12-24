@@ -170,6 +170,29 @@ export async function setSaveError(page: Page, code: string | null): Promise<voi
   }, code);
 }
 
+type NoticeWindow = Window & { __quietNotices: string[] };
+
+/** 一瞬だけ出た通知（Toast・banner・Status bar の合図・支援技術向けの文）も残らず記録する。 */
+export async function watchNotices(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const w = window as unknown as NoticeWindow;
+    w.__quietNotices = [];
+    const record = () => {
+      for (const el of document.querySelectorAll('.toast, .status-cue, [role="alert"], [role="status"]')) {
+        const text = el.textContent?.trim();
+        if (text) w.__quietNotices.push(text);
+      }
+    };
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+}
+
+export const notices = (page: Page) => page.evaluate(() => [...(window as unknown as NoticeWindow).__quietNotices]);
+export const clearNotices = (page: Page) =>
+  page.evaluate(() => {
+    (window as unknown as NoticeWindow).__quietNotices.length = 0;
+  });
+
 export const test = base.extend<{ app: QuietApp }>({
   app: async ({ page }, use) => {
     await page.goto("/");

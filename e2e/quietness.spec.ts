@@ -22,7 +22,7 @@ import {
   type ControlDescriptor,
   type SettingsModalSnapshot,
 } from "../src/domain/quietness/allowlist";
-import { expect, QuietApp, test as base } from "./fixtures";
+import { clearNotices, expect, notices, pauseClock, QuietApp, test as base, watchNotices } from "./fixtures";
 
 /**
  * addEventListener で付けたクリック系のリスナーを数えるため、アプリより先に記録の仕組みを入れる（G-062）。
@@ -340,4 +340,250 @@ test("AC-R-1 AC-R-2: aria-hidden の中のボタン・クリックのハンド�
   expect(backdropSnap.strayControls).toEqual(
     expect.arrayContaining([{ kind: "button", label: "初期設定に戻す（dialog の外）" }]),
   );
+});
+
+const SCRATCH = "/notes/scratch.md";
+const QUIET_BODY = "静かな本文";
+
+interface FallbackHooks {
+  seedHistory: (path: string, version: { at: number; trigger: string; content: string }) => void;
+  setHistoryFailure: (failure: { incomplete?: boolean }) => void;
+  externalChange: (path: string, content: string) => void;
+}
+
+type QuietWindow = Window & { __quietFallback: FallbackHooks };
+
+/** 文書を離れて戻り、2 回保存する。終わりの画面はいつも同じ（本文は QUIET_BODY、カーソルは末尾、clean）。 */
+async function leaveAndSave(app: QuietApp): Promise<void> {
+  await app.openNote("editor-principles.md");
+  await app.openNote("scratch.md");
+  for (const text of ["途中の本文", QUIET_BODY]) {
+    await app.replaceBody(text);
+    await expect(app.dirtyDot).not.toHaveCount(0);
+    await expect(app.dirtyDot).toHaveCount(0);
+  }
+}
+
+/** 画面をそのまま撮る（出入りの動きは終わった形で写る）。点滅するカーソルだけを隠すので、CSS の点や押せない文字の追加も違いになる。 */
+async function shoot(page: Page): Promise<Buffer> {
+  return page.screenshot({ animations: "disabled", style: ".cm-cursorLayer { visibility: hidden !important; }" });
+}
+
+/**
+ * 2 枚の画面で違う範囲。同じなら null。描き直しのたびに角丸やアイコンの曲線の縁が揺れる（実測で最大 22 / 255、
+ * 縦横 3 画素まで）ので、1 画素でも大きく違うところと、小さくても 4×4 画素の面で揃って違うところ（淡い塗り）を数える。
+ */
+async function screenDiff(page: Page, before: Buffer, after: Buffer): Promise<string | null> {
+  return page.evaluate(
+    async (shots) => {
+      const [a, b] = await Promise.all(
+        shots.map(async (base64) => {
+          const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+          const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+          context.drawImage(bitmap, 0, 0);
+          return context.getImageData(0, 0, bitmap.width, bitmap.height);
+        }),
+      );
+      if (a!.width !== b!.width || a!.height !== b!.height) return "画面の大きさ";
+      const xs: number[] = [];
+      const ys: number[] = [];
+      const { width, height } = a!;
+      const gap = new Uint8Array(width * height);
+      a!.data.forEach((value, i) => {
+        const pixel = Math.floor(i / 4);
+        gap[pixel] = Math.max(gap[pixel]!, Math.abs(value - b!.data[i]!));
+      });
+      const offsets = Array.from({ length: 16 }, (_, k) => (k % 4) + Math.floor(k / 4) * width);
+      gap.forEach((value, pixel) => {
+        const x = pixel % width;
+        const y = Math.floor(pixel / width);
+        const filled = value > 4 && x + 4 <= width && y + 4 <= height && offsets.every((o) => gap[pixel + o]! > 4);
+        if (value <= 40 && !filled) return;
+        xs.push(x);
+        ys.push(y);
+      });
+      const min = (values: number[]) => values.reduce((m, v) => Math.min(m, v));
+      const max = (values: number[]) => values.reduce((m, v) => Math.max(m, v));
+      return xs.length === 0 ? null : `x ${min(xs)}〜${max(xs)}, y ${min(ys)}〜${max(ys)}`;
+    },
+    [before.toString("base64"), after.toString("base64")],
+  );
+}
+
+/** 比べる元の画面。表題の高さはフォントを読み終えてから開いたときに決まるので、1 周してから撮る。 */
+async function shootBaseline(app: QuietApp): Promise<Buffer> {
+  await leaveAndSave(app);
+  await app.page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await leaveAndSave(app);
+  return shoot(app.page);
+}
+
+async function expectSameScreen(page: Page, baseline: Buffer, state: string): Promise<void> {
+  await base.info().attach(`${state}（比べる元）`, { body: baseline, contentType: "image/png" });
+  await expect
+    .poll(async () => screenDiff(page, baseline, await shoot(page)), {
+      message: `${state}の画面が、履歴の無いときと違います（AC-R-3）`,
+    })
+    .toBeNull();
+}
+
+test("AC-R-3: 版があるとき・版を残せないとき・競合を解いて外部の版を残したあとも、ふだんの画面は履歴の無いときと同じで、通知も出ない", async ({
+  app,
+  page,
+}) => {
+  await watchNotices(page);
+  const baseline = await shootBaseline(app);
+
+  await page.evaluate((path) => {
+    const { __quietFallback } = window as unknown as QuietWindow;
+    for (const [i, trigger] of ["open", "save", "external", "restore", "leave"].entries()) {
+      __quietFallback.seedHistory(path, { at: Date.UTC(2026, 10, 30 - i), trigger, content: `昔の本文 ${i}` });
+    }
+  }, SCRATCH);
+  await leaveAndSave(app);
+  await expectSameScreen(page, baseline, "版があるとき");
+
+  await page.evaluate(() => (window as unknown as QuietWindow).__quietFallback.setHistoryFailure({ incomplete: true }));
+  await leaveAndSave(app);
+  await expectSameScreen(page, baseline, "版を残せないとき");
+  expect(await notices(page)).toEqual([]);
+
+  // 競合の banner は問題のある間だけ出る。解いたあとに履歴の跡が残らないこと。
+  await pauseClock(page);
+  await app.replaceBody("自分の本文");
+  await page.evaluate((path) => (window as unknown as QuietWindow).__quietFallback.externalChange(path, "外の本文"), SCRATCH);
+  await page.getByRole("alert").getByRole("button", { name: "自分の変更を残す" }).click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(app.dirtyDot).toHaveCount(0);
+  // 「残した」の静かな返事（約 2 秒）が消えたところから、また通知を数える。
+  await page.clock.runFor(3000);
+  await expect(app.srStatus).toHaveText("");
+  await page.clock.resume();
+  await clearNotices(page);
+  await leaveAndSave(app);
+  await expectSameScreen(page, baseline, "外部の版を残したあと");
+  expect(await notices(page)).toEqual([]);
+});
+
+test("AC-R-3: 履歴の印（CSS だけの点・押せない文字）と一瞬の Toast が足されたら検出する", async ({ app, page }) => {
+  await watchNotices(page);
+  const baseline = await shootBaseline(app);
+  await expectSameScreen(page, baseline, "何も足していない");
+
+  const style = await page.addStyleTag({
+    content:
+      '.tree-row--file::after { content: ""; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }',
+  });
+  expect(await screenDiff(page, baseline, await shoot(page))).not.toBeNull();
+  await style.evaluate((el) => (el as Element).remove());
+  await expectSameScreen(page, baseline, "点を外したあと");
+
+  const tint = await page.addStyleTag({ content: ".tree-row--file { background: rgb(0 0 0 / 4%) !important; }" });
+  expect(await screenDiff(page, baseline, await shoot(page))).not.toBeNull();
+  await tint.evaluate((el) => (el as Element).remove());
+  await expectSameScreen(page, baseline, "淡い塗りを外したあと");
+
+  await page.locator("footer.statusbar").evaluate((el) => {
+    const badge = document.createElement("span");
+    badge.id = "quietness-probe-badge";
+    badge.textContent = "履歴 3";
+    el.appendChild(badge);
+  });
+  expect(await screenDiff(page, baseline, await shoot(page))).not.toBeNull();
+  await page.locator("#quietness-probe-badge").evaluate((el) => el.remove());
+
+  expect(await notices(page)).toEqual([]);
+  await page.evaluate(async () => {
+    const toast = document.createElement("div");
+    toast.className = "toast";
+    toast.textContent = "版を残しました";
+    document.body.appendChild(toast);
+    await Promise.resolve();
+    toast.remove();
+  });
+  expect(await notices(page)).toContain("版を残しました");
+});
+
+/** 文字・aria-label・title・placeholder のどこかに v0.3.0 の入口の名前がある、見えている要素の文。 */
+async function entryTexts(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll("body *")]
+      .filter((el) => el.checkVisibility())
+      .flatMap((el) => [
+        ...[...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent ?? ""),
+        ...["aria-label", "title", "placeholder"].map((name) => el.getAttribute(name) ?? ""),
+      ])
+      .filter((text) => /変更履歴|差分を見る|この版/.test(text)),
+  );
+}
+
+test("AC-R-4: 変更履歴と差分の入口は、Command Palette・Sidebar の行の Context Menu・競合の banner の中だけにある", async ({
+  app,
+  page,
+}) => {
+  await app.openNote("scratch.md");
+  await expect.poll(() => entryTexts(page), "ふだんの画面").toEqual([]);
+
+  // 入口を置かない場所: 「その他」・Workspace の切り替え・本文と複数選択の Context Menu・設定の全区分。
+  await page.getByRole("button", { name: "その他" }).click();
+  await expect(page.getByRole("menuitem", { name: "Metadata を追加" })).toBeVisible();
+  expect(await entryTexts(page), "「その他」").toEqual([]);
+  // 「その他」はポインターが外へ出ると閉じる。
+  await page.getByRole("menu").hover();
+  await app.editor.hover();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await app.tree.getByRole("button", { name: "Workspace を切り替える" }).click();
+  await expect(page.getByRole("menu", { name: "Workspace" })).toBeVisible();
+  expect(await entryTexts(page), "Workspace の切り替え").toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await app.editor.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "元に戻す" })).toBeVisible();
+  expect(await entryTexts(page), "本文の Context Menu").toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.locator(".sidebar-bottom").getByRole("button", { name: "設定" }).click();
+  const dialog = page.getByRole("dialog", { name: "設定" });
+  for (const section of ALLOWED_SETTINGS_SECTIONS) {
+    await dialog.getByRole("button", { name: section.navLabel, exact: true }).click();
+    await expect(dialog.getByRole("heading", { level: 3, name: section.navLabel })).toBeVisible();
+    expect(await entryTexts(page), `設定の${section.navLabel}`).toEqual([]);
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // 競合の無いとき: 変更履歴だけが、行の Context Menu と Command Palette にある。
+  await app.noteRow("scratch.md").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "変更履歴…" })).toBeVisible();
+  expect(await entryTexts(page), "行の Context Menu").toEqual(["変更履歴…"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">");
+  await expect(app.palette.getByRole("option", { name: "変更履歴…" })).toBeVisible();
+  expect(await entryTexts(page), "Command Palette").toEqual(["変更履歴…"]);
+  await page.keyboard.press("Escape");
+  await expect(app.palette).toHaveCount(0);
+
+  // 競合の間だけ、「差分を見る」が banner と Command Palette に出る。
+  await app.replaceBody("自分の本文");
+  await page.evaluate((path) => (window as unknown as QuietWindow).__quietFallback.externalChange(path, "外の本文"), SCRATCH);
+  await expect(page.getByRole("alert").getByRole("button", { name: "差分を見る" })).toBeVisible();
+  expect(await entryTexts(page), "競合の画面").toEqual(["差分を見る"]);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(">");
+  await expect(app.palette.getByRole("option", { name: "差分を見る" })).toBeVisible();
+  await expect(app.palette.getByRole("option", { name: "変更履歴…" })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await app.noteRow("scratch.md").click({ modifiers: ["Control"] });
+  await app.noteRow("editor-principles.md").click({ modifiers: ["Control"] });
+  await app.noteRow("scratch.md").click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  expect(await entryTexts(page), "複数選択の Context Menu").toEqual(["差分を見る"]);
 });

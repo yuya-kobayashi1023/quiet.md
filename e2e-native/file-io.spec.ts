@@ -6,8 +6,9 @@
  */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { access, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { notices, watchNotices, type QuietApp } from "../e2e/fixtures";
 import { expect, test } from "./fixtures";
 
 const read = (file: string) => readFile(file, "utf8");
@@ -382,5 +383,93 @@ test.describe("フォーカス・タイプライター・集中表示（ADR-034�
       .toMatchObject({ focusMode: true, typewriterMode: true, zenMode: true });
     expect(await readFile(file)).toEqual(before);
     await expect(app.dirtyDot).toHaveCount(0);
+  });
+});
+
+test.describe("変更履歴と競合の差分（v0.3.0）", () => {
+  test.use({ workspaceFiles: { "note.md": "開いたときの本文" } });
+
+  /** Command Palette から今の文書の変更履歴を開く。 */
+  async function openHistory(app: QuietApp) {
+    await app.page.keyboard.press("Control+k");
+    await app.page.keyboard.type(">変更履歴");
+    await app.page.keyboard.press("Enter");
+    const dialog = app.page.getByRole("dialog", { name: "変更履歴" });
+    await expect(dialog.getByRole("listbox")).toBeFocused();
+    return dialog;
+  }
+
+  for (const { action, kept, label, result } of [
+    { action: "ディスクから再読込", kept: "自分の本文", label: "保存されなかった変更（破棄）", result: "外の本文" },
+    { action: "自分の変更を残す", kept: "外の本文", label: "外で変更された版", result: "自分の本文" },
+  ]) {
+    test(`AC-T-14 AC-T-7: 競合を「${action}」で解いて残した本文を、実ファイルの変更履歴から比べて戻せる`, async ({ app, workspace }) => {
+      const file = path.join(workspace, "note.md");
+      await app.openNote("note.md");
+      await app.setAutosave(false);
+      await app.replaceBody("自分の本文");
+      await expect(app.dirtyDot).toBeVisible();
+      await writeFile(file, "外の本文");
+      const banner = app.page.getByRole("alert");
+      await banner.getByRole("button", { name: action }).click();
+      await expect(banner).toHaveCount(0);
+      await expect(app.editor).toHaveText(result);
+      await expect.poll(() => read(file)).toBe(result);
+      await expect(app.dirtyDot).toHaveCount(0);
+
+      const dialog = await openHistory(app);
+      await dialog.getByRole("option").filter({ hasText: label }).click();
+      const compare = app.page.getByRole("region", { name: /と比べています$/ });
+      await expect(compare.locator(".compare-line--theirs")).toContainText(kept);
+      await expect(compare.locator(".compare-line--mine")).toContainText(result);
+      await compare.getByRole("button", { name: "この版に戻す" }).click();
+      await expect(app.editor).toHaveText(kept);
+    });
+  }
+
+  test("AC-R-3: 版を残す・起動時に古い版を掃除する・履歴を書けないあいだも、画面に何も出さず保存を続ける", async ({
+    app,
+    appData,
+    restart,
+    workspace,
+  }) => {
+    const file = path.join(workspace, "note.md");
+    const history = path.join(appData, "history");
+    const versions = async () =>
+      (await readdir(history, { recursive: true }).catch(() => [])).filter((name) => name.endsWith(".md"));
+    const saveQuietly = async (target: QuietApp, text: string) => {
+      await target.replaceBody(text);
+      await expect(target.dirtyDot).toBeVisible();
+      await expect.poll(() => read(file)).toBe(text);
+      await expect(target.dirtyDot).toHaveCount(0);
+      expect(await notices(target.page)).toEqual([]);
+    };
+
+    await watchNotices(app.page);
+    await app.openNote("note.md");
+    await saveQuietly(app, "版を残す保存");
+    await expect.poll(async () => (await versions()).length).toBeGreaterThan(0);
+
+    // 起動時の掃除: 最後の版より 40 日前の版が消える。
+    let old = "";
+    const cleaned = await restart("close", async () => {
+      const [name] = await versions();
+      const at = Date.now() - 40 * 24 * 60 * 60 * 1000;
+      old = path.join(history, path.dirname(name!), path.basename(name!).replace(/^\d+-[a-z]+-/, `${at}-save-`));
+      await writeFile(old, "40 日前の本文");
+    });
+    await watchNotices(cleaned.page);
+    await expect.poll(() => access(old).then(() => true, () => false)).toBe(false);
+    await saveQuietly(cleaned, "掃除のあとの保存");
+
+    // 履歴の置き場所をファイルでふさぎ、版を 1 つも書けなくする。
+    const blocked = await restart("close", async () => {
+      await rm(history, { recursive: true, force: true });
+      await writeFile(history, "");
+    });
+    await watchNotices(blocked.page);
+    await saveQuietly(blocked, "履歴を書けないときの保存");
+    // 失敗を知らせるのは、自分で開いた一覧の先頭だけ。
+    await expect(await openHistory(blocked)).toContainText("一部の版を残せませんでした");
   });
 });
