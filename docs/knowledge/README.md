@@ -28,7 +28,9 @@
 | `compare-view-overlay.md` | 比べる画面を Editor の上に重ね、閉じたら元の画面に戻す（inert で覆う、StrictMode とフォーカス、Entry の残り。#93） |
 | `lazy-loading-entry-budget.md` | 起動時の Entry JS（G-010）を増やさない遅延読み込みの規則（何を残し何を遅らせるか、`preloadable` と IME、Rolldown の共有チャンク、並行 PR での予算の取り合い。#84 / #87 / #89 / #95） |
 | `quiet-notifications.md` | 静かな通知の作り方（ADR-036 の緊急度・バナーへの昇格・check-drift が止める抜け道。#86 / #87 / #92 / #94） |
-| `review-order-post-merge.md` | 独立レビューはマージの前に終える（#88・#89 のマージ後レビューで見つかった穴） |
+| `review-order-post-merge.md` | 独立レビューはマージの前に終える（#88・#89 のマージ後レビューで見つかった穴、#111 のレビュー中のマージと追補 #115 / #118） |
+| `independent-review-rounds-data-loss.md` | データ保全の PR で独立レビューの P1 が回ごとに出続けたら、旗を足さず状態機械にする（v0.3.0 PR5、#117） |
+| `e2e-failure-wait-vs-save-bug.md` | 実アプリ E2E の失敗を保存の不具合と決める前に、テストの待ち方を切り分ける（#100、G-029） |
 | `dom-control-scan.md` | 画面の操作要素を DOM から漏れなく数える（aria-hidden・onClick だけの要素・Shadow DOM、React のルートの空 onclick、E2E へ同じ関数を渡す。#111 / #115） |
 | `e2e-deterministic-worker-checks.md` | E2E で壁時計タイマー閾値を使わず、Worker 退避を決定論的に確かめる（UI が固まらないことは検査できない。StrictMode 二重 `postMessage` 抑止、G-005 静的ガード） |
 | `quiet-feedback-selection.md` | `QuietStatus` / `.status-cue` / `.is-quiet-flash` の使い分けと、通知を足すときの判断フロー（#94） |
