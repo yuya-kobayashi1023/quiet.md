@@ -668,6 +668,37 @@ it('通知の統一ルール（G-003）の、実行時の名前での取り出�
   expectErrors(new RegExp(`App\\.tsx:\\d+ ${only}`));
 });
 
+it('<Toast> の描画は App の return に直接 1 つだけ。複製・別名・map の中は 1 件ずつ単独でも落ち、正しい 1 つは通る（G-003、#121）', () => {
+  mkdirSync(join(root, 'src/app'), { recursive: true });
+  const element = '<Toast toast={toast} onDismiss={() => setToast(null)} />';
+  const app = (body, before = '') => [
+    'import { Toast, type ToastState } from "@/ui/components/Banner";',
+    before,
+    'export function App() {',
+    '  const [toast, setToast] = useState<ToastState | null>(null);',
+    `  return (<div>${body}</div>);`,
+    '}',
+  ].join('\n');
+
+  // 正しい例: App の return に <Toast toast={toast}> が 1 つ。
+  write('src/app/App.tsx', app(element));
+  const ok = check();
+  expect(ok.status, ok.stderr).toBe(0);
+
+  // すり抜けの例（#121）。1 件ずつ単独で書いて、それぞれが落ちることを確かめる。
+  const escapes = [
+    ['複製', app(`${element}${element}`), /App\.tsx:5 <Toast>: 描画は App の return の JSX に直接 1 つだけ/],
+    ['別名', app('<T toast={toast} onDismiss={() => setToast(null)} />', 'const T = Toast;'), /App\.tsx:2 Toast: 部品を値として持ち出せない/],
+    ['map の中', app(`{[1, 2].map(() => ${element})}`), /App\.tsx:5 <Toast>: 描画は App の return の JSX に直接 1 つだけ/],
+  ];
+  for (const [name, source, message] of escapes) {
+    write('src/app/App.tsx', source);
+    const result = check();
+    expect(result.status, `${name}: ${result.stdout}`).toBe(1);
+    expect(result.stderr, name).toMatch(message);
+  }
+});
+
 it('インラインエラーの role="alert" は要素単位の許可一覧（ファイル＋静的 className）だけ通す（ADR-036 §2.2(B)、G-003）', () => {
   mkdirSync(join(root, 'src/app'), { recursive: true });
   mkdirSync(join(root, 'src/features/frontmatter'), { recursive: true });
