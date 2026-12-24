@@ -142,10 +142,11 @@ test.describe("CRLF + BOM の文書", () => {
 
     await app.focusEditorEnd();
     await app.page.keyboard.type("second line");
+    // 入力が届いた（点が出た）のを見てから、保存の結果をディスクの中身で待ち、そのあとで点が消えたことを見る（G-029）。
     await expect(app.dirtyDot).toBeVisible();
+    await expect.poll(() => read(file)).toContain("second line");
     await expect(app.dirtyDot).toHaveCount(0);
 
-    await expect.poll(() => read(file)).toContain("second line");
     const bytes = await readFile(file);
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     expect(bytes.subarray(3).toString("utf8")).toBe(

@@ -892,15 +892,19 @@ for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
 }
 
 // G-029: 実アプリの E2E で、入力のあとに「点が無い」ことだけで保存を待たない。
-//   入力（keyboard.type / keyboard.insertText / replaceBody）のあと、点が出た（dirtyDot の toBeVisible）
-//   ことを見る前に dirtyDot の toHaveCount(0) を待つと、(1) 点が出る前に空振りで通り保存を確かめない、
-//   (2) 自動保存の 700ms と保存の IO を 1 つの待ちに押し込む（run 50064255930 の file-io.spec.ts:77）。
-//   同じブロックの文を順に見る（入力 → 点が出た → 点が無い の順でなければ止める）。
+//   入力（keyboard.type / keyboard.insertText / replaceBody）のあと、
+//   (1) 点が出た（dirtyDot の toBeVisible）ことを見る前に dirtyDot の toHaveCount(0) を待つと、
+//       点が出る前に空振りで通り保存を確かめない、または自動保存の 700ms と保存の IO を 1 つの待ちに押し込む（run 50064255930）。
+//   (2) 点が出たのを見た直後に、ディスクの中身（expect.poll の read / readFile）より先に dirtyDot の toHaveCount(0) を待つと、
+//       自動保存の 700ms と保存の IO（初回は sync_all 3 回）を 1 つの 5 秒待ちに押し込む。
+//   同じブロックの文を順に見る（入力 → 点が出た → ディスクの中身 → 点が無い の順でなければ止める）。
 //   正当な例外は scripts/test-exceptions.json に { file, rule: "vacuous-save-wait", target: 行番号, why } で書く。
 {
   const INPUT = /\.keyboard\.(?:type|insertText)\s*\(|\.replaceBody\s*\(/;
   const SHOWN = /dirtyDot\s*\)\s*\.toBeVisible\s*\(/;
   const GONE = /dirtyDot\s*\)\s*\.toHaveCount\s*\(\s*0\s*\)/;
+  const DISK_POLL = /^(?:await\s+)?expect\s*\.\s*poll\s*\([\s\S]*\b(?:read|readFile)\s*\(/;
+  const NEXT_ACTION = /\.click\s*\(|\.press\s*\(|\bwriteFile\s*\(|\bopenNote\s*\(/;
   for (const file of testFiles('e2e-native', (n) => /\.spec\.(?:ts|mts|js|mjs)$/.test(n))) {
     const { source, program } = parseFile(file);
     const lineOf = (node) => source.slice(0, node.start).split('\n').length;
@@ -909,14 +913,39 @@ for (const f of testFiles('src-tauri/src', (n) => n.endsWith('.rs'))) {
     const walk = (node) => {
       if (node.type === 'BlockStatement' || node.type === 'Program') {
         let typed = false;
+        let shown = false;
+        let goneLine = 0;
         for (const statement of node.body) {
           const text = source.slice(statement.start, statement.end);
+          if (DISK_POLL.test(text)) {
+            if (goneLine && !excepted(file, 'vacuous-save-wait', String(goneLine))) {
+              errors.push(`${file}:${goneLine} 点が出たあと、ディスクの中身（expect.poll）を待つ前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+            }
+            shown = false;
+            goneLine = 0;
+            continue;
+          }
           // ブロックを含む文（test・describe の登録、for・if）は中のブロックを自分の順で見る。ここでは葉の文だけを見る。
           if (hasBlock(statement)) continue;
-          if (INPUT.test(text)) typed = true;
-          if (SHOWN.test(text)) typed = false;
-          if (typed && GONE.test(text) && !excepted(file, 'vacuous-save-wait', String(lineOf(statement)))) {
-            errors.push(`${file}:${lineOf(statement)} 入力のあと、点が出た（dirtyDot の toBeVisible）のを見る前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+          if (INPUT.test(text)) {
+            typed = true;
+            shown = false;
+            goneLine = 0;
+          }
+          if (SHOWN.test(text)) {
+            typed = false;
+            shown = true;
+            goneLine = 0;
+          }
+          if (GONE.test(text)) {
+            if (typed && !excepted(file, 'vacuous-save-wait', String(lineOf(statement)))) {
+              errors.push(`${file}:${lineOf(statement)} 入力のあと、点が出た（dirtyDot の toBeVisible）のを見る前に点が無いことを待っている（vacuous-save-wait、G-029）`);
+            } else if (shown) {
+              goneLine = lineOf(statement);
+            }
+            shown = false;
+          } else if (goneLine && NEXT_ACTION.test(text)) {
+            goneLine = 0;
           }
         }
       }
