@@ -4,6 +4,7 @@ import { parseTable } from "./table";
 import {
   canFormatTableSource,
   displayWidth,
+  findTopLevelGfmTableRange,
   formatAlignedTable,
   formatTableSource,
 } from "./table-format";
@@ -134,5 +135,48 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
     ].join("\n");
     expect(canFormatTableSource(extreme)).toBe(false);
     expect(formatTableSource(extreme)).toBeNull();
+  });
+
+  it("AC-C-28: 長い連続空白を含むセルでも線形時間で判定・整形でき、内部空白を保ったまま再判定できる", () => {
+    const spaces = " ".repeat(32_000);
+    const source = `| a |\n| - |\n| x${spaces}y |`;
+
+    const t0 = performance.now();
+    expect(canFormatTableSource(source)).toBe(true);
+    const checkMs = performance.now() - t0;
+    expect(checkMs).toBeLessThan(200);
+
+    const t1 = performance.now();
+    const formatted = formatTableSource(source);
+    const formatMs = performance.now() - t1;
+    expect(formatMs).toBeLessThan(200);
+    expect(formatted).not.toBeNull();
+    expect(formatted).toContain(`| x${spaces}y |`);
+
+    // 整形後の埋め草空白が大量に含まれる状態でも再判定が線形時間で終わる。
+    const t2 = performance.now();
+    expect(canFormatTableSource(formatted!)).toBe(true);
+    expect(formatTableSource(formatted!)).toBe(formatted);
+    const recheckMs = performance.now() - t2;
+    expect(recheckMs).toBeLessThan(200);
+  });
+
+  it("AC-C-28: トップレベル GFM 表の正確な境界だけを返し、表外のコード・脚注・入れ子表を巻き込まない", () => {
+    const withCode = "a|b\n-|-\n    x|y";
+    expect(findTopLevelGfmTableRange(withCode, 0)).toEqual({ from: 0, to: 7 });
+    expect(findTopLevelGfmTableRange(withCode, 8)).toBeUndefined();
+
+    const withIndentedHeader = "  a|b\n  -|-\n    x|y";
+    expect(findTopLevelGfmTableRange(withIndentedHeader, 0)).toEqual({ from: 0, to: 11 });
+    expect(findTopLevelGfmTableRange(withIndentedHeader, 12)).toBeUndefined();
+
+    const withFootnote = "a|b\n-|-\n[^1]: footnote\n\ntext[^1]";
+    expect(findTopLevelGfmTableRange(withFootnote, 0)).toEqual({ from: 0, to: 7 });
+    expect(findTopLevelGfmTableRange(withFootnote, 10)).toBeUndefined();
+
+    expect(findTopLevelGfmTableRange("a|b\n    -|-\nx|y", 0)).toBeUndefined();
+    expect(findTopLevelGfmTableRange("> a|b\n> -|-\n> x|y", 2)).toBeUndefined();
+    expect(findTopLevelGfmTableRange("- a|b\n  -|-\n  x|y", 2)).toBeUndefined();
+    expect(findTopLevelGfmTableRange("<!--\na|b\n-|-\nx|y\n-->", 6)).toBeUndefined();
   });
 });

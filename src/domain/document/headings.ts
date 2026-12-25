@@ -15,6 +15,7 @@ import { splitMarkdownSections } from "./markdown-sections";
 import type { Heading } from "./types";
 
 export { HEADING_ID_PREFIX, type Heading } from "./types";
+export { splitMarkdownSections } from "./markdown-sections";
 
 export interface Slugger {
   (text: string): string;
@@ -70,6 +71,11 @@ function createHeadingParser() {
 }
 function getHeadingParser() {
   return (cachedHeadingParser ??= createHeadingParser());
+}
+
+/** `renderMarkdown` と同じ `remark-parse` + `remark-gfm` で mdast を返す（軽量 AST 解析向け）。 */
+export function parseGfmAst(text: string): MdastRoot {
+  return getHeadingParser().parse(text);
 }
 
 function parseSectionHeadings(

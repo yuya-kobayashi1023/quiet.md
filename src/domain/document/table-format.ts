@@ -8,6 +8,7 @@
  * - 空白の展開前に出力文字数を見積もり、上限（`MAX_FORMATTED_CHARS`）を超える表は対象外とする。
  */
 
+import { parseGfmAst, splitMarkdownSections } from "./headings";
 import { MAX_CELLS, type Alignment, type TableData } from "./table";
 
 const MIN_COLUMN_WIDTH = 3;
@@ -16,15 +17,83 @@ export const MAX_FORMATTED_CHARS = 500_000;
 
 const ZERO_WIDTH_MARK_OR_FORMAT = /^[\p{Mn}\p{Me}\p{Cf}]$/u;
 
+export interface TableSpan {
+  from: number;
+  to: number;
+}
+
+function isAsciiBlankCode(code: number): boolean {
+  return code === 0x20 || code === 0x09;
+}
+
+/** GFM の空行（ASCII 半角空白・タブのみで構成される行）かを線形時間で判定する。 */
+export function isAsciiBlankLine(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    if (!isAsciiBlankCode(line.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+/**
+ * GFM の表区切り行になり得るか（行頭 0〜3 半角空白＋空白・タブ・`|`・`:`・`-` のみ、
+ * かつ `-` と `|` または `:` を含む）を線形時間で判定する。
+ */
+export function isPotentialGfmDelimiterLine(line: string): boolean {
+  let i = 0;
+  let spaces = 0;
+  while (i < line.length && line.charCodeAt(i) === 0x20 && spaces < 3) {
+    i++;
+    spaces++;
+  }
+  // 4 空白以上または先頭タブはインデントコード（区切り行にはならない）。
+  if (i >= line.length || isAsciiBlankCode(line.charCodeAt(i))) return false;
+
+  let hasDash = false;
+  let hasPipeOrColon = false;
+  for (; i < line.length; i++) {
+    const code = line.charCodeAt(i);
+    if (code === 0x2d /* - */) {
+      hasDash = true;
+    } else if (code === 0x7c /* | */ || code === 0x3a /* : */) {
+      hasPipeOrColon = true;
+    } else if (!isAsciiBlankCode(code)) {
+      return false;
+    }
+  }
+  return hasDash && hasPipeOrColon;
+}
+
+/** 両端の ASCII 半角空白・タブだけを線形時間で除く（全角空白・NBSP・内部空白は保つ）。 */
 function trimAscii(value: string): string {
-  return value.replace(/^[ \t]+|[ \t]+$/g, "");
+  let start = 0;
+  let end = value.length;
+  while (start < end && isAsciiBlankCode(value.charCodeAt(start))) start++;
+  while (end > start && isAsciiBlankCode(value.charCodeAt(end - 1))) end--;
+  return start === 0 && end === value.length ? value : value.slice(start, end);
 }
 
 function escapeCellPreserveUnicodeSpace(value: string): string {
-  return trimAscii(value).replace(
-    /(\\*)\|/g,
-    (_, slashes: string) => "\\".repeat(slashes.length * 2 + 1) + "|",
-  );
+  const trimmed = trimAscii(value);
+  if (!trimmed.includes("|")) return trimmed;
+  let out = "";
+  let slashes = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (ch === "\\") {
+      slashes++;
+    } else if (ch === "|") {
+      out += "\\".repeat(slashes * 2 + 1) + "|";
+      slashes = 0;
+    } else {
+      if (slashes > 0) {
+        out += "\\".repeat(slashes);
+        slashes = 0;
+      }
+      out += ch;
+    }
+  }
+  if (slashes > 0) out += "\\".repeat(slashes);
+  return out;
 }
 
 /**
@@ -101,8 +170,15 @@ function isFullWidth(cp: number): boolean {
 /** 等幅フォント上の表示幅（半角 1・全角 2・結合文字など 0）。 */
 export function displayWidth(text: string): number {
   let width = 0;
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)!;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x00ad) {
+      width += 1;
+      continue;
+    }
+    const cp = text.codePointAt(i)!;
+    if (cp > 0xffff) i++;
+    const ch = cp > 0xffff ? text.slice(i - 1, i + 1) : text[i]!;
     if (isZeroWidth(ch, cp)) continue;
     width += isFullWidth(cp) ? 2 : 1;
   }
@@ -232,4 +308,149 @@ export function canFormatTableSource(source: string): boolean {
 export function formatTableSource(source: string): string | null {
   const prepared = parseTableForFormat(source);
   return prepared ? renderPrepared(prepared) : null;
+}
+
+const MAX_TABLE_AST_CACHE = 8;
+const MAX_TABLE_AST_CACHE_CHARS = 500_000;
+const sectionTablesCache = new Map<string, TableSpan[]>();
+
+function countLinesInSlice(text: string, from: number, to: number): number {
+  let lines = 1;
+  for (let i = from; i < to; i++) {
+    if (text.charCodeAt(i) === 10 /* \n */) lines++;
+  }
+  return lines;
+}
+
+function isLeadingTableIndent(text: string, start: number, end: number): boolean {
+  if (end - start > 3) return false;
+  for (let i = start; i < end; i++) {
+    if (text.charCodeAt(i) !== 0x20) return false;
+  }
+  return true;
+}
+
+function isAsciiBlankRange(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    if (!isAsciiBlankCode(text.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function extractTopLevelGfmTables(sectionText: string): TableSpan[] {
+  const cached = sectionTablesCache.get(sectionText);
+  if (cached) {
+    sectionTablesCache.delete(sectionText);
+    sectionTablesCache.set(sectionText, cached);
+    return cached;
+  }
+
+  const tree = parseGfmAst(sectionText);
+  const spans: TableSpan[] = [];
+  for (const node of tree.children) {
+    if (node.type !== "table") continue;
+    const rawStart = node.position?.start.offset;
+    const rawEnd = node.position?.end.offset;
+    if (
+      rawStart == null ||
+      rawEnd == null ||
+      rawStart < 0 ||
+      rawEnd > sectionText.length ||
+      rawStart >= rawEnd
+    ) {
+      continue;
+    }
+
+    const lineStart = rawStart === 0 ? 0 : sectionText.lastIndexOf("\n", rawStart - 1) + 1;
+    if (!isLeadingTableIndent(sectionText, lineStart, rawStart)) continue;
+
+    const nl = sectionText.indexOf("\n", rawEnd);
+    const lineEnd = nl === -1 ? sectionText.length : nl;
+    const contentEnd =
+      lineEnd > rawEnd && sectionText.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    if (!isAsciiBlankRange(sectionText, rawEnd, contentEnd)) continue;
+
+    // 1 見出し行 + 1 区切り行 + N データ行 = node.children.length + 1 行と一致する場合だけ境界を確定する。
+    if (countLinesInSlice(sectionText, lineStart, contentEnd) !== node.children.length + 1) {
+      continue;
+    }
+
+    spans.push({ from: lineStart, to: contentEnd });
+  }
+
+  if (sectionText.length <= MAX_TABLE_AST_CACHE_CHARS) {
+    if (sectionTablesCache.size >= MAX_TABLE_AST_CACHE) {
+      const oldest = sectionTablesCache.keys().next().value;
+      if (oldest !== undefined) sectionTablesCache.delete(oldest);
+    }
+    sectionTablesCache.set(sectionText, spans);
+  }
+  return spans;
+}
+
+function lineBoundsAt(doc: string, pos: number): { start: number; end: number; contentEnd: number } {
+  const start = pos === 0 ? 0 : doc.lastIndexOf("\n", pos - 1) + 1;
+  const nl = doc.indexOf("\n", pos);
+  const end = nl === -1 ? doc.length : nl;
+  const contentEnd = end > start && doc.charCodeAt(end - 1) === 13 ? end - 1 : end;
+  return { start, end, contentEnd };
+}
+
+function hasNearbyGfmDelimiter(doc: string, pos: number): boolean {
+  const cur = lineBoundsAt(doc, pos);
+  const curLine = doc.slice(cur.start, cur.contentEnd);
+  if (isAsciiBlankLine(curLine)) return false;
+  if (isPotentialGfmDelimiterLine(curLine)) return true;
+
+  if (cur.end < doc.length) {
+    const next = lineBoundsAt(doc, cur.end + 1);
+    if (isPotentialGfmDelimiterLine(doc.slice(next.start, next.contentEnd))) return true;
+  }
+
+  let cursor = cur.start;
+  while (cursor > 0) {
+    const prev = lineBoundsAt(doc, cursor - 1);
+    const prevLine = doc.slice(prev.start, prev.contentEnd);
+    if (isAsciiBlankLine(prevLine)) break;
+    if (isPotentialGfmDelimiterLine(prevLine)) return true;
+    cursor = prev.start;
+  }
+  return false;
+}
+
+/**
+ * 文書本文中の指定位置を含むトップレベル GFM 表の正確な範囲を返す。
+ *
+ * `renderMarkdown` と同じ `remark-parse` + `remark-gfm` で境界を確定し、
+ * 表外のインデントコード・脚注定義・4 字下げ区切り行などを巻き込まない。
+ * 境界が確定できない場合は undefined を返す。
+ */
+export function findTopLevelGfmTableRange(doc: string, pos: number): TableSpan | undefined {
+  if (doc.length === 0 || pos < 0 || pos > doc.length) return undefined;
+  if (!hasNearbyGfmDelimiter(doc, pos)) return undefined;
+
+  const sections = splitMarkdownSections(doc);
+  let targetSection = sections[sections.length - 1];
+  for (let i = 0; i < sections.length; i++) {
+    const s = sections[i]!;
+    const sectionEnd = s.startOffset + s.text.length;
+    const isLast = i === sections.length - 1;
+    if (pos >= s.startOffset && (isLast ? pos <= sectionEnd : pos < sectionEnd)) {
+      targetSection = s;
+      break;
+    }
+  }
+  if (!targetSection) return undefined;
+
+  const localPos = pos - targetSection.startOffset;
+  const spans = extractTopLevelGfmTables(targetSection.text);
+  for (const span of spans) {
+    if (localPos >= span.from && localPos <= span.to) {
+      return {
+        from: targetSection.startOffset + span.from,
+        to: targetSection.startOffset + span.to,
+      };
+    }
+  }
+  return undefined;
 }

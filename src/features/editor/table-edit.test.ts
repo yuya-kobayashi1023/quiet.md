@@ -194,3 +194,102 @@ it("AC-C-28: 出力長が上限を超える表は候補にも実行対象にも�
   expect(formatTableAt(view, 0)).toBe(false);
   expect(view.state.doc.toString()).toBe(doc);
 });
+
+it("AC-C-28: 表直後の 4 空白・タブのインデントコードを表に取り込まず、表外の原文と描画を保つ", () => {
+  for (const codeLine of ["    x|y", "\tx|y"]) {
+    const doc = `a|b\n-|-\n${codeLine}`;
+    const codePos = doc.indexOf(codeLine) + 1;
+    const beforeHtml = renderMarkdown(doc).html;
+    expect(beforeHtml).toContain("<pre><code>x|y");
+
+    setup(doc);
+    const actions = { editorView: () => view } as AppCommandActions;
+
+    // 表外のインデントコード上では候補にも実行対象にもしない。
+    view.dispatch({ selection: { anchor: codePos } });
+    expect(canFormatTableAt(view, codePos)).toBe(false);
+    expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+    expect(formatTableAt(view, codePos)).toBe(false);
+    expect(view.state.doc.toString()).toBe(doc);
+
+    // 表の見出し側から実行しても、表の範囲だけを整形しコード行と描画結果を保つ。
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(formatTableAt(view, 0)).toBe(true);
+    expect(view.state.doc.toString()).toBe(`| a   | b   |\n| --- | --- |\n${codeLine}`);
+    expect(renderMarkdown(view.state.doc.toString()).html).toBe(beforeHtml);
+    view.destroy();
+  }
+});
+
+it("AC-C-28: 表直後の脚注定義を表に取り込まず、本文の脚注リンクと描画を保つ", () => {
+  const doc = "a|b\n-|-\n[^1]: footnote\n\ntext[^1]";
+  const footnotePos = doc.indexOf("[^1]:") + 2;
+  const beforeHtml = renderMarkdown(doc).html;
+  expect(beforeHtml).toContain("footnote");
+  expect(beforeHtml).toContain("data-footnote-ref");
+
+  setup(doc);
+  const actions = { editorView: () => view } as AppCommandActions;
+
+  // 脚注定義行では候補にも実行対象にもしない。
+  view.dispatch({ selection: { anchor: footnotePos } });
+  expect(canFormatTableAt(view, footnotePos)).toBe(false);
+  expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+  expect(formatTableAt(view, footnotePos)).toBe(false);
+  expect(view.state.doc.toString()).toBe(doc);
+
+  // 表側から実行しても脚注定義・本文の脚注リンクは原文と描画のまま保つ。
+  view.dispatch({ selection: { anchor: 0 } });
+  expect(canFormatTableAt(view, 0)).toBe(true);
+  expect(formatTableAt(view, 0)).toBe(true);
+  expect(view.state.doc.toString()).toBe("| a   | b   |\n| --- | --- |\n[^1]: footnote\n\ntext[^1]");
+  expect(renderMarkdown(view.state.doc.toString()).html).toBe(beforeHtml);
+});
+
+it("AC-C-28: 区切り行が 4 空白またはタブで字下げされた段落は表として扱わない", () => {
+  for (const doc of ["a|b\n    -|-\nx|y", "a|b\n\t-|-\nx|y"]) {
+    setup(doc);
+    const actions = { editorView: () => view } as AppCommandActions;
+    for (const pos of [0, doc.indexOf("-|-"), doc.indexOf("x|y")]) {
+      view.dispatch({ selection: { anchor: pos } });
+      expect(canFormatTableAt(view, pos)).toBe(false);
+      expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+      expect(formatTableAt(view, pos)).toBe(false);
+    }
+    expect(view.state.doc.toString()).toBe(doc);
+    expect(renderMarkdown(doc).html).not.toContain("<table>");
+    view.destroy();
+  }
+});
+
+it(
+  "AC-C-28: 連続空白 32,000 字の表でも候補判定と整形後の再判定が二次的に遅くならない",
+  () => {
+    const spaces = " ".repeat(32_000);
+    const doc = `| a |\n| - |\n| x${spaces}y |`;
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+
+    const t0 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    const checkMs = performance.now() - t0;
+    expect(checkMs).toBeLessThan(250);
+
+    expect(formatTableAt(view, 0)).toBe(true);
+    expect(view.state.doc.toString()).toContain(`| x${spaces}y |`);
+
+    // 整形により埋め草空白が増えた直後の再判定も高速かつ無変更で終わる。
+    const t1 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(formatTableAt(view, 0)).toBe(false);
+    const recheckMs = performance.now() - t1;
+    expect(recheckMs).toBeLessThan(250);
+  },
+  15_000,
+);

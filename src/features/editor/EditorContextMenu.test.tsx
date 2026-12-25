@@ -322,4 +322,27 @@ describe("EditorContextMenu", () => {
     );
     expect(host.textContent).not.toContain("表を整形");
   });
+
+  it("AC-C-28: 表外のインデントコード・脚注定義・4 字下げ区切り行では右クリックメニューに「表を整形」を出さない", () => {
+    const cases: Array<[string, number]> = [
+      ["a|b\n-|-\n    x|y", "a|b\n-|-\n    ".length],
+      ["a|b\n-|-\n\tx|y", "a|b\n-|-\n\t".length],
+      ["a|b\n-|-\n[^1]: footnote\n\ntext[^1]", "a|b\n-|-\n".length + 2],
+      ["a|b\n    -|-\nx|y", 0],
+    ];
+    for (const [doc, pos] of cases) {
+      const view = viewWith(doc, pos, pos);
+      const host = mount(
+        <EditorContextMenu
+          target={{ ...target, selected: "", tablePos: pos }}
+          view={view}
+          onSearch={() => {}}
+          onError={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(host.textContent).not.toContain("表を整形");
+      view.destroy();
+    }
+  });
 });
