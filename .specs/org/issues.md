@@ -103,8 +103,8 @@
 ### ORG-009 エージェント間の連絡が文字化けして読めない
 - 起きた日: 2026-12-24
 - 出来事: ぐらびおぱすくん（Antigravity）からの報告が、2 回とも文字化けして届いた。v0.2.0 の点検 9 件の報告は再送が要った。v0.3.0 PR4〜PR7 の点検の報告は、issue の番号と URL しか読めなかった。中身は issue #138〜#140 で読めたので、作業は止まらなかった
-- 根本原因: 未確認。UTF-8 の本文が、Windows の既定の文字コード（cp932）として読まれたか、書かれた可能性が高い（化け方が UTF-8 と Shift_JIS の取り違えの形）
-- 対策: 調べるまでの間、日本語の長い本文は UTF-8 のファイルに書き、`--body-file` で送る。原因の切り分けは かぼんくん（Antigravity の窓口）に依頼済み
+- 根本原因: 確認済み。Antigravity 側の Windows PowerShell 5.1 は、BOM の無い UTF-8 のファイルを Get-Content（-Encoding UTF8 を付けない）で読むと、既定で cp932 として読む。下書きファイルを `--body (Get-Content file -Raw)` や、パイプから `--body-file -` に渡した時点で、二重に変換されて文字化けしていた。コンソールの文字コードは UTF-8 で、orca CLI が `--body-file <パス>` を直接読む場合は化けない。逆に、Set-Content（既定 cp932）や Out-File（既定 UTF-16LE）で書いたファイルを渡すと、置換文字になる。かぼんくんが手元で再現して確かめた
+- 対策: 日本語の本文は、BOM の無い UTF-8 でファイルに直接書き、PowerShell を通さずに `--body-file <パス>` にパスを渡す（gh も同じ）。PowerShell で書くときは `[System.IO.File]::WriteAllText(パス, 本文, [System.Text.UTF8Encoding]::new($false))` を使う。Set-Content、Out-File、-Encoding UTF8 を付けない Get-Content は使わない。かぼんくんと Antigravity の 4 人の MEMORY.md に記録済み（2026-12-25）
 - 測る数字: 文字化けして届いたエージェント間の連絡の件数（目標 0）
 - 状態: 対策中
 - 最終確認日: 2026-12-25
