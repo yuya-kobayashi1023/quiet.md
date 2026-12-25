@@ -285,8 +285,8 @@ test("AC-O-1 AC-K-3: 古い控えから「自分の変更を残す」で原稿�
   await expect(dialog.getByRole("listbox")).toBeFocused();
   await dialog.getByRole("option").filter({ hasText: "保存されなかった変更（破棄）" }).click();
   const compare = next.page.getByRole("region", { name: /と比べています$/ });
-  await expect(compare.locator(".compare-line--theirs")).toContainText("external version B");
-  await expect(compare.locator(".compare-line--mine")).toContainText(UNSAVED);
+  await expect(compare.locator(".compare-line--theirs").filter({ hasText: "external version B" })).toBeVisible();
+  await expect(compare.locator(".compare-line--mine").filter({ hasText: UNSAVED })).toBeVisible();
   await compare.getByRole("button", { name: "この版に戻す" }).click();
   await expect(compare).toHaveCount(0);
   await expect(next.editor).toContainText("external version B");
