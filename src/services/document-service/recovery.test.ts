@@ -20,6 +20,7 @@ import {
   seedRecovery,
   setFallbackDelay,
   setFallbackDiscardedRelocateError,
+  setFallbackDiscardedRelocateMode,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
 import { listHistory, readHistoryVersion } from "@/services/native-bridge/history";
@@ -1044,5 +1045,100 @@ describe("Crash recovery", () => {
     expect(recoveryState().discarded).toMatchObject([
       { path: A, content: "DO_NOT_DELETE_ON_FAIL" },
     ]);
+  });
+
+  it("AC-S-13 AC-T-7: 旧退避の削除に失敗した後に追加退避しても重複を枠に数えず別文書の退避本文を消さない", async () => {
+    const B = "/notes/b.md";
+    vi.setSystemTime(new Date(1000));
+    for (let i = 1; i <= 48; i += 1) {
+      vi.setSystemTime(new Date(i * 1000));
+      await native.setAsideBody(B, `OTHER_BODY_${i}`, null);
+    }
+    vi.setSystemTime(new Date(49_000));
+    await native.setAsideBody(A, "STASH_M_AT_49", null);
+
+    setFallbackDiscardedRelocateMode("delete-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-del-fail.md")).toBe(true);
+    const renamed = "/notes/renamed-del-fail.md";
+
+    setFallbackDiscardedRelocateMode("ok");
+    vi.setSystemTime(new Date(50_000));
+    await native.setAsideBody(renamed, "NEW_STASH_50", null);
+
+    const otherList = await listHistory(B);
+    expect(otherList.entries).toHaveLength(48);
+    const otherBodies = await Promise.all(
+      otherList.entries.map((e) => readHistoryVersion(B, e.id).then((v) => v.content)),
+    );
+    for (let i = 1; i <= 48; i += 1) {
+      expect(otherBodies).toContain(`OTHER_BODY_${i}`);
+    }
+
+    const renamedList = await listHistory(renamed);
+    const renamedBodies = (
+      await Promise.all(
+        renamedList.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(renamedBodies).toEqual(["NEW_STASH_50", "STASH_M_AT_49"]);
+
+    // 別々の退避は同時刻・同一本文でも統合されない。
+    vi.setSystemTime(new Date(60_000));
+    await native.setAsideBody(renamed, "SAME_TS_BODY", null);
+    await native.setAsideBody(renamed, "SAME_TS_BODY", null);
+    const afterSameTs = await listHistory(renamed);
+    const sameTsBodies = (
+      await Promise.all(
+        afterSameTs.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+      )
+    ).filter((c) => c === "SAME_TS_BODY");
+    expect(sameTsBodies).toHaveLength(2);
+  });
+
+  it("AC-S-13 AC-T-7: 旧退避の削除失敗後に逆向き・順向きに再 Rename しても退避本文が重複増殖しない", async () => {
+    const target = "/notes/target-case.md";
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(target, "B_AT_TARGET", null);
+    await native.setAsideBody(A, "M_FROM_A", null);
+
+    setFallbackDiscardedRelocateMode("delete-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("target-case.md")).toBe(true);
+
+    setFallbackDiscardedRelocateMode("ok");
+    expect(await service.rename("a.md")).toBe(true);
+    expect(await service.rename("target-case.md")).toBe(true);
+
+    const after = await listHistory(target);
+    const bodies = (
+      await Promise.all(
+        after.entries.map((e) => readHistoryVersion(target, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(bodies).toEqual(["B_AT_TARGET", "M_FROM_A"]);
+    expect((await listHistory(A)).entries).toEqual([]);
+  });
+
+  it("AC-S-13 AC-O-1: 退避の読取に失敗したときは部分移行せず旧パス側に全件を残す", async () => {
+    await native.setAsideBody(A, "M1_LOCKED", null);
+    await native.setAsideBody(A, "M2_READABLE", null);
+
+    setFallbackDiscardedRelocateMode("read-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-read-fail.md")).toBe(true);
+    const renamed = "/notes/renamed-read-fail.md";
+
+    expect((await listHistory(renamed)).entries).toEqual([]);
+    const oldList = await listHistory(A);
+    const oldBodies = (
+      await Promise.all(
+        oldList.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(oldBodies).toEqual(["M1_LOCKED", "M2_READABLE"]);
   });
 });
