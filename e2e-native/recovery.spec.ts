@@ -6,10 +6,11 @@
  *
  * 自動保存が先に書いてしまうと snapshot が残らないので、設定で自動保存を切ってから書く。
  */
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { DiskRevision } from "../src/domain/document/types";
 import type { QuietApp } from "../e2e/fixtures";
-import { expect, test } from "./fixtures";
+import { expect, tempDir, test } from "./fixtures";
 
 const ORIGINAL = "# Note\n\nfirst line\n";
 const UNSAVED = "unsaved after crash";
@@ -30,6 +31,36 @@ async function discardedSnapshots(appData: string): Promise<string[]> {
   const dir = path.join(appData, "recovery", "discarded");
   const names = await readdir(dir).catch(() => [] as string[]);
   return Promise.all(names.map((name) => read(path.join(dir, name))));
+}
+
+type TauriWindow = {
+  __TAURI_INTERNALS__?: {
+    invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+  };
+};
+
+/** 実アプリの Tauri IPC 境界を通して command を呼び、成功またはエラーコードを返す。 */
+async function invokeTauri<T>(
+  page: QuietApp["page"],
+  cmd: string,
+  args: Record<string, unknown>,
+): Promise<{ ok: true; value: T } | { ok: false; code: string | null }> {
+  return page.evaluate(
+    async ({ cmd: command, args: payload }) => {
+      const internals = (window as unknown as TauriWindow).__TAURI_INTERNALS__;
+      if (!internals) throw new Error("Tauri IPC is unavailable");
+      try {
+        return { ok: true as const, value: await internals.invoke<T>(command, payload) };
+      } catch (error) {
+        const code =
+          error && typeof error === "object" && "code" in error && typeof error.code === "string"
+            ? error.code
+            : null;
+        return { ok: false as const, code };
+      }
+    },
+    { cmd, args },
+  );
 }
 
 async function writeUnsavedText(app: QuietApp, appData: string): Promise<void> {
@@ -199,4 +230,139 @@ test("AC-O-1: クラッシュ後の復元を断るとファイルの内容に戻
   await next.openNote("note.md");
   await expect(next.editor).toContainText("first line");
   await expect(banner).toHaveCount(0);
+});
+
+test("AC-O-1 AC-K-3: 古い控えから「自分の変更を残す」で原稿を保存し、退避した元の外部版を変更履歴から復元できる", async ({
+  app, workspace, appData, restart,
+}) => {
+  const file = path.join(workspace, "note.md");
+  const externalB = "# Note\n\nexternal version B\n";
+  const draft = ORIGINAL + UNSAVED;
+  await writeUnsavedText(app, appData);
+
+  // 落ちている間にディスクが外部版 B へ進んだ状態で再起動する。
+  const next = await restart("crash", async () => {
+    await writeFile(file, externalB);
+  }, workspace);
+  await next.openNote("note.md");
+
+  const revResult = await invokeTauri<DiskRevision>(next.page, "document_revision", { path: file });
+  expect(revResult).toMatchObject({ ok: true });
+  const revB = (revResult as { ok: true; value: DiskRevision }).value;
+
+  const banner = next.page.getByRole("alert");
+  await expect(banner).toContainText("前回保存されなかった変更を復元しました。ファイルはその後に変更されています。");
+  await expect(next.editor).toContainText(UNSAVED);
+  await expect(next.dirtyDot).toBeVisible();
+  expect(await read(file)).toBe(externalB);
+  expect(await discardedSnapshots(appData)).toEqual([]);
+
+  // 古い控えの Ctrl+S は外部版 B を上書きせず、古い控えだと分かる競合にする。
+  await next.page.keyboard.press("Control+s");
+  await expect(banner).toContainText("ファイルには新しい版が保存されています。この復元した内容は、その版より古いものです。");
+  expect(await read(file)).toBe(externalB);
+  expect(await discardedSnapshots(appData)).toEqual([]);
+
+  // 「自分の変更を残す」は Tauri の backup_external_revision で外部版 B を退避してから原稿を保存する（G-029）。
+  await banner.getByRole("button", { name: "自分の変更を残す" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect.poll(() => read(file)).toBe(draft);
+  await expect(next.dirtyDot).toHaveCount(0);
+  await expect(next.noteRow("note.md").getByRole("img", { name: "保存に問題があります" })).toHaveCount(0);
+  await expect(next.editor).toContainText(UNSAVED);
+  await expect.poll(() => liveSnapshots(appData)).toEqual([]);
+
+  // expected（revB）を添えた外部版 B が recovery/discarded に退避されている。
+  const discarded = (await discardedSnapshots(appData)).map((s) => JSON.parse(s));
+  expect(discarded).toHaveLength(1);
+  expect(discarded[0]).toMatchObject({ content: externalB, base: revB });
+
+  // 退避した元の外部版 B を変更履歴（「保存されなかった変更（破棄）」）から比べて復元できる。
+  await next.page.keyboard.press("Control+k");
+  await next.page.keyboard.type(">変更履歴");
+  await next.page.keyboard.press("Enter");
+  const dialog = next.page.getByRole("dialog", { name: "変更履歴" });
+  await expect(dialog.getByRole("listbox")).toBeFocused();
+  await dialog.getByRole("option").filter({ hasText: "保存されなかった変更（破棄）" }).click();
+  const compare = next.page.getByRole("region", { name: /と比べています$/ });
+  await expect(compare.locator(".compare-line--theirs")).toContainText("external version B");
+  await expect(compare.locator(".compare-line--mine")).toContainText(UNSAVED);
+  await compare.getByRole("button", { name: "この版に戻す" }).click();
+  await expect(compare).toHaveCount(0);
+  await expect(next.editor).toContainText("external version B");
+  await expect(next.dirtyDot).toBeVisible();
+  await next.page.keyboard.press("Control+s");
+  await expect.poll(() => read(file)).toBe(externalB);
+  await expect(next.dirtyDot).toHaveCount(0);
+  await expect(banner).toHaveCount(0);
+});
+
+test("AC-O-1 AC-K-3: backup_external_revision と保存は版不一致・許可範囲外のパスで拒否し原本を上書きしない", async ({
+  app, workspace, appData,
+}) => {
+  const file = path.join(workspace, "note.md");
+  await app.openNote("note.md");
+  const revAResult = await invokeTauri<DiskRevision>(app.page, "document_revision", { path: file });
+  expect(revAResult).toMatchObject({ ok: true });
+  const revA = (revAResult as { ok: true; value: DiskRevision }).value;
+
+  // 1) 版不一致: ディスクが外部版 B へ進んだあとに旧版 revA で退避・保存を呼ぶと CONFLICT で拒否し、原本を上書きしない。
+  const externalB = "# Note\n\nexternal version B\n";
+  await writeFile(file, externalB);
+  await expect(app.editor).toContainText("external version B");
+
+  const conflictBackup = await invokeTauri<void>(app.page, "backup_external_revision", {
+    path: file,
+    expected: revA,
+  });
+  expect(conflictBackup).toEqual({ ok: false, code: "CONFLICT" });
+  expect(await discardedSnapshots(appData)).toEqual([]);
+  expect(await read(file)).toBe(externalB);
+
+  const conflictSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
+    input: {
+      path: file,
+      content: "stale overwrite attempt",
+      lineEnding: "lf",
+      hasBom: false,
+      expectedRevision: revA,
+      keepExternal: true,
+    },
+  });
+  expect(conflictSave).toEqual({ ok: false, code: "CONFLICT" });
+  expect(await read(file)).toBe(externalB);
+
+  // 2) 許可範囲外: Workspace 外のファイル（直接パス・親ディレクトリ経由の両方）は一致する版でも OUT_OF_SCOPE で拒否し、退避も上書きもしない。
+  const outsideDir = await tempDir("quiet-e2e-outside-");
+  try {
+    const outsideFile = path.join(outsideDir, "outside.md");
+    // ORIGINAL と同じ内容にして revA のハッシュを一致させ、ハッシュ照合ではなくスコープ検査で拒否されることを確かめる。
+    await writeFile(outsideFile, ORIGINAL);
+    const traversalPath = path.join(workspace, "..", path.basename(outsideDir), "outside.md");
+
+    for (const target of [outsideFile, traversalPath]) {
+      const outOfScopeBackup = await invokeTauri<void>(app.page, "backup_external_revision", {
+        path: target,
+        expected: revA,
+      });
+      expect(outOfScopeBackup).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
+
+      const outOfScopeSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
+        input: {
+          path: target,
+          content: "outside overwrite attempt",
+          lineEnding: "lf",
+          hasBom: false,
+          expectedRevision: revA,
+          keepExternal: true,
+        },
+      });
+      expect(outOfScopeSave).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
+    }
+
+    expect(await discardedSnapshots(appData)).toEqual([]);
+    expect(await read(outsideFile)).toBe(ORIGINAL);
+  } finally {
+    await rm(outsideDir, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
