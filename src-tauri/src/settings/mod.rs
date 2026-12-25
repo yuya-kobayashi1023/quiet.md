@@ -185,6 +185,24 @@ pub fn read_recovery(dir: &Path, doc_path: &Path) -> Option<RecoverySnapshot> {
 /// 明示的に破棄した snapshot を残しておく件数（ADR-035）。
 pub const DISCARDED_RECOVERY_LIMIT: usize = 50;
 
+/// 別窓の退避・付け替え・掃除で名前の採番が重ならないよう直列化する。
+static DISCARDED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn next_discarded_target(
+    discarded: &Path,
+    stamp: u64,
+    key: &str,
+    reserved: &[PathBuf],
+) -> PathBuf {
+    let mut target = discarded.join(format!("{stamp}-{key}.json"));
+    let mut n = 1usize;
+    while target.symlink_metadata().is_ok() || reserved.contains(&target) {
+        target = discarded.join(format!("{stamp}-{key}-{n}.json"));
+        n += 1;
+    }
+    target
+}
+
 /// ユーザーが破棄を選んだ snapshot を、消さずに `recovery/discarded/` へ退避する（ADR-035）。
 ///
 /// 復元の候補からは外れるが、本文は App Data に残る。退避に失敗したら元の snapshot を
@@ -248,8 +266,7 @@ fn store_discarded(
     doc_path: &Path,
     store: impl FnOnce(&Path, u64) -> Result<()>,
 ) -> Result<()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = DISCARDED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let discarded = dir.join("recovery").join("discarded");
     std::fs::create_dir_all(&discarded).map_err(|e| NativeError::from_io(&e, &discarded))?;
     let stem = recovery_path(dir, doc_path)
@@ -260,15 +277,76 @@ fn store_discarded(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let mut target = discarded.join(format!("{stamp}-{stem}.json"));
-    let mut n = 1;
-    while target.exists() {
-        target = discarded.join(format!("{stamp}-{stem}-{n}.json"));
-        n += 1;
-    }
+    let target = next_discarded_target(&discarded, stamp, &stem, &[]);
     store(&target, stamp)?;
     // 時計が戻った場合や同時刻の退避でも、いま残した版を掃除しない。
     prune_discarded(&discarded, DISCARDED_RECOVERY_LIMIT, &target);
+    Ok(())
+}
+
+/// Rename に追随して、`recovery/discarded/` の退避ファイルを新しいパスの鍵と
+/// `snapshot.path` へ atomic write で付け替える（#138）。
+///
+/// 不変条件: どの失敗経路でも、すでに退避された本文は消さず（旧パス側または新パス側の
+/// どちらかに必ず残り）、`to` 側の既存退避も上書きしない。
+/// まず全件を新パス側へ原子的に書き切ってから旧ファイルを消す。途中で失敗したら今回
+/// 新設した分だけを戻し、旧ファイルは 1 件も消さずにエラーを返す。
+pub fn relocate_discarded(dir: &Path, from: &Path, to: &Path) -> Result<()> {
+    relocate_discarded_with(dir, from, to, write_snapshot_at)
+}
+
+fn relocate_discarded_with(
+    dir: &Path,
+    from: &Path,
+    to: &Path,
+    mut write: impl FnMut(&Path, &RecoverySnapshot) -> Result<()>,
+) -> Result<()> {
+    let from_str = from.display().to_string();
+    let to_str = to.display().to_string();
+    if from_str == to_str {
+        return Ok(());
+    }
+
+    let _guard = DISCARDED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut entries = list_discarded(dir, from);
+    if entries.is_empty() {
+        return Ok(());
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let discarded = dir.join("recovery").join("discarded");
+    let new_key = blake3::hash(to_str.as_bytes()).to_hex();
+    let mut written: Vec<PathBuf> = Vec::with_capacity(entries.len());
+
+    for (_, stamp, snapshot) in &entries {
+        let target = next_discarded_target(&discarded, *stamp, new_key.as_str(), &written);
+        let mut updated = snapshot.clone();
+        updated.path = to_str.clone();
+        if let Err(e) = write(&target, &updated) {
+            for created in written.iter().rev() {
+                if let Err(back) = std::fs::remove_file(created) {
+                    log::warn!(
+                        "退避本文の付け替え中断後の片付けに失敗しました: {}: {}",
+                        created.display(),
+                        back.kind()
+                    );
+                }
+            }
+            return Err(e);
+        }
+        written.push(target);
+    }
+
+    for (old_file, _, _) in entries {
+        if let Err(e) = std::fs::remove_file(&old_file) {
+            log::warn!(
+                "付け替え済みの旧退避ファイルを削除できませんでした: {}: {}",
+                old_file.display(),
+                e.kind()
+            );
+        }
+    }
+
     Ok(())
 }
 
@@ -283,10 +361,17 @@ pub fn list_discarded(dir: &Path, doc_path: &Path) -> Vec<(PathBuf, u64, Recover
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let file = e.path();
+            if file.extension().and_then(|s| s.to_str()) != Some("json") {
+                return None;
+            }
             // 名前は `{時刻}-{鍵}[-連番].json`。鍵が違えば本文を読まない。
             let (stamp, rest) = file.file_stem()?.to_str()?.split_once('-')?;
             let at = stamp.parse().ok()?;
-            if !rest.starts_with(key.as_str()) {
+            let key_matches = rest == key.as_str()
+                || rest
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('-'));
+            if !key_matches {
                 return None;
             }
             let text = std::fs::read_to_string(&file).ok()?;
@@ -610,6 +695,226 @@ mod tests {
         prune_discarded(&discarded, 3, &latest);
         assert!(latest.exists());
         assert!(!discarded.join("102-k.json").exists());
+    }
+
+    #[test]
+    fn ac_s_13_relocate_discarded_moves_key_and_path_without_touching_others() {
+        let dir = temp_dir("relocate-discarded-ok");
+        let discarded = dir.join("recovery").join("discarded");
+        std::fs::create_dir_all(&discarded).unwrap();
+
+        let from = Path::new("C:/notes/a.md");
+        let to = Path::new("C:/notes/renamed.md");
+        let other = Path::new("C:/notes/other.md");
+        let base = DiskRevision {
+            modified_at: 42,
+            size: 5,
+            content_hash: "abc".into(),
+        };
+
+        let old_key = blake3::hash(from.display().to_string().as_bytes()).to_hex();
+        let new_key = blake3::hash(to.display().to_string().as_bytes()).to_hex();
+        let other_key = blake3::hash(other.display().to_string().as_bytes()).to_hex();
+
+        write_snapshot_at(
+            &discarded.join(format!("1000-{old_key}.json")),
+            &RecoverySnapshot {
+                path: from.display().to_string(),
+                content: "DRAFT_M_1".into(),
+                saved_at: 1000,
+                base: Some(base.clone()),
+            },
+        )
+        .unwrap();
+        write_snapshot_at(
+            &discarded.join(format!("2000-{old_key}.json")),
+            &RecoverySnapshot {
+                path: from.display().to_string(),
+                content: "\u{feff}EXTERNAL_CRLF\r\n".into(),
+                saved_at: 2000,
+                base: None,
+            },
+        )
+        .unwrap();
+        write_snapshot_at(
+            &discarded.join(format!("1500-{other_key}.json")),
+            &RecoverySnapshot {
+                path: other.display().to_string(),
+                content: "OTHER_DOC".into(),
+                saved_at: 1500,
+                base: None,
+            },
+        )
+        .unwrap();
+        // 同じ鍵でも壊れた JSON には触れない（消さない）。
+        let corrupt = discarded.join(format!("3000-{old_key}.json"));
+        std::fs::write(&corrupt, "{corrupt").unwrap();
+
+        relocate_discarded(&dir, from, to).unwrap();
+
+        assert!(list_discarded(&dir, from).is_empty());
+        assert!(!discarded.join(format!("1000-{old_key}.json")).exists());
+        assert!(!discarded.join(format!("2000-{old_key}.json")).exists());
+        assert!(corrupt.exists());
+
+        let mut moved = list_discarded(&dir, to);
+        moved.sort_by_key(|(_, at, _)| *at);
+        assert_eq!(moved.len(), 2);
+        assert_eq!(moved[0].0, discarded.join(format!("1000-{new_key}.json")));
+        assert_eq!(moved[0].1, 1000);
+        assert_eq!(moved[0].2.path, to.display().to_string());
+        assert_eq!(moved[0].2.content, "DRAFT_M_1");
+        assert_eq!(moved[0].2.saved_at, 1000);
+        assert_eq!(moved[0].2.base, Some(base));
+
+        assert_eq!(moved[1].0, discarded.join(format!("2000-{new_key}.json")));
+        assert_eq!(moved[1].1, 2000);
+        assert_eq!(moved[1].2.path, to.display().to_string());
+        assert_eq!(moved[1].2.content, "\u{feff}EXTERNAL_CRLF\r\n");
+
+        let others = list_discarded(&dir, other);
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].2.content, "OTHER_DOC");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ac_s_13_relocate_discarded_handles_same_timestamp_collision_and_case_rename() {
+        let dir = temp_dir("relocate-discarded-collision");
+        let discarded = dir.join("recovery").join("discarded");
+        std::fs::create_dir_all(&discarded).unwrap();
+
+        let from = Path::new("C:/notes/a.md");
+        let to = Path::new("C:/notes/A.md");
+        let old_key = blake3::hash(from.display().to_string().as_bytes()).to_hex();
+        let new_key = blake3::hash(to.display().to_string().as_bytes()).to_hex();
+
+        // 移動先に同一タイムスタンプの退避が既にある状態。
+        let existing_target = discarded.join(format!("1000-{new_key}.json"));
+        write_snapshot_at(
+            &existing_target,
+            &RecoverySnapshot {
+                path: to.display().to_string(),
+                content: "EXISTING_AT_TO".into(),
+                saved_at: 1000,
+                base: None,
+            },
+        )
+        .unwrap();
+        write_snapshot_at(
+            &discarded.join(format!("1000-{old_key}.json")),
+            &RecoverySnapshot {
+                path: from.display().to_string(),
+                content: "MOVED_FROM_A".into(),
+                saved_at: 1000,
+                base: None,
+            },
+        )
+        .unwrap();
+
+        // 同一パス文字列は no-op。
+        relocate_discarded(&dir, from, from).unwrap();
+        assert_eq!(list_discarded(&dir, from).len(), 1);
+
+        // 大小文字のみの Rename でも鍵と path を付け替え、既存の同名退避を上書きしない。
+        relocate_discarded(&dir, from, to).unwrap();
+
+        assert!(list_discarded(&dir, from).is_empty());
+        let mut after: Vec<String> = list_discarded(&dir, to)
+            .into_iter()
+            .map(|(_, _, s)| s.content)
+            .collect();
+        after.sort();
+        assert_eq!(after, vec!["EXISTING_AT_TO", "MOVED_FROM_A"]);
+        assert!(existing_target.exists());
+        assert!(discarded.join(format!("1000-{new_key}-1.json")).exists());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ac_s_13_relocate_discarded_partial_failure_keeps_all_old_files_and_cleans_new() {
+        let dir = temp_dir("relocate-discarded-partial-fail");
+        let discarded = dir.join("recovery").join("discarded");
+        std::fs::create_dir_all(&discarded).unwrap();
+
+        let from = Path::new("C:/notes/a.md");
+        let to = Path::new("C:/notes/b.md");
+        let old_key = blake3::hash(from.display().to_string().as_bytes()).to_hex();
+        let new_key = blake3::hash(to.display().to_string().as_bytes()).to_hex();
+
+        write_snapshot_at(
+            &discarded.join(format!("1000-{old_key}.json")),
+            &RecoverySnapshot {
+                path: from.display().to_string(),
+                content: "OLD_1".into(),
+                saved_at: 1000,
+                base: None,
+            },
+        )
+        .unwrap();
+        write_snapshot_at(
+            &discarded.join(format!("2000-{old_key}.json")),
+            &RecoverySnapshot {
+                path: from.display().to_string(),
+                content: "OLD_2".into(),
+                saved_at: 2000,
+                base: None,
+            },
+        )
+        .unwrap();
+        // 移動先の既存退避はロールバックで消してはならない。
+        write_snapshot_at(
+            &discarded.join(format!("1000-{new_key}.json")),
+            &RecoverySnapshot {
+                path: to.display().to_string(),
+                content: "EXISTING_B".into(),
+                saved_at: 1000,
+                base: None,
+            },
+        )
+        .unwrap();
+
+        // 1 件目で失敗しても旧ファイルは全て残る。
+        let first_fail = relocate_discarded_with(&dir, from, to, |_, _| {
+            Err(NativeError::IoError {
+                message: "injected failure on 1st".into(),
+            })
+        });
+        assert!(first_fail.is_err());
+        assert_eq!(list_discarded(&dir, from).len(), 2);
+        assert_eq!(list_discarded(&dir, to).len(), 1);
+
+        // 2 件目で部分失敗: 1 件目の新設分は戻し、旧ファイル 2 件と既存 B はすべて無傷で残る。
+        let mut calls = 0usize;
+        let partial_fail = relocate_discarded_with(&dir, from, to, |path, snapshot| {
+            calls += 1;
+            if calls == 1 {
+                write_snapshot_at(path, snapshot)
+            } else {
+                Err(NativeError::IoError {
+                    message: "injected failure on 2nd".into(),
+                })
+            }
+        });
+        assert!(partial_fail.is_err());
+
+        let mut old_contents: Vec<String> = list_discarded(&dir, from)
+            .into_iter()
+            .map(|(_, _, s)| s.content)
+            .collect();
+        old_contents.sort();
+        assert_eq!(old_contents, vec!["OLD_1", "OLD_2"]);
+
+        let target_contents: Vec<String> = list_discarded(&dir, to)
+            .into_iter()
+            .map(|(_, _, s)| s.content)
+            .collect();
+        assert_eq!(target_contents, vec!["EXISTING_B"]);
+        assert!(!discarded.join(format!("1000-{new_key}-1.json")).exists());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

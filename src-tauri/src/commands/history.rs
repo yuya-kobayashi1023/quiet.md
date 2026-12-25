@@ -389,4 +389,63 @@ mod tests {
         ));
         assert_eq!(std::fs::read_to_string(&f.doc).unwrap(), "外で変わった");
     }
+
+    /// AC-S-13 / AC-T-7: Rename 後も set_aside_body / discard_recovery / backup_external_revision で
+    /// 退避した本文が新パスの変更履歴一覧から取得でき、旧パスの一覧からは外れる（#138）。
+    #[test]
+    fn ac_s_13_ac_t_7_rename_keeps_discarded_stashes_readable_via_history() {
+        let f = Fixture::new("rename-discarded");
+        settings::set_aside_body(&f.app_data, &f.doc, "退避原稿 M".into(), None).unwrap();
+        settings::write_recovery(
+            &f.app_data,
+            &settings::RecoverySnapshot {
+                path: f.doc.display().to_string(),
+                content: "破棄した控え".into(),
+                saved_at: T0,
+                base: None,
+            },
+        )
+        .unwrap();
+        settings::discard_recovery(&f.app_data, &f.doc).unwrap();
+        std::fs::write(&f.doc, "\u{feff}外部版\r\n").unwrap();
+        let ext_rev = filesystem::current_revision(&f.doc).unwrap();
+        settings::backup_external_revision(&f.app_data, &f.doc, ext_rev).unwrap();
+
+        assert_eq!(f.list().entries.len(), 3);
+
+        let renamed = crate::commands::document::rename_document_in(
+            &f.state,
+            Some(&f.app_data),
+            &f.doc.display().to_string(),
+            "renamed-history.md".into(),
+        )
+        .unwrap();
+        let to = PathBuf::from(&renamed.path);
+        f.state.allow_file(&to);
+
+        assert!(list(&f.state, &f.app_data, &f.doc).entries.is_empty());
+
+        let after = list(&f.state, &f.app_data, &to);
+        assert_eq!(after.entries.len(), 3);
+        let mut contents: Vec<String> = after
+            .entries
+            .iter()
+            .map(|e| {
+                assert_eq!(e.trigger, EntryTrigger::Discarded(DiscardedTag::Discarded));
+                read(&f.state, &f.app_data, &to, &e.id).unwrap().content
+            })
+            .collect();
+        contents.sort();
+        assert_eq!(contents, vec!["外部版\n", "破棄した控え", "退避原稿 M"]);
+
+        // 外部版退避の BOM・CRLF 属性も保たれる。
+        let ext_entry = after
+            .entries
+            .iter()
+            .find(|e| read(&f.state, &f.app_data, &to, &e.id).unwrap().content == "外部版\n")
+            .unwrap();
+        let ext_read = read(&f.state, &f.app_data, &to, &ext_entry.id).unwrap();
+        assert_eq!(ext_read.has_bom, Some(true));
+        assert_eq!(ext_read.line_ending, Some(LineEnding::Crlf));
+    }
 }
