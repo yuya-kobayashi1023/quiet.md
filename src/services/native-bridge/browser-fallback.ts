@@ -204,7 +204,72 @@ function snapshot(root = currentRoot) {
 /** Crash recovery の snapshot（U-014）。Rust 側の App Data の代わり。 */
 const recovery = new Map<string, RecoverySnapshot>();
 /** 破棄を選んで退避した snapshot（ADR-035）。 */
-const discardedRecovery: RecoverySnapshot[] = [];
+const DISCARDED_RECOVERY_LIMIT = 50;
+interface FallbackDiscardedRecord {
+  stashId: string;
+  relocationGen: number;
+  snapshot: RecoverySnapshot;
+}
+let discardedSeq = 0;
+const discardedRecovery: FallbackDiscardedRecord[] = [];
+
+function nextFallbackStashId(): string {
+  discardedSeq += 1;
+  return `stash-${String(discardedSeq).padStart(6, "0")}`;
+}
+
+function pushDiscarded(snapshot: RecoverySnapshot): void {
+  const newest: FallbackDiscardedRecord = {
+    stashId: nextFallbackStashId(),
+    relocationGen: 0,
+    snapshot,
+  };
+  discardedRecovery.push(newest);
+  pruneFallbackDiscarded(newest);
+}
+
+/** 同一 stashId の重複コピーを掃除前に片付け、論理件数で 50 件上限を判定する（Rust の prune_discarded と同じ不変条件）。 */
+function pruneFallbackDiscarded(newest: FallbackDiscardedRecord): void {
+  const groups = new Map<string, FallbackDiscardedRecord[]>();
+  for (const item of discardedRecovery) {
+    const list = groups.get(item.stashId) ?? [];
+    list.push(item);
+    groups.set(item.stashId, list);
+  }
+
+  const canonicals: FallbackDiscardedRecord[] = [];
+  const toRemove = new Set<FallbackDiscardedRecord>();
+  for (const list of groups.values()) {
+    list.sort(
+      (a, b) =>
+        Number(b === newest) - Number(a === newest) ||
+        b.relocationGen - a.relocationGen,
+    );
+    canonicals.push(list[0]!);
+    for (let i = 1; i < list.length; i += 1) {
+      toRemove.add(list[i]!);
+    }
+  }
+
+  if (canonicals.length > DISCARDED_RECOVERY_LIMIT) {
+    canonicals.sort(
+      (a, b) =>
+        Number(a === newest) - Number(b === newest) ||
+        a.snapshot.savedAt - b.snapshot.savedAt ||
+        (a.stashId < b.stashId ? -1 : a.stashId > b.stashId ? 1 : 0),
+    );
+    const excess = canonicals.length - DISCARDED_RECOVERY_LIMIT;
+    for (let i = 0; i < excess; i += 1) {
+      toRemove.add(canonicals[i]!);
+    }
+  }
+
+  if (toRemove.size > 0) {
+    for (let i = discardedRecovery.length - 1; i >= 0; i -= 1) {
+      if (toRemove.has(discardedRecovery[i]!)) discardedRecovery.splice(i, 1);
+    }
+  }
+}
 
 interface FakeVersion extends Partial<HistoryContent> {
   id: string;
@@ -219,11 +284,25 @@ let restoreKeepError = false;
 
 /** 版と、破棄した本文の退避（Rust の list と同じく 1 つの一覧にする）。 */
 function historyOf(path: string): FakeVersion[] {
+  // 同一文書内に同じ stashId の重複がある場合は最新世代の 1 件だけ返す（Rust の list_discarded と同じ）。
+  const bestById = new Map<string, FallbackDiscardedRecord>();
+  for (const record of discardedRecovery) {
+    if (record.snapshot.path !== path) continue;
+    const prev = bestById.get(record.stashId);
+    if (!prev || record.relocationGen >= prev.relocationGen) {
+      bestById.set(record.stashId, record);
+    }
+  }
   return [
     ...(history.get(path) ?? []),
-    ...discardedRecovery
-      .map((s, i): FakeVersion => ({ id: `discarded-${i}`, at: s.savedAt, trigger: "discarded", content: s.content }))
-      .filter((_, i) => discardedRecovery[i]?.path === path),
+    ...[...bestById.values()].map(
+      (record): FakeVersion => ({
+        id: `discarded-${record.stashId}`,
+        at: record.snapshot.savedAt,
+        trigger: "discarded",
+        content: record.snapshot.content,
+      }),
+    ),
   ];
 }
 
@@ -247,7 +326,7 @@ export function seedRecovery(path: string, content: string, base?: DiskRevision)
 
 /** テスト用。いま残っている snapshot と、破棄して退避したもの。 */
 export function recoveryState(): { live: RecoverySnapshot[]; discarded: RecoverySnapshot[] } {
-  return { live: [...recovery.values()], discarded: [...discardedRecovery] };
+  return { live: [...recovery.values()], discarded: discardedRecovery.map((d) => d.snapshot) };
 }
 
 /** テスト用。IO が飛んでいる最中の状態を作るための遅延。 */
@@ -263,6 +342,9 @@ let saveError: NativeErrorCode | null = null;
 let readError: NativeErrorCode | null = null;
 /** テスト用。復元スナップショット書き込み失敗を模す。 */
 let recoveryWriteError: NativeErrorCode | null = null;
+/** テスト用。Rename 時の recovery/discarded 付け替え失敗を模す（#138）。 */
+export type FallbackDiscardedRelocateMode = "ok" | "fail" | "delete-fail" | "read-fail";
+let discardedRelocateMode: FallbackDiscardedRelocateMode = "ok";
 
 export function setFallbackSaveError(code: NativeErrorCode | null): void {
   saveError = code;
@@ -274,6 +356,14 @@ export function setFallbackReadError(code: NativeErrorCode | null): void {
 
 export function setFallbackRecoveryWriteError(code: NativeErrorCode | null): void {
   recoveryWriteError = code;
+}
+
+export function setFallbackDiscardedRelocateError(fail: boolean): void {
+  discardedRelocateMode = fail ? "fail" : "ok";
+}
+
+export function setFallbackDiscardedRelocateMode(mode: FallbackDiscardedRelocateMode): void {
+  discardedRelocateMode = mode;
 }
 
 /** テスト用。競合の解消で履歴に残した外部の版（ADR-038 §3）。本番では Rust の history/ に書く。 */
@@ -529,6 +619,84 @@ export async function browserFallback<T>(
       }
       files.delete(from);
       files.set(to, file);
+      if (to !== from) {
+        const oldHistory = history.get(from);
+        if (oldHistory) {
+          const existing = history.get(to) ?? [];
+          history.set(
+            to,
+            existing.length === 0
+              ? oldHistory
+              : [...existing, ...oldHistory.map((v, i) => ({ ...v, id: `version-${existing.length + i}` }))],
+          );
+          history.delete(from);
+        }
+        if (discardedRelocateMode === "ok" || discardedRelocateMode === "delete-fail") {
+          const fromEntries = discardedRecovery.filter((item) => item.snapshot.path === from);
+          if (fromEntries.length > 0) {
+            const toMaxGenById = new Map<string, number>();
+            for (const item of discardedRecovery) {
+              if (item.snapshot.path !== to) continue;
+              const prev = toMaxGenById.get(item.stashId);
+              if (prev === undefined || item.relocationGen > prev) {
+                toMaxGenById.set(item.stashId, item.relocationGen);
+              }
+            }
+
+            const fromGroups = new Map<string, FallbackDiscardedRecord[]>();
+            for (const item of fromEntries) {
+              const list = fromGroups.get(item.stashId) ?? [];
+              list.push(item);
+              fromGroups.set(item.stashId, list);
+            }
+
+            const toAdd: FallbackDiscardedRecord[] = [];
+            const toRemove = new Set<FallbackDiscardedRecord>();
+
+            for (const [stashId, group] of fromGroups) {
+              const rep = group.reduce((best, cur) =>
+                cur.relocationGen >= best.relocationGen ? cur : best,
+              );
+              for (const old of group) toRemove.add(old);
+
+              const maxToGen = toMaxGenById.get(stashId);
+              if (maxToGen !== undefined && maxToGen > rep.relocationGen) {
+                for (const item of discardedRecovery) {
+                  if (
+                    item.snapshot.path === to &&
+                    item.stashId === stashId &&
+                    item.relocationGen < maxToGen
+                  ) {
+                    toRemove.add(item);
+                  }
+                }
+                continue;
+              }
+              if (maxToGen !== undefined) {
+                for (const item of discardedRecovery) {
+                  if (item.snapshot.path === to && item.stashId === stashId) {
+                    toRemove.add(item);
+                  }
+                }
+              }
+
+              toAdd.push({
+                stashId,
+                relocationGen: Math.max(rep.relocationGen, maxToGen ?? 0) + 1,
+                snapshot: { ...rep.snapshot, path: to },
+              });
+            }
+
+            discardedRecovery.push(...toAdd);
+            if (discardedRelocateMode === "ok") {
+              for (let i = discardedRecovery.length - 1; i >= 0; i -= 1) {
+                if (toRemove.has(discardedRecovery[i]!)) discardedRecovery.splice(i, 1);
+              }
+            }
+          }
+        }
+        // "fail" / "read-fail" は部分移行せず旧退避を全件そのまま残す。
+      }
       const dot = toFilename.lastIndexOf(".");
       const prefix = `${currentRoot}/`;
       return {
@@ -607,14 +775,14 @@ export async function browserFallback<T>(
       const base = arg("expected") as DiskRevision;
       if (revisionOf(file).contentHash !== base.contentHash) throw new NativeError("CONFLICT", { path });
       if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
-      discardedRecovery.push({ path, content: file.content, savedAt: Date.now(), base });
+      pushDiscarded({ path, content: file.content, savedAt: Date.now(), base });
       return undefined as T;
     }
 
     case "set_aside_body": {
       const path = arg("path") as string;
       if (recoveryWriteError) throw new NativeError(recoveryWriteError, { path });
-      discardedRecovery.push({
+      pushDiscarded({
         path,
         content: arg("content") as string,
         savedAt: Date.now(),
@@ -627,7 +795,7 @@ export async function browserFallback<T>(
       const path = arg("path") as string;
       const entries = historyOf(path)
         .map(({ id, at, trigger, content }) => ({ id, at, trigger, size: new TextEncoder().encode(content).length }))
-        .sort((a, b) => b.at - a.at);
+        .sort((a, b) => b.at - a.at || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0));
       return { entries, incomplete: historyIncomplete } as T;
     }
 
@@ -660,7 +828,7 @@ export async function browserFallback<T>(
     case "discard_recovery_snapshot": {
       const path = arg("path") as string;
       const snapshot = recovery.get(path);
-      if (snapshot) discardedRecovery.push(snapshot);
+      if (snapshot) pushDiscarded(snapshot);
       recovery.delete(path);
       return undefined as T;
     }
@@ -714,11 +882,13 @@ export function resetFallback(): void {
   appSettings = null;
   recovery.clear();
   discardedRecovery.length = 0;
+  discardedSeq = 0;
   history.clear();
   setHistoryFailure({});
   saveError = null;
   readError = null;
   recoveryWriteError = null;
+  discardedRelocateMode = "ok";
   externalKeepError = null;
   keptExternals.length = 0;
   revealedCalls.length = 0;

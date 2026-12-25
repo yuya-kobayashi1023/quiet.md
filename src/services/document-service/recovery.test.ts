@@ -16,10 +16,14 @@ import {
   externalWrite,
   recoveryState,
   resetFallback,
+  seedHistory,
   seedRecovery,
   setFallbackDelay,
+  setFallbackDiscardedRelocateError,
+  setFallbackDiscardedRelocateMode,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
+import { listHistory, readHistoryVersion } from "@/services/native-bridge/history";
 
 /** Crash recovery の snapshot 間隔（index.ts の RECOVERY_INTERVAL）。 */
 const RECOVERY_INTERVAL = 4000;
@@ -962,5 +966,237 @@ describe("Crash recovery", () => {
     expect(await service.close(failed)).toBe(true);
     expect(live()).toBeUndefined();
     expect(discarded()).toEqual(["失いたくない"]);
+  });
+
+  it("AC-S-13 AC-T-7: Rename 後も recovery/discarded の退避本文と変更履歴が新パスの一覧から取り出せる", async () => {
+    const B = "/notes/b.md";
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    service.edit("DRAFT_M_BEFORE_RELOAD");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+
+    // 外部変更で競合を起こし、「ディスクから再読込」で原稿 M を recovery/discarded へ退避する。
+    externalWrite(A, "# External\n");
+    await service.save();
+    expect(service.session?.saveState).toBe("conflict");
+    await service.reloadFromDisk();
+    expect(service.session?.saveState).toBe("clean");
+
+    seedHistory(A, { at: Date.now() - 1000, trigger: "save", content: "# Saved A\n" });
+    await native.setAsideBody(B, "OTHER_NOTE_STASH", null);
+
+    const before = await listHistory(A);
+    expect(before.entries.some((e) => e.trigger === "discarded")).toBe(true);
+
+    expect(await service.rename("renamed-history.md")).toBe(true);
+    const renamed = "/notes/renamed-history.md";
+    expect(service.session?.path).toBe(renamed);
+
+    const after = await listHistory(renamed);
+    const discardedEntry = after.entries.find((e) => e.trigger === "discarded");
+    expect(discardedEntry).toBeDefined();
+    expect((await readHistoryVersion(renamed, discardedEntry!.id)).content).toBe(
+      "DRAFT_M_BEFORE_RELOAD",
+    );
+    const savedEntry = after.entries.find((e) => e.trigger === "save");
+    expect(savedEntry).toBeDefined();
+    expect((await readHistoryVersion(renamed, savedEntry!.id)).content).toBe("# Saved A\n");
+
+    // 旧パス側には残らず、他文書の退避には触れない。
+    expect((await listHistory(A)).entries).toEqual([]);
+    const other = await listHistory(B);
+    expect(other.entries).toHaveLength(1);
+    expect((await readHistoryVersion(B, other.entries[0]!.id)).content).toBe("OTHER_NOTE_STASH");
+  });
+
+  it("AC-S-13 AC-T-7: Rename 先に既存の退避本文があっても上書きせず両方残る", async () => {
+    const renamed = "/notes/renamed-collision.md";
+    await native.setAsideBody(renamed, "PREVIOUS_STASH_AT_TARGET", null);
+    await native.setAsideBody(A, "MOVED_STASH_FROM_A", null);
+
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-collision.md")).toBe(true);
+
+    const after = await listHistory(renamed);
+    const bodies = await Promise.all(
+      after.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+    );
+    expect(bodies.sort()).toEqual(["MOVED_STASH_FROM_A", "PREVIOUS_STASH_AT_TARGET"]);
+    expect((await listHistory(A)).entries).toEqual([]);
+  });
+
+  it("AC-S-13 AC-O-1: Rename で退避本文の付け替えに失敗しても旧退避を消さずに残す", async () => {
+    await native.setAsideBody(A, "DO_NOT_DELETE_ON_FAIL", null);
+    setFallbackDiscardedRelocateError(true);
+
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-fail.md")).toBe(true);
+    expect(service.session?.path).toBe("/notes/renamed-fail.md");
+
+    // 付け替えに失敗しても旧パス側の退避本文は消さずに残る。
+    const oldEntries = await listHistory(A);
+    expect(oldEntries.entries).toHaveLength(1);
+    expect((await readHistoryVersion(A, oldEntries.entries[0]!.id)).content).toBe(
+      "DO_NOT_DELETE_ON_FAIL",
+    );
+    expect(recoveryState().discarded).toMatchObject([
+      { path: A, content: "DO_NOT_DELETE_ON_FAIL" },
+    ]);
+  });
+
+  it("AC-S-13 AC-T-7: 旧退避の削除に失敗した後に追加退避しても重複を枠に数えず別文書の退避本文を消さない", async () => {
+    const B = "/notes/b.md";
+    vi.setSystemTime(new Date(1000));
+    for (let i = 1; i <= 48; i += 1) {
+      vi.setSystemTime(new Date(i * 1000));
+      await native.setAsideBody(B, `OTHER_BODY_${i}`, null);
+    }
+    vi.setSystemTime(new Date(49_000));
+    await native.setAsideBody(A, "STASH_M_AT_49", null);
+
+    setFallbackDiscardedRelocateMode("delete-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-del-fail.md")).toBe(true);
+    const renamed = "/notes/renamed-del-fail.md";
+
+    setFallbackDiscardedRelocateMode("ok");
+    vi.setSystemTime(new Date(50_000));
+    await native.setAsideBody(renamed, "NEW_STASH_50", null);
+
+    const otherList = await listHistory(B);
+    expect(otherList.entries).toHaveLength(48);
+    const otherBodies = await Promise.all(
+      otherList.entries.map((e) => readHistoryVersion(B, e.id).then((v) => v.content)),
+    );
+    for (let i = 1; i <= 48; i += 1) {
+      expect(otherBodies).toContain(`OTHER_BODY_${i}`);
+    }
+
+    const renamedList = await listHistory(renamed);
+    const renamedBodies = (
+      await Promise.all(
+        renamedList.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(renamedBodies).toEqual(["NEW_STASH_50", "STASH_M_AT_49"]);
+
+    // 別々の退避は同時刻・同一本文でも統合されない。
+    vi.setSystemTime(new Date(60_000));
+    await native.setAsideBody(renamed, "SAME_TS_BODY", null);
+    await native.setAsideBody(renamed, "SAME_TS_BODY", null);
+    const afterSameTs = await listHistory(renamed);
+    const sameTsBodies = (
+      await Promise.all(
+        afterSameTs.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+      )
+    ).filter((c) => c === "SAME_TS_BODY");
+    expect(sameTsBodies).toHaveLength(2);
+  });
+
+  it("AC-S-13 AC-T-7: 旧退避の削除失敗後に逆向き・順向きに再 Rename しても退避本文が重複増殖しない", async () => {
+    const target = "/notes/target-case.md";
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(target, "B_AT_TARGET", null);
+    await native.setAsideBody(A, "M_FROM_A", null);
+
+    setFallbackDiscardedRelocateMode("delete-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("target-case.md")).toBe(true);
+
+    setFallbackDiscardedRelocateMode("ok");
+    expect(await service.rename("a.md")).toBe(true);
+    expect(await service.rename("target-case.md")).toBe(true);
+
+    const after = await listHistory(target);
+    const bodies = (
+      await Promise.all(
+        after.entries.map((e) => readHistoryVersion(target, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(bodies).toEqual(["B_AT_TARGET", "M_FROM_A"]);
+    expect((await listHistory(A)).entries).toEqual([]);
+  });
+
+  it("AC-S-13 AC-O-1: 退避の読取に失敗したときは部分移行せず旧パス側に全件を残す", async () => {
+    await native.setAsideBody(A, "M1_LOCKED", null);
+    await native.setAsideBody(A, "M2_READABLE", null);
+
+    setFallbackDiscardedRelocateMode("read-fail");
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-read-fail.md")).toBe(true);
+    const renamed = "/notes/renamed-read-fail.md";
+
+    expect((await listHistory(renamed)).entries).toEqual([]);
+    const oldList = await listHistory(A);
+    const oldBodies = (
+      await Promise.all(
+        oldList.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(oldBodies).toEqual(["M1_LOCKED", "M2_READABLE"]);
+  });
+
+  it("AC-S-13 AC-T-7: 一覧取得と読出しの間に別文書を Rename しても退避履歴 ID が別の本文を返さない", async () => {
+    const B = "/notes/b.md";
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(A, "M_DOC_A", null);
+    vi.setSystemTime(new Date(2000));
+    await native.setAsideBody(B, "X_DOC_B", null);
+    vi.setSystemTime(new Date(3000));
+    await native.setAsideBody(B, "Y_DOC_B", null);
+
+    const beforeB = await listHistory(B);
+    expect(beforeB.entries).toHaveLength(2);
+    const xEntry = beforeB.entries.find((e) => e.at === 2000);
+    const yEntry = beforeB.entries.find((e) => e.at === 3000);
+    expect(xEntry).toBeDefined();
+    expect(yEntry).toBeDefined();
+    expect((await readHistoryVersion(B, xEntry!.id)).content).toBe("X_DOC_B");
+    expect((await readHistoryVersion(B, yEntry!.id)).content).toBe("Y_DOC_B");
+
+    // 別文書 A を Rename しても、取得済み履歴 ID で B の X / Y が取り違えられない。
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("a-renamed.md")).toBe(true);
+
+    expect((await readHistoryVersion(B, xEntry!.id)).content).toBe("X_DOC_B");
+    expect((await readHistoryVersion(B, yEntry!.id)).content).toBe("Y_DOC_B");
+  });
+
+  it("AC-S-13 AC-T-7: 旧ファイル名の再利用（a→b, c→a）後の退避と掃除でも別退避を誤削除しない", async () => {
+    const C = "/notes/c.md";
+    const service = new DocumentService();
+    externalWrite(C, "# C\n");
+    vi.setSystemTime(new Date(49_000));
+    await native.setAsideBody(A, "STASH_M_AT_A", null);
+    await native.setAsideBody(C, "STASH_X_AT_C", null);
+
+    // a.md -> b-relocated.md, c.md -> a.md の順で旧ファイル名を再利用する。
+    await service.open(A);
+    expect(await service.rename("b-relocated.md")).toBe(true);
+    await service.open(C);
+    expect(await service.rename("a.md")).toBe(true);
+
+    const bRelocated = "/notes/b-relocated.md";
+    vi.setSystemTime(new Date(50_000));
+    await native.setAsideBody(bRelocated, "STASH_N_AT_B", null);
+
+    const aList = await listHistory(A);
+    expect(aList.entries).toHaveLength(1);
+    expect((await readHistoryVersion(A, aList.entries[0]!.id)).content).toBe("STASH_X_AT_C");
+
+    const bList = await listHistory(bRelocated);
+    const bBodies = (
+      await Promise.all(
+        bList.entries.map((e) => readHistoryVersion(bRelocated, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(bBodies).toEqual(["STASH_M_AT_A", "STASH_N_AT_B"]);
   });
 });

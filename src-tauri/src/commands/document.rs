@@ -660,9 +660,13 @@ mod tests {
             fx.save(&note, "saved");
             fx.tick(1000);
 
-            let renamed = rename_document(
-                fx.state.clone(),
-                note.display().to_string(),
+            let app_data = fx.history_root.parent().unwrap().to_path_buf();
+            settings::set_aside_body(&app_data, &note, "退避した原稿 M".into(), None).unwrap();
+
+            let renamed = rename_document_in(
+                &fx.state,
+                Some(&app_data),
+                &note.display().to_string(),
                 "new.md".into(),
             )
             .unwrap();
@@ -680,6 +684,11 @@ mod tests {
                 history::owner_of(&history::document_dir(&fx.history_root, &to)).unwrap(),
                 to
             );
+            assert!(settings::list_discarded(&app_data, &note).is_empty());
+            let moved_discarded = settings::list_discarded(&app_data, &to);
+            assert_eq!(moved_discarded.len(), 1);
+            assert_eq!(moved_discarded[0].2.path, to.display().to_string());
+            assert_eq!(moved_discarded[0].2.content, "退避した原稿 M");
         }
 
         /// AC-S-3: Archive の前に最後に保存した内容を残す。Archive はファイルを動かさないので鍵は変わらない。
@@ -761,7 +770,7 @@ mod tests {
         std::fs::write(&y, b"B").unwrap();
         std::fs::remove_file(&x).unwrap();
 
-        rename_document(state.clone(), y.display().to_string(), "x.md".into()).unwrap();
+        rename_document_in(&state, None, &y.display().to_string(), "x.md".into()).unwrap();
         std::fs::write(&x, b"A").unwrap();
         let events = notify_modified(&state, &x);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -996,11 +1005,28 @@ pub struct RenameResult {
 /// Rename。Title UI の編集もここを通る（U-006 / U-020）。
 #[tauri::command]
 pub fn rename_document(
+    app: AppHandle,
     state: WindowState,
     from: String,
     to_filename: String,
 ) -> Result<RenameResult> {
-    let from = paths::canonicalize(Path::new(&from))?;
+    let app_data = match app_data_dir(&app) {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            log::warn!("App Data の場所が分からないので退避本文を付け替えられません: {e}");
+            None
+        }
+    };
+    rename_document_in(&state, app_data.as_deref(), &from, to_filename)
+}
+
+pub(crate) fn rename_document_in(
+    state: &WindowState,
+    app_data: Option<&Path>,
+    from: &str,
+    to_filename: String,
+) -> Result<RenameResult> {
+    let from = paths::canonicalize(Path::new(from))?;
     state.ensure_allowed(&from)?;
     paths::validate_filename(&to_filename)?;
 
@@ -1025,6 +1051,15 @@ pub fn rename_document(
     // 移動先に以前あったファイルの記録を残すと、その内容へ戻す外部変更を自己保存と誤認する（#78）。
     state.self_writes.forget(&to);
     state.history.relocate(&from, &to);
+    if let Some(app_data) = app_data {
+        if let Err(e) = settings::relocate_discarded(app_data, &from, &to) {
+            log::warn!(
+                "退避した本文を新しいパスへ付け替えられませんでした（旧い退避は残します）: {} -> {}: {e}",
+                from.display(),
+                to.display()
+            );
+        }
+    }
 
     let root = state.root();
     let relative_path = match &root {
