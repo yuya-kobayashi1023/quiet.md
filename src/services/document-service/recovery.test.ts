@@ -1141,4 +1141,62 @@ describe("Crash recovery", () => {
     ).sort();
     expect(oldBodies).toEqual(["M1_LOCKED", "M2_READABLE"]);
   });
+
+  it("AC-S-13 AC-T-7: 一覧取得と読出しの間に別文書を Rename しても退避履歴 ID が別の本文を返さない", async () => {
+    const B = "/notes/b.md";
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(A, "M_DOC_A", null);
+    vi.setSystemTime(new Date(2000));
+    await native.setAsideBody(B, "X_DOC_B", null);
+    vi.setSystemTime(new Date(3000));
+    await native.setAsideBody(B, "Y_DOC_B", null);
+
+    const beforeB = await listHistory(B);
+    expect(beforeB.entries).toHaveLength(2);
+    const xEntry = beforeB.entries.find((e) => e.at === 2000);
+    const yEntry = beforeB.entries.find((e) => e.at === 3000);
+    expect(xEntry).toBeDefined();
+    expect(yEntry).toBeDefined();
+    expect((await readHistoryVersion(B, xEntry!.id)).content).toBe("X_DOC_B");
+    expect((await readHistoryVersion(B, yEntry!.id)).content).toBe("Y_DOC_B");
+
+    // 別文書 A を Rename しても、取得済み履歴 ID で B の X / Y が取り違えられない。
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("a-renamed.md")).toBe(true);
+
+    expect((await readHistoryVersion(B, xEntry!.id)).content).toBe("X_DOC_B");
+    expect((await readHistoryVersion(B, yEntry!.id)).content).toBe("Y_DOC_B");
+  });
+
+  it("AC-S-13 AC-T-7: 旧ファイル名の再利用（a→b, c→a）後の退避と掃除でも別退避を誤削除しない", async () => {
+    const C = "/notes/c.md";
+    const service = new DocumentService();
+    externalWrite(C, "# C\n");
+    vi.setSystemTime(new Date(49_000));
+    await native.setAsideBody(A, "STASH_M_AT_A", null);
+    await native.setAsideBody(C, "STASH_X_AT_C", null);
+
+    // a.md -> b-relocated.md, c.md -> a.md の順で旧ファイル名を再利用する。
+    await service.open(A);
+    expect(await service.rename("b-relocated.md")).toBe(true);
+    await service.open(C);
+    expect(await service.rename("a.md")).toBe(true);
+
+    const bRelocated = "/notes/b-relocated.md";
+    vi.setSystemTime(new Date(50_000));
+    await native.setAsideBody(bRelocated, "STASH_N_AT_B", null);
+
+    const aList = await listHistory(A);
+    expect(aList.entries).toHaveLength(1);
+    expect((await readHistoryVersion(A, aList.entries[0]!.id)).content).toBe("STASH_X_AT_C");
+
+    const bList = await listHistory(bRelocated);
+    const bBodies = (
+      await Promise.all(
+        bList.entries.map((e) => readHistoryVersion(bRelocated, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(bBodies).toEqual(["STASH_M_AT_A", "STASH_N_AT_B"]);
+  });
 });
