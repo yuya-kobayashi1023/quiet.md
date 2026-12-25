@@ -400,12 +400,12 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-064 Front Matter と Editor の本文の境目がずれて YAML を失わない
 - 種類: テスト
 - 状態: 有効
-- 場所: `src/app/frontmatter-boundary.test.tsx::通常読込のあと 1 文字ずつ入力して保存しても、YAML が残る`, `src/app/frontmatter-boundary.test.tsx::末尾改行の無い版へ全体復元したあとも`, `src/app/frontmatter-boundary.test.tsx::本文に Front Matter を書いて閉じても`, `src/app/frontmatter-boundary.test.tsx::本文に書いた Front Matter を Raw で替えたあと`, `src/app/frontmatter-boundary.test.tsx::Raw に閉じフェンスを書いて境目が動いても`, `src/app/frontmatter-boundary.test.tsx::IME の変換中に保存しても`, `src/domain/document/frontmatter.test.ts::切り出した前置き %j に本文をつないでも`
+- 場所: `src/app/frontmatter-boundary.test.tsx::通常読込のあと 1 文字ずつ入力して保存しても、YAML が残る`, `src/app/frontmatter-boundary.test.tsx::末尾改行の無い版へ全体復元したあとも`, `src/app/frontmatter-boundary.test.tsx::本文に Front Matter を書いて閉じても`, `src/app/frontmatter-boundary.test.tsx::本文に書いた Front Matter を Raw で替えたあと`, `src/app/frontmatter-boundary.test.tsx::Raw に閉じフェンスを書いて境目が動いても`, `src/app/frontmatter-boundary.test.tsx::Raw で境界を動かして保存したあと本文へ追記し`, `src/app/frontmatter-boundary.test.tsx::履歴の全体復元後に Raw で境界を動かして保存し`, `src/app/frontmatter-boundary.test.tsx::IME の変換中に保存しても`, `src/domain/document/frontmatter.test.ts::切り出した前置き %j に本文をつないでも`, `e2e-native/file-io.spec.ts::AC-G-11: Raw で Front Matter の境界を動かして保存したあと、本文へ追記して Undo・Redo しても行が消えない`, `e2e-native/file-io.spec.ts::AC-G-11 AC-G-12: 末尾改行なしの Front Matter だけの文書へ a→保存→b→保存しても YAML が消えず、Undo で改行なしに戻る`
 - 防ぐもの: Editor の外に持つ Front Matter と Editor の本文をつないだ全文が、元の全文と食い違うこと。(1) 閉じフェンス（`---` / `...`）で終わる文書への入力で `---a` になり、次の入力で YAML が消える、(2) 本文に Front Matter を書くと次の入力で二重になる、(3) メタデータの編集で境目が動いたあと、本文の入力が古い内容で上書きする
-- きっかけ: issue #128（PR #124 の独立レビュー）。(2)(3) は同じ原因の別経路として修正時に見つけた
-- 意図: 全文は常に「前置き + Editor の本文」で、Editor から来た全文を切り直さない、という約束を App を通して固定する。入力の間に再描画を挟まないと再現しないため、純粋関数のテストだけでは足りない。Front Matter も Editor の中に持つ作りに替えたら削除する
+- きっかけ: issue #128（PR #124 の独立レビュー）。(2)(3) は同じ原因の別経路として修正時に見つけた。実アプリ・実ファイル IO と Undo・Redo の回帰検証を issue #129・#131 で固定した
+- 意図: 全文は常に「前置き + Editor の本文」で、Editor から来た全文を切り直さない、という約束を App 単体と実アプリ E2E（実ファイル IO）の両方で固定する。入力の間に再描画を挟まないと再現しないため、純粋関数のテストだけでは足りない。Front Matter も Editor の中に持つ作りに替えたら削除する
 - 決定論的: はい
-- 最終棚卸し: 2026-12-24
+- 最終棚卸し: 2026-12-25
 - 統合・削除候補: なし
 
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト

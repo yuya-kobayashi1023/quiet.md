@@ -474,3 +474,148 @@ test.describe("変更履歴と競合の差分（v0.3.0）", () => {
     await expect(await openHistory(blocked)).toContainText("一部の版を残せませんでした");
   });
 });
+
+test.describe("Front Matter の境界と保存（#129・#131）", () => {
+  const BOUNDARY_INITIAL = [
+    "---",
+    "custom: keep",
+    "memo: precious",
+    "---",
+    "body",
+    "KEEP THIS LINE",
+    "end",
+  ].join("\n");
+  const BOUNDARY_MOVED = [
+    "---",
+    "custom: keep",
+    "---",
+    "memo: precious",
+    "---",
+    "body",
+    "KEEP THIS LINE",
+    "end",
+  ].join("\n");
+  const NO_EOL_DASH = "---\ncustom: old # keep me\n---";
+  const NO_EOL_DOT = "---\ncustom: old # keep me\n...";
+  const NO_EOL_CRLF = "---\r\ncustom: old # keep me\r\n---";
+
+  test.use({
+    workspaceFiles: {
+      "boundary.md": BOUNDARY_INITIAL,
+      "no-eol-dash.md": NO_EOL_DASH,
+      "no-eol-dot.md": NO_EOL_DOT,
+      "no-eol-crlf.md": Buffer.from(NO_EOL_CRLF, "utf8"),
+    },
+  });
+
+  test("AC-G-11: Raw で Front Matter の境界を動かして保存したあと、本文へ追記して Undo・Redo しても行が消えない", async ({
+    app,
+    workspace,
+  }) => {
+    const file = path.join(workspace, "boundary.md");
+    await app.openNote("boundary.md");
+    await app.setAutosave(false);
+
+    await app.metadataSummary.click();
+    await app.page.getByRole("tab", { name: "Raw" }).click();
+    const raw = app.page.getByRole("textbox", { name: "YAML front matter" });
+    await raw.click();
+    await raw.press("Control+Home");
+    await raw.press("End");
+    await raw.press("Enter");
+    await app.page.keyboard.type("---");
+    // 入力が届いた（点が出た）のを見てから保存し、ディスクの中身→点が消えた順で待つ（G-029）。
+    await expect(app.dirtyDot).toBeVisible();
+    await app.page.keyboard.press("Control+s");
+    await expect.poll(() => read(file)).toBe(BOUNDARY_MOVED);
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+
+    await app.focusEditorEnd();
+    await app.page.keyboard.insertText(" extra");
+    await expect(app.dirtyDot).toBeVisible();
+    await app.page.keyboard.press("Control+s");
+    await expect.poll(() => read(file)).toBe(`${BOUNDARY_MOVED} extra`);
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    await app.page.keyboard.press("Control+z");
+    await expect(app.dirtyDot).toBeVisible();
+    await app.page.keyboard.press("Control+s");
+    await expect.poll(() => read(file)).toBe(BOUNDARY_MOVED);
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    await app.page.keyboard.press("Control+y");
+    await expect(app.dirtyDot).toBeVisible();
+    await app.page.keyboard.press("Control+s");
+    await expect.poll(() => read(file)).toBe(`${BOUNDARY_MOVED} extra`);
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+  });
+
+  test("AC-G-11 AC-G-12: 末尾改行なしの Front Matter だけの文書へ a→保存→b→保存しても YAML が消えず、Undo で改行なしに戻る", async ({
+    app,
+    workspace,
+  }) => {
+    await app.setAutosave(false);
+
+    for (const [name, yaml] of [
+      ["no-eol-dash.md", NO_EOL_DASH],
+      ["no-eol-dot.md", NO_EOL_DOT],
+    ] as const) {
+      const file = path.join(workspace, name);
+      await app.openNote(name);
+      await app.focusEditorEnd();
+
+      await app.page.keyboard.type("a");
+      await expect(app.dirtyDot).toBeVisible();
+      await app.page.keyboard.press("Control+s");
+      await expect.poll(() => read(file)).toBe(`${yaml}\na`);
+      await expect(app.dirtyDot).toHaveCount(0);
+      await expect(app.page.getByRole("alert")).toHaveCount(0);
+
+      // 選択移動で CodeMirror の履歴グループを分け、Undo が 1 文字ずつ戻るようにする。
+      await app.page.keyboard.press("ArrowLeft");
+      await app.page.keyboard.press("ArrowRight");
+      await app.page.keyboard.type("b");
+      await expect(app.dirtyDot).toBeVisible();
+      await app.page.keyboard.press("Control+s");
+      await expect.poll(() => read(file)).toBe(`${yaml}\nab`);
+      await expect(app.dirtyDot).toHaveCount(0);
+
+      await app.page.keyboard.press("Control+z");
+      await expect(app.dirtyDot).toBeVisible();
+      await app.page.keyboard.press("Control+s");
+      await expect.poll(() => read(file)).toBe(`${yaml}\na`);
+      await expect(app.dirtyDot).toHaveCount(0);
+
+      await app.page.keyboard.press("Control+z");
+      await expect(app.dirtyDot).toBeVisible();
+      await app.page.keyboard.press("Control+s");
+      await expect.poll(() => read(file)).toBe(yaml);
+      await expect(app.dirtyDot).toHaveCount(0);
+
+      await app.page.keyboard.press("Control+y");
+      await app.page.keyboard.press("Control+y");
+      await expect(app.dirtyDot).toBeVisible();
+      await app.page.keyboard.press("Control+s");
+      await expect.poll(() => read(file)).toBe(`${yaml}\nab`);
+      await expect(app.dirtyDot).toHaveCount(0);
+    }
+
+    // 自動保存オン + CRLF でも末尾改行なし Front Matter を失わず、改行コードを保つ。
+    await app.setAutosave(true);
+    const crlfFile = path.join(workspace, "no-eol-crlf.md");
+    await app.openNote("no-eol-crlf.md");
+    await app.focusEditorEnd();
+    await app.page.keyboard.type("a");
+    await expect(app.dirtyDot).toBeVisible();
+    await expect.poll(() => read(crlfFile)).toBe(`${NO_EOL_CRLF}\r\na`);
+    await expect(app.dirtyDot).toHaveCount(0);
+
+    await app.page.keyboard.type("b");
+    await expect(app.dirtyDot).toBeVisible();
+    await expect.poll(() => read(crlfFile)).toBe(`${NO_EOL_CRLF}\r\nab`);
+    await expect(app.dirtyDot).toHaveCount(0);
+    await expect(app.page.getByRole("alert")).toHaveCount(0);
+  });
+});
