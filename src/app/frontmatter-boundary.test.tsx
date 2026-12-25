@@ -219,6 +219,50 @@ describe("Front Matter と本文の境目（#128）", () => {
     expect(await saved()).toBe("---\nx: 1\n---\nmoved\n---\nbody!");
   });
 
+  it("AC-G-11: Raw で境界を動かして保存したあと本文へ追記し、Undo・Redo しても行が消えない（#131）", async () => {
+    const initial = "---\ncustom: keep\nmemo: precious\n---\nbody\nKEEP THIS LINE\nend";
+    const moved = "---\ncustom: keep\n---\nmemo: precious\n---\nbody\nKEEP THIS LINE\nend";
+    await openApp(initial);
+    // 境界を動かす前の本文編集も、境界移動後の Undo で移った行を消さずに元へ戻せること。
+    await type(" before");
+    // 実入力と同じく、改行と `-` を 1 文字ずつ足して境界を動かす。
+    await editRaw("custom: keep\n\nmemo: precious");
+    await editRaw("custom: keep\n-\nmemo: precious");
+    await editRaw("custom: keep\n--\nmemo: precious");
+    await editRaw("custom: keep\n---\nmemo: precious");
+    expect(await saved()).toBe(`${moved} before`);
+    await type(" extra");
+    expect(await saved()).toBe(`${moved} before extra`);
+    await run(undo);
+    expect(await saved()).toBe(`${moved} before`);
+    await run(undo);
+    expect(await saved()).toBe(moved);
+    await run(redo);
+    await run(redo);
+    expect(await saved()).toBe(`${moved} before extra`);
+  });
+
+  it("AC-G-11: 履歴の全体復元後に Raw で境界を動かして保存し、本文追記・Undo・Redo しても行が消えない（#131）", async () => {
+    const base = "---\ncustom: keep\nmemo: precious\n---\nbody\nKEEP THIS LINE\nend";
+    const moved = "---\ncustom: keep\n---\nmemo: precious\n---\nbody\nKEEP THIS LINE\nend";
+    await openApp("---\ncustom: other\n---\nother");
+    seedHistory(PATH, { at: Date.now() - 60_000, trigger: "save", content: base, hasBom: false, lineEnding: "lf" });
+    await restoreFirstVersion();
+    expect(textOf()).toBe(base);
+    await editRaw("custom: keep\n---\nmemo: precious");
+    expect(await saved()).toBe(moved);
+    await type(" extra");
+    expect(await saved()).toBe(`${moved} extra`);
+    await run(undo);
+    expect(await saved()).toBe(moved);
+    await run(undo);
+    expect(await saved()).toBe(base);
+    await run(redo);
+    expect(await saved()).toBe(moved);
+    await run(redo);
+    expect(await saved()).toBe(`${moved} extra`);
+  });
+
   it("AC-G-12: 末尾改行の無い文書を Raw で替えても末尾改行を足さず、続きの入力で YAML が残る", async () => {
     await openApp("---\nx: 1\n---");
     await editRaw("x: 2");

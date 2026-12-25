@@ -915,21 +915,28 @@ describe("DocumentService", () => {
   ] as const)("保存の応答前に旧原稿の破棄を確定しても（%s・追記 %s）、書いた結果か追記を残し、C を上書きしない", async (how, typed) => {
     const { service, compare } = await openCompare();
     const real = native.saveDocument;
+    let closing: Promise<boolean> | null = null;
+    let closeSettled = false;
     let leaving: Promise<unknown> | null = null;
     vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
       const written = await real(input);
       vi.setSystemTime(Date.now() + 1000);
       await change(service, "/notes/a.md", "C");
-      expect(await service.close()).toBe(false);
+      closing = service.close().then((ok) => {
+        closeSettled = true;
+        return ok;
+      });
       const asked = service.session!;
       expect(asked).toMatchObject({ text: compare.mine, saveState: "conflict" });
       leaving = how === "破棄して閉じる" ? service.close(asked) : service.reloadFromDisk();
       // 確定した破棄が進めるだけ進んでから、（追記と）応答が届く。
       await vi.advanceTimersByTimeAsync(0);
+      expect(closeSettled).toBe(false);
       if (typed) service.edit("追記");
       return written;
     });
     const decided = await service.decideConflict(compare.revision, { content: "M" });
+    expect(await closing!).toBe(false);
     const left = await leaving!;
     if (how === "破棄して閉じる") expect(left).toBe(false);
     const kept = typed ? "追記" : "M";
@@ -1636,4 +1643,107 @@ describe("DocumentService", () => {
     expect(service.session?.saveState).toBe("clean");
     expect(service.session?.text).toBe("外部更新後\n");
   });
+
+  it.each([
+    ["preparing", "外部変更"],
+    ["preparing", "外部削除"],
+    ["writing", "外部変更"],
+    ["writing", "外部削除"],
+    ["verifying", "外部変更"],
+    ["verifying", "外部削除"],
+  ] as const)(
+    "未確定書込（%s）中に%sが届いても、flush() は決着まで待ってから返り、原稿を控えに残す",
+    async (phase, event) => {
+      const service = new DocumentService();
+      await service.open("/notes/a.md");
+      const original = (await native.readDocument("/notes/a.md")).content;
+      service.setAutosave(false);
+
+      let entered!: () => void;
+      const inPhase = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+
+      const targetText = phase === "preparing" ? "MINE_M_2" : "MINE_M";
+      if (phase === "preparing") {
+        service.edit("MINE_M");
+        await vi.advanceTimersByTimeAsync(4_500);
+        service.edit(targetText);
+        const realRead = native.readRecoverySnapshot;
+        vi.spyOn(native, "readRecoverySnapshot").mockImplementationOnce(async (path) => {
+          entered();
+          await gate;
+          return realRead(path);
+        });
+      } else if (phase === "writing") {
+        service.edit(targetText);
+        const realSave = native.saveDocument;
+        vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+          const written = await realSave(input);
+          entered();
+          await gate;
+          return written;
+        });
+      } else {
+        service.edit(targetText);
+        const realSave = native.saveDocument;
+        const realRevision = native.documentRevision;
+        vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+          const written = await realSave(input);
+          vi.setSystemTime(Date.now() + 1000);
+          externalWrite("/notes/a.md", original);
+          await service.handleExternalChange("/notes/a.md", await realRevision("/notes/a.md"));
+          vi.spyOn(native, "documentRevision").mockImplementationOnce(async (path) => {
+            entered();
+            await gate;
+            return realRevision(path);
+          });
+          return written;
+        });
+      }
+
+      const saving = service.save();
+      try {
+        await inPhase;
+
+        vi.setSystemTime(Date.now() + 1000);
+        if (event === "外部変更") {
+          externalWrite("/notes/a.md", "EXTERNAL_C");
+          await service.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+          expect(service.session?.saveState).toBe("conflict");
+        } else {
+          externalDelete("/notes/a.md");
+          service.handleExternalDelete("/notes/a.md");
+          expect(service.session?.saveState).toBe("missing");
+        }
+
+        let flushed = false;
+        const flushing = service.flush().then((ok) => {
+          flushed = true;
+          return ok;
+        });
+        await settle();
+        expect(flushed).toBe(false);
+
+        release();
+        await saving;
+        expect(await flushing).toBe(false);
+        expect(flushed).toBe(true);
+        expect(service.session?.text).toBe(targetText);
+        expect(recoveryState().live.map((r) => r.content)).toEqual([targetText]);
+        expect(await service.close(service.session!)).toBe(true);
+        expect(recoveryState().discarded.at(-1)?.content).toBe(targetText);
+        if (event === "外部変更") {
+          expect((await native.readDocument("/notes/a.md")).content).toBe("EXTERNAL_C");
+        }
+      } finally {
+        release();
+        await saving;
+      }
+    },
+  );
 });
