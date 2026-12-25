@@ -15,7 +15,6 @@ import { splitMarkdownSections } from "./markdown-sections";
 import type { Heading } from "./types";
 
 export { HEADING_ID_PREFIX, type Heading } from "./types";
-export { splitMarkdownSections } from "./markdown-sections";
 
 export interface Slugger {
   (text: string): string;

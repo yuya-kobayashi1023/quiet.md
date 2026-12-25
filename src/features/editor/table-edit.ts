@@ -6,10 +6,9 @@ import type { Span } from "@/domain/document/live-markdown";
 import { formatTable, insertTable, type TableData, type Cell } from "@/domain/document/table";
 import {
   canFormatTableSource,
-  findTopLevelGfmTableRange,
+  findTopLevelGfmTableRangeInReader,
   formatTableSource,
-  isAsciiBlankLine,
-  isPotentialGfmDelimiterLine,
+  type DocumentLineReader,
 } from "@/domain/document/table-format";
 
 export interface TableTarget {
@@ -60,32 +59,28 @@ export function isEditorComposing(view: EditorView): boolean {
   return view.composing || view.compositionStarted;
 }
 
-/** 文書全体を文字列化する前に、カーソル周辺の連続非空行に GFM 表区切り行があるか確認する。 */
-function hasNearbyGfmDelimiterInDoc(doc: Text, pos: number): boolean {
-  if (doc.length === 0 || pos < 0 || pos > doc.length) return false;
-  const cur = doc.lineAt(pos);
-  if (isAsciiBlankLine(cur.text)) return false;
-  if (isPotentialGfmDelimiterLine(cur.text)) return true;
-  if (cur.number < doc.lines && isPotentialGfmDelimiterLine(doc.line(cur.number + 1).text)) {
-    return true;
-  }
-  for (let n = cur.number - 1; n >= 1; n--) {
-    const text = doc.line(n).text;
-    if (isAsciiBlankLine(text)) break;
-    if (isPotentialGfmDelimiterLine(text)) return true;
-  }
-  return false;
+/** CodeMirror の Text ロープを全体文字列化せずに行単位で読むアダプタ。 */
+function docLineReader(doc: Text): DocumentLineReader {
+  return {
+    lineCount: doc.lines,
+    length: doc.length,
+    lineNumberAt(pos) {
+      return doc.lineAt(pos).number;
+    },
+    lineInfo(lineNumber) {
+      const line = doc.line(lineNumber);
+      return { from: line.from, to: line.to, text: line.text };
+    },
+  };
 }
 
 /** 指定位置が安全に桁揃え整形できるトップレベルの GFM 表の中にあるか判定する（IDEA-019）。 */
 export function canFormatTableAt(view: EditorView, pos?: number): boolean {
   if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
   const targetPos = pos ?? view.state.selection.main.head;
-  if (!hasNearbyGfmDelimiterInDoc(view.state.doc, targetPos)) return false;
-  const doc = view.state.doc.toString();
-  const range = findTopLevelGfmTableRange(doc, targetPos);
+  const range = findTopLevelGfmTableRangeInReader(docLineReader(view.state.doc), targetPos);
   if (!range) return false;
-  return canFormatTableSource(doc.slice(range.from, range.to));
+  return canFormatTableSource(view.state.doc.sliceString(range.from, range.to));
 }
 
 /**
@@ -95,11 +90,9 @@ export function canFormatTableAt(view: EditorView, pos?: number): boolean {
 export function formatTableAt(view: EditorView, pos?: number): boolean {
   if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
   const targetPos = pos ?? view.state.selection.main.head;
-  if (!hasNearbyGfmDelimiterInDoc(view.state.doc, targetPos)) return false;
-  const doc = view.state.doc.toString();
-  const range = findTopLevelGfmTableRange(doc, targetPos);
+  const range = findTopLevelGfmTableRangeInReader(docLineReader(view.state.doc), targetPos);
   if (!range) return false;
-  const original = doc.slice(range.from, range.to);
+  const original = view.state.doc.sliceString(range.from, range.to);
   const formatted = formatTableSource(original);
   if (formatted === null || formatted === original) return false;
 

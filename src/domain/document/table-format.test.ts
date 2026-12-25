@@ -179,4 +179,43 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
     expect(findTopLevelGfmTableRange("- a|b\n  -|-\n  x|y", 2)).toBeUndefined();
     expect(findTopLevelGfmTableRange("<!--\na|b\n-|-\nx|y\n-->", 6)).toBeUndefined();
   });
+
+  it("AC-C-28: 同一セクション内に 8,000 行の巨大表があっても前後の小さい表・上限超表・3,999 行 1 列表を高速に判定できる", () => {
+    const hugeTable = "a|b\n-|-\n" + "x|y\n".repeat(8000);
+    const smallTable = "p|q\n-|-\nfoo|bar";
+
+    // 上限超の 8,000 行表自体（初回・1 文字編集後）。
+    const t0 = performance.now();
+    expect(findTopLevelGfmTableRange(hugeTable, 0)).toBeUndefined();
+    expect(performance.now() - t0).toBeLessThan(150);
+
+    const editedHuge = "c" + hugeTable.slice(1);
+    const t1 = performance.now();
+    expect(findTopLevelGfmTableRange(editedHuge, 0)).toBeUndefined();
+    expect(performance.now() - t1).toBeLessThan(150);
+
+    // 同じセクション内で 8,000 行表の前にある小さい表。
+    const beforeHuge = `${smallTable}\n\n${hugeTable}`;
+    const t2 = performance.now();
+    expect(findTopLevelGfmTableRange(beforeHuge, 0)).toEqual({ from: 0, to: smallTable.length });
+    expect(performance.now() - t2).toBeLessThan(150);
+
+    // 同じセクション内で 8,000 行表の後ろにある小さい表。
+    const afterHuge = `${hugeTable}\n\n${smallTable}`;
+    const afterOffset = afterHuge.length - smallTable.length;
+    const t3 = performance.now();
+    expect(findTopLevelGfmTableRange(afterHuge, afterOffset)).toEqual({
+      from: afterOffset,
+      to: afterHuge.length,
+    });
+    expect(performance.now() - t3).toBeLessThan(150);
+
+    // 上限内の 3,999 行 1 列表。
+    const tallOneCol = "|a|\n|-|\n" + "|x|\n".repeat(3999);
+    const t4 = performance.now();
+    const tallRange = findTopLevelGfmTableRange(tallOneCol, 0);
+    expect(tallRange).toEqual({ from: 0, to: tallOneCol.length - 1 });
+    expect(canFormatTableSource(tallOneCol.slice(tallRange!.from, tallRange!.to))).toBe(true);
+    expect(performance.now() - t4).toBeLessThan(150);
+  });
 });

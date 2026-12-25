@@ -293,3 +293,115 @@ it(
   },
   15_000,
 );
+
+it(
+  "AC-C-28: 上限超の 8,000 行表でも初回・1 文字編集後の候補判定が同期解析でブロックしない",
+  () => {
+    const doc = "a|b\n-|-\n" + "x|y\n".repeat(8000);
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+    const actions = { editorView: () => view } as AppCommandActions;
+
+    const t0 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(false);
+    expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+    expect(performance.now() - t0).toBeLessThan(150);
+
+    // 先頭 1 文字を編集してキャッシュが効かない状態でも再判定が高速に終わる。
+    view.dispatch({ changes: { from: 0, to: 1, insert: "c" } });
+    const t1 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(false);
+    expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+    expect(performance.now() - t1).toBeLessThan(150);
+  },
+  20_000,
+);
+
+it(
+  "AC-C-28: 同一セクションに 8,000 行表があっても前後の小さい表の初回・1 文字編集後の判定と整形が高速に動く",
+  () => {
+    const huge = "a|b\n-|-\n" + "x|y\n".repeat(8000);
+    const small = "p|q\n-|-\nfoo|bar";
+
+    // 巨大表の前にある小さい表。
+    const beforeDoc = `${small}\n\n${huge}`;
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: beforeDoc,
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+    const actions = { editorView: () => view } as AppCommandActions;
+
+    const t0 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(appCommands(actions).map((c) => c.label)).toContain("表を整形");
+    expect(performance.now() - t0).toBeLessThan(150);
+
+    view.dispatch({ changes: { from: 0, to: 1, insert: "r" } });
+    const t1 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(formatTableAt(view, 0)).toBe(true);
+    expect(performance.now() - t1).toBeLessThan(150);
+    const expectedFormatted = "| r   | q   |\n| --- | --- |\n| foo | bar |";
+    expect(view.state.doc.sliceString(0, expectedFormatted.length)).toBe(expectedFormatted);
+    view.destroy();
+
+    // 巨大表の後ろにある小さい表。
+    const afterDoc = `${huge}\n\n${small}`;
+    const smallPos = afterDoc.length - small.length;
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: afterDoc,
+        selection: { anchor: smallPos },
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+
+    const t2 = performance.now();
+    expect(canFormatTableAt(view, smallPos)).toBe(true);
+    expect(appCommands(actions).map((c) => c.label)).toContain("表を整形");
+    expect(performance.now() - t2).toBeLessThan(150);
+
+    view.dispatch({ changes: { from: smallPos, to: smallPos + 1, insert: "r" } });
+    const t3 = performance.now();
+    expect(canFormatTableAt(view, smallPos)).toBe(true);
+    expect(formatTableAt(view, smallPos)).toBe(true);
+    expect(performance.now() - t3).toBeLessThan(150);
+    expect(view.state.doc.sliceString(smallPos)).toBe("| r   | q   |\n| --- | --- |\n| foo | bar |");
+  },
+  20_000,
+);
+
+it(
+  "AC-C-28: 上限内の 3,999 行 1 列表でも初回・整形後の候補判定が数百 ms ブロックしない",
+  () => {
+    const doc = "|a|\n|-|\n" + "|x|\n".repeat(3999);
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+
+    const t0 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(150);
+
+    expect(formatTableAt(view, 0)).toBe(true);
+
+    const t1 = performance.now();
+    expect(canFormatTableAt(view, 0)).toBe(true);
+    expect(formatTableAt(view, 0)).toBe(false);
+    expect(performance.now() - t1).toBeLessThan(150);
+  },
+  20_000,
+);
