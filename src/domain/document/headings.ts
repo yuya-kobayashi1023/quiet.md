@@ -72,6 +72,11 @@ function getHeadingParser() {
   return (cachedHeadingParser ??= createHeadingParser());
 }
 
+/** `renderMarkdown` と同じ `remark-parse` + `remark-gfm` で mdast を返す（軽量 AST 解析向け）。 */
+export function parseGfmAst(text: string): MdastRoot {
+  return getHeadingParser().parse(text);
+}
+
 function parseSectionHeadings(
   text: string,
   nextDocHeadings: Map<string, RawHeading[]>,
