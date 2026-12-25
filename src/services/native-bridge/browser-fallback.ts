@@ -215,7 +215,7 @@ const discardedRecovery: FallbackDiscardedRecord[] = [];
 
 function nextFallbackStashId(): string {
   discardedSeq += 1;
-  return `stash-${discardedSeq}`;
+  return `stash-${String(discardedSeq).padStart(6, "0")}`;
 }
 
 function pushDiscarded(snapshot: RecoverySnapshot): void {
@@ -285,19 +285,19 @@ let restoreKeepError = false;
 /** 版と、破棄した本文の退避（Rust の list と同じく 1 つの一覧にする）。 */
 function historyOf(path: string): FakeVersion[] {
   // 同一文書内に同じ stashId の重複がある場合は最新世代の 1 件だけ返す（Rust の list_discarded と同じ）。
-  const bestById = new Map<string, { index: number; record: FallbackDiscardedRecord }>();
-  discardedRecovery.forEach((record, index) => {
-    if (record.snapshot.path !== path) return;
+  const bestById = new Map<string, FallbackDiscardedRecord>();
+  for (const record of discardedRecovery) {
+    if (record.snapshot.path !== path) continue;
     const prev = bestById.get(record.stashId);
-    if (!prev || record.relocationGen >= prev.record.relocationGen) {
-      bestById.set(record.stashId, { index, record });
+    if (!prev || record.relocationGen >= prev.relocationGen) {
+      bestById.set(record.stashId, record);
     }
-  });
+  }
   return [
     ...(history.get(path) ?? []),
     ...[...bestById.values()].map(
-      ({ index, record }): FakeVersion => ({
-        id: `discarded-${String(index).padStart(6, "0")}`,
+      (record): FakeVersion => ({
+        id: `discarded-${record.stashId}`,
         at: record.snapshot.savedAt,
         trigger: "discarded",
         content: record.snapshot.content,
