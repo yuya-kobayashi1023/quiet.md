@@ -5,6 +5,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, expect, it, vi } from "vitest";
 import { emptyTable, parseTable } from "@/domain/document/table";
+import { renderMarkdown } from "@/domain/document/markdown";
+import { appCommands, type AppCommandActions } from "@/app/AppCommandPalette";
 import { liveMarkdown } from "./live-markdown";
 import { applyTable, canFormatTableAt, formatTableAt, tableAt } from "./table-edit";
 
@@ -95,7 +97,7 @@ it("AC-C-28: カーソル位置の表だけを桁揃え整形し、他の表は�
   const rowPos = view.state.doc.line(3).from + 2;
   view.dispatch({ selection: { anchor: rowPos } });
 
-  expect(canFormatTableAt(view.state, rowPos)).toBe(true);
+  expect(canFormatTableAt(view, rowPos)).toBe(true);
   expect(formatTableAt(view)).toBe(true);
   expect(view.state.doc.toString()).toBe(
     `| 項目   |  数 |\n| :----- | --: |\n| りんご |  12 |\n\n${second}`,
@@ -118,9 +120,9 @@ it("AC-C-28: カーソル位置の表だけを桁揃え整形し、他の表は�
 it("AC-C-28: 表の外・コードブロック内・読み取り専用では整形しない", () => {
   const doc = `本文\n\n\`\`\`\n${source}\n\`\`\``;
   setup(doc);
-  expect(canFormatTableAt(view.state, 0)).toBe(false);
+  expect(canFormatTableAt(view, 0)).toBe(false);
   expect(formatTableAt(view, 0)).toBe(false);
-  expect(canFormatTableAt(view.state, doc.indexOf("A | B"))).toBe(false);
+  expect(canFormatTableAt(view, doc.indexOf("A | B"))).toBe(false);
   expect(formatTableAt(view, doc.indexOf("A | B"))).toBe(false);
   view.destroy();
 
@@ -131,7 +133,64 @@ it("AC-C-28: 表の外・コードブロック内・読み取り専用では整�
       extensions: [markdown({ base: markdownLanguage }), EditorState.readOnly.of(true)],
     }),
   });
-  expect(canFormatTableAt(view.state, 0)).toBe(false);
+  expect(canFormatTableAt(view, 0)).toBe(false);
   expect(formatTableAt(view, 0)).toBe(false);
   expect(view.state.doc.toString()).toBe(source);
+});
+
+it("AC-C-28: 全角空白で始まる行を整形しても remark-gfm の列構成がずれない", () => {
+  const doc = "a|b\n-|-\n　|2";
+  setup(doc);
+  expect(formatTableAt(view, 0)).toBe(true);
+  expect(renderMarkdown(view.state.doc.toString()).html).toBe(renderMarkdown(doc).html);
+});
+
+it("AC-C-28: 余分なセルを含む表は候補にも実行対象にもせず原文を保つ", () => {
+  const doc = "a|b\n-|-\nx|y|extra";
+  setup(doc);
+  expect(canFormatTableAt(view, 0)).toBe(false);
+  expect(formatTableAt(view, 0)).toBe(false);
+  expect(view.state.doc.toString()).toBe(doc);
+});
+
+it("AC-C-28: compositionstart 直後（compositionStarted のみ true）から確定まで候補に出さず本文を変えない", () => {
+  setup(source);
+  const actions = { editorView: () => view } as AppCommandActions;
+  expect(canFormatTableAt(view, 0)).toBe(true);
+  expect(appCommands(actions).map((c) => c.label)).toContain("表を整形");
+
+  // compositionstart 直後は compositionStarted === true, composing === false になり得る。
+  view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  expect(view.compositionStarted).toBe(true);
+  expect(view.composing).toBe(false);
+  expect(canFormatTableAt(view, 0)).toBe(false);
+  expect(appCommands(actions).map((c) => c.label)).not.toContain("表を整形");
+  expect(formatTableAt(view, 0)).toBe(false);
+  expect(view.state.doc.toString()).toBe(source);
+
+  view.contentDOM.dispatchEvent(
+    new CompositionEvent("compositionupdate", { bubbles: true, data: "あ" }),
+  );
+  expect(canFormatTableAt(view, 0)).toBe(false);
+  expect(formatTableAt(view, 0)).toBe(false);
+  expect(view.state.doc.toString()).toBe(source);
+
+  view.contentDOM.dispatchEvent(
+    new CompositionEvent("compositionend", { bubbles: true, data: "あ" }),
+  );
+  expect(view.state.doc.toString()).toBe(source);
+});
+
+it("AC-C-28: 出力長が上限を超える表は候補にも実行対象にもせず原文を保つ", () => {
+  const doc = [
+    "| a |",
+    "| - |",
+    `| ${"x".repeat(1000)} |`,
+    ...Array.from({ length: 998 }, () => "| 1 |"),
+  ].join("\n");
+  setup(doc);
+  expect(tableAt(view.state, 0)).toBeDefined();
+  expect(canFormatTableAt(view, 0)).toBe(false);
+  expect(formatTableAt(view, 0)).toBe(false);
+  expect(view.state.doc.toString()).toBe(doc);
 });

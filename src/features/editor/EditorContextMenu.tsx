@@ -180,7 +180,7 @@ export function EditorContextMenu({
           {range ? "テーブルを編集…" : "テーブルを挿入…"}
         </ContextMenuItem>
       )}
-      {view && range && canFormatTableAt(view.state, pos) && (
+      {view && range && canFormatTableAt(view, pos) && (
         <ContextMenuItem onClick={() => run((editor) => formatTableAt(editor, pos))}>
           表を整形
         </ContextMenuItem>

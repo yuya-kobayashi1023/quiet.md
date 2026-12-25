@@ -305,4 +305,21 @@ describe("EditorContextMenu", () => {
       "| 項目   |  値 |\n| ------ | --: |\n| りんご |  12 |",
     );
   });
+
+  it("AC-C-28: IME 開始直後（compositionstart）は右クリックメニューに「表を整形」を出さない", () => {
+    const view = viewWith("項目 | 値\n-|-:\nりんご | 12", 1, 1);
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(view.compositionStarted).toBe(true);
+    expect(view.composing).toBe(false);
+    const host = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={view}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(host.textContent).not.toContain("表を整形");
+  });
 });

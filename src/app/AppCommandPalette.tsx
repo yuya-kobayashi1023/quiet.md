@@ -92,10 +92,7 @@ export function appCommands(actions: AppCommandActions): Command[] {
     settingsService.get().viewMode !== "read" && typeof a.editorView === "function"
       ? a.editorView()
       : null;
-  const canFormatTable =
-    activeView !== null &&
-    !activeView.composing &&
-    canFormatTableAt(activeView.state, activeView.state.selection.main.head);
+  const canFormatTable = activeView !== null && canFormatTableAt(activeView);
   return [
     ...(a.openConflictDiff ? [{ id: "conflict-diff", label: "差分を見る", run: a.openConflictDiff }] : []),
     ...(documentService.session ? [{ id: "history", label: "変更履歴…", run: a.openHistory }] : []),

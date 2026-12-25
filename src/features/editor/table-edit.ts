@@ -3,14 +3,8 @@ import { syntaxTree } from "@codemirror/language";
 import { StateEffect, type EditorState, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Span } from "@/domain/document/live-markdown";
-import {
-  formatTable,
-  insertTable,
-  parseTable,
-  type TableData,
-  type Cell,
-} from "@/domain/document/table";
-import { formatTableSource } from "@/domain/document/table-format";
+import { formatTable, insertTable, type TableData, type Cell } from "@/domain/document/table";
+import { canFormatTableSource, formatTableSource } from "@/domain/document/table-format";
 
 export interface TableTarget {
   view: EditorView;
@@ -55,12 +49,18 @@ export function applyTable(target: TableTarget, data: TableData): boolean {
   return true;
 }
 
-/** 指定位置が整形可能なトップレベルの GFM 表の中にあるか判定する（IDEA-019）。 */
-export function canFormatTableAt(state: EditorState, pos: number): boolean {
-  if (state.readOnly) return false;
-  const range = tableAt(state, pos);
+/** IME 開始直後（compositionStarted のみ true）を含め、変換中かを判定する。 */
+export function isEditorComposing(view: EditorView): boolean {
+  return view.composing || view.compositionStarted;
+}
+
+/** 指定位置が安全に桁揃え整形できるトップレベルの GFM 表の中にあるか判定する（IDEA-019）。 */
+export function canFormatTableAt(view: EditorView, pos?: number): boolean {
+  if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
+  const targetPos = pos ?? view.state.selection.main.head;
+  const range = tableAt(view.state, targetPos);
   if (!range) return false;
-  return parseTable(state.doc.sliceString(range.from, range.to)) !== null;
+  return canFormatTableSource(view.state.doc.sliceString(range.from, range.to));
 }
 
 /**
@@ -68,7 +68,7 @@ export function canFormatTableAt(state: EditorState, pos: number): boolean {
  * すでに揃っている場合や readOnly / IME 変換中 / 非対応の表では変更せず false を返す。
  */
 export function formatTableAt(view: EditorView, pos?: number): boolean {
-  if (view.state.readOnly || view.composing || !view.dom.isConnected) return false;
+  if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
   const targetPos = pos ?? view.state.selection.main.head;
   const range = tableAt(view.state, targetPos);
   if (!range) return false;

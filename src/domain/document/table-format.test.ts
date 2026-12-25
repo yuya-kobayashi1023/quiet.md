@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { renderMarkdown } from "./markdown";
 import { parseTable } from "./table";
-import { displayWidth, formatAlignedTable, formatTableSource } from "./table-format";
+import {
+  canFormatTableSource,
+  displayWidth,
+  formatAlignedTable,
+  formatTableSource,
+} from "./table-format";
 
 describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
   it("半角・全角・半角カナ・結合文字の表示幅を数えられる", () => {
@@ -13,6 +18,9 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
     // NFD 分解された「か」+ 結合濁点（U+3099）は 2 桁として数える。
     expect(displayWidth("か\u3099")).toBe(2);
     expect(displayWidth("　")).toBe(2);
+    // 補助面の仮名（U+1B001）は全角 2 桁、キリル結合記号（U+0483）は 0 桁。
+    expect(displayWidth("\u{1B001}")).toBe(2);
+    expect(displayWidth("а\u0483")).toBe(1);
   });
 
   it("全角と半角が混ざる表を各列の最大表示幅と配置に合わせて揃える", () => {
@@ -68,5 +76,63 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
     const tooLarge = ["| a |", "| --- |", ...Array.from({ length: 4005 }, () => "| x |")].join("\n");
     expect(formatTableSource(tooLarge)).toBeNull();
     expect(formatAlignedTable({ rows: [], align: [] })).toBe("");
+  });
+
+  it("AC-C-28: 全角空白や NBSP を含むセルを消さず、列ずれを起こさない", () => {
+    const source = "a|b\n-|-\n　|2\n\u00A0|3";
+    const beforeCells = renderMarkdown(source)
+      .html.match(/<td>[\s\S]*?<\/td>/g);
+    const formatted = formatTableSource(source)!;
+    const afterCells = renderMarkdown(formatted)
+      .html.match(/<td>[\s\S]*?<\/td>/g);
+
+    expect(beforeCells).toEqual(["<td>　</td>", "<td>2</td>", "<td>\u00A0</td>", "<td>3</td>"]);
+    expect(afterCells).toEqual(beforeCells);
+    expect(formatted).toBe(
+      [
+        "| a   | b   |",
+        "| --- | --- |",
+        "| 　  | 2   |",
+        "| \u00A0   | 3   |",
+      ].join("\n"),
+    );
+    expect(formatTableSource(formatted)).toBe(formatted);
+  });
+
+  it("AC-C-28: 見出し・区切りより列数が多い行を含む表は列を新設せず対象外にする", () => {
+    // 余分なセルがある行を含む表は対象外（列を増やさない・原文も削らない）。
+    expect(formatTableSource("a|b\n-|-\nx|y|extra")).toBeNull();
+    // 見出しと区切りの列数が食い違う表も対象外。
+    expect(formatTableSource("a|b|c\n-|-\nx|y|z")).toBeNull();
+    expect(formatTableSource("a|b\n-|-|-\nx|y")).toBeNull();
+
+    // 一方で短い行の補完は GFM の描画列数を変えないため整形できる。
+    const shortRow = "a|b\n-|-\nx";
+    const formatted = formatTableSource(shortRow)!;
+    expect(formatted).toBe("| a   | b   |\n| --- | --- |\n| x   |     |");
+    expect(renderMarkdown(formatted).html.match(/<th>/g)).toHaveLength(2);
+    expect(renderMarkdown(formatted).html.match(/<td>/g)).toHaveLength(2);
+  });
+
+  it("AC-C-28: セル数上限内でも出力長が過大になる表は空白を生成せず対象外にする", () => {
+    // 1 列・1,000 行で 1 セルだけ 1,000 字（入力約 7 KB → 展開すると約 100 万字）。
+    const bloated = [
+      "| a |",
+      "| - |",
+      `| ${"x".repeat(1000)} |`,
+      ...Array.from({ length: 998 }, () => "| 1 |"),
+    ].join("\n");
+    expect(canFormatTableSource(bloated)).toBe(false);
+    expect(formatTableSource(bloated)).toBeNull();
+
+    // 1 列・見出し込み 4,000 行で 1 セルだけ 14 万字（展開すると V8 文字列上限超の約 5.6 億字）。
+    const extreme = [
+      "| a |",
+      "| - |",
+      `| ${"x".repeat(140_000)} |`,
+      ...Array.from({ length: 3998 }, () => "| 1 |"),
+    ].join("\n");
+    expect(canFormatTableSource(extreme)).toBe(false);
+    expect(formatTableSource(extreme)).toBeNull();
   });
 });
