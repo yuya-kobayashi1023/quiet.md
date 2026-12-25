@@ -263,6 +263,8 @@ let saveError: NativeErrorCode | null = null;
 let readError: NativeErrorCode | null = null;
 /** テスト用。復元スナップショット書き込み失敗を模す。 */
 let recoveryWriteError: NativeErrorCode | null = null;
+/** テスト用。Rename 時の recovery/discarded 付け替え失敗を模す（#138）。 */
+let discardedRelocateError = false;
 
 export function setFallbackSaveError(code: NativeErrorCode | null): void {
   saveError = code;
@@ -274,6 +276,10 @@ export function setFallbackReadError(code: NativeErrorCode | null): void {
 
 export function setFallbackRecoveryWriteError(code: NativeErrorCode | null): void {
   recoveryWriteError = code;
+}
+
+export function setFallbackDiscardedRelocateError(fail: boolean): void {
+  discardedRelocateError = fail;
 }
 
 /** テスト用。競合の解消で履歴に残した外部の版（ADR-038 §3）。本番では Rust の history/ に書く。 */
@@ -529,6 +535,27 @@ export async function browserFallback<T>(
       }
       files.delete(from);
       files.set(to, file);
+      if (to !== from) {
+        const oldHistory = history.get(from);
+        if (oldHistory) {
+          const existing = history.get(to) ?? [];
+          history.set(
+            to,
+            existing.length === 0
+              ? oldHistory
+              : [...existing, ...oldHistory.map((v, i) => ({ ...v, id: `version-${existing.length + i}` }))],
+          );
+          history.delete(from);
+        }
+        if (!discardedRelocateError) {
+          for (let i = 0; i < discardedRecovery.length; i += 1) {
+            const item = discardedRecovery[i];
+            if (item && item.path === from) {
+              discardedRecovery[i] = { ...item, path: to };
+            }
+          }
+        }
+      }
       const dot = toFilename.lastIndexOf(".");
       const prefix = `${currentRoot}/`;
       return {
@@ -719,6 +746,7 @@ export function resetFallback(): void {
   saveError = null;
   readError = null;
   recoveryWriteError = null;
+  discardedRelocateError = false;
   externalKeepError = null;
   keptExternals.length = 0;
   revealedCalls.length = 0;

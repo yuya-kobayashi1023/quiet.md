@@ -408,6 +408,17 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-25
 - 統合・削除候補: なし
 
+### G-065 Rename 後に recovery/discarded の退避本文を失わない
+- 種類: テスト
+- 状態: 有効
+- 場所: `src-tauri/src/settings/mod.rs::fn ac_s_13_relocate_discarded_moves_key_and_path_without_touching_others`, `src-tauri/src/settings/mod.rs::fn ac_s_13_relocate_discarded_handles_same_timestamp_collision_and_case_rename`, `src-tauri/src/settings/mod.rs::fn ac_s_13_relocate_discarded_partial_failure_keeps_all_old_files_and_cleans_new`, `src-tauri/src/commands/history.rs::fn ac_s_13_ac_t_7_rename_keeps_discarded_stashes_readable_via_history`, `src-tauri/src/commands/document.rs::fn ac_s_13_rename_keeps_last_save_and_moves_history`, `src/services/document-service/recovery.test.ts::AC-S-13 AC-T-7: Rename 後も recovery/discarded の退避本文と変更履歴が新パスの一覧から取り出せる`, `src/services/document-service/recovery.test.ts::AC-S-13 AC-T-7: Rename 先に既存の退避本文があっても上書きせず両方残る`, `src/services/document-service/recovery.test.ts::AC-S-13 AC-O-1: Rename で退避本文の付け替えに失敗しても旧退避を消さずに残す`
+- 防ぐもの: Rename 時に `history/` だけを付け替えて `recovery/discarded/` のファイル名の鍵と JSON 内の `snapshot.path` を付け替え忘れることによる、退避済み本文の変更履歴一覧からの消失。同一タイムスタンプの既存退避の上書き、および付け替えの途中失敗で旧退避ファイルが消えることも防ぐ
+- きっかけ: issue #138（Rename 後に `recovery/discarded/` の退避本文が変更履歴一覧から消えて取り出せなくなる）
+- 意図: `recovery/discarded/` は変更履歴一覧が唯一の取り出し口（ADR-037 §4・AC-S-7・AC-T-7・AC-T-14）。Rust 単体テスト（実ファイル・部分失敗ロールバック・大小文字 Rename・同名衝突・`list`/`read` 結合）と Vitest（`DocumentService` + `browser-fallback`）の両層で、どの失敗経路でも退避済み本文を失わない不変条件を固定する。退避の保存方式をパス鍵以外へ変えたら見直す
+- 決定論的: はい
+- 最終棚卸し: 2026-12-25
+- 統合・削除候補: なし
+
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効

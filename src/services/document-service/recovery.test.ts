@@ -16,10 +16,13 @@ import {
   externalWrite,
   recoveryState,
   resetFallback,
+  seedHistory,
   seedRecovery,
   setFallbackDelay,
+  setFallbackDiscardedRelocateError,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
+import { listHistory, readHistoryVersion } from "@/services/native-bridge/history";
 
 /** Crash recovery の snapshot 間隔（index.ts の RECOVERY_INTERVAL）。 */
 const RECOVERY_INTERVAL = 4000;
@@ -962,5 +965,84 @@ describe("Crash recovery", () => {
     expect(await service.close(failed)).toBe(true);
     expect(live()).toBeUndefined();
     expect(discarded()).toEqual(["失いたくない"]);
+  });
+
+  it("AC-S-13 AC-T-7: Rename 後も recovery/discarded の退避本文と変更履歴が新パスの一覧から取り出せる", async () => {
+    const B = "/notes/b.md";
+    const service = new DocumentService();
+    await service.open(A);
+    service.setAutosave(false);
+    service.edit("DRAFT_M_BEFORE_RELOAD");
+    await vi.advanceTimersByTimeAsync(RECOVERY_INTERVAL);
+
+    // 外部変更で競合を起こし、「ディスクから再読込」で原稿 M を recovery/discarded へ退避する。
+    externalWrite(A, "# External\n");
+    await service.save();
+    expect(service.session?.saveState).toBe("conflict");
+    await service.reloadFromDisk();
+    expect(service.session?.saveState).toBe("clean");
+
+    seedHistory(A, { at: Date.now() - 1000, trigger: "save", content: "# Saved A\n" });
+    await native.setAsideBody(B, "OTHER_NOTE_STASH", null);
+
+    const before = await listHistory(A);
+    expect(before.entries.some((e) => e.trigger === "discarded")).toBe(true);
+
+    expect(await service.rename("renamed-history.md")).toBe(true);
+    const renamed = "/notes/renamed-history.md";
+    expect(service.session?.path).toBe(renamed);
+
+    const after = await listHistory(renamed);
+    const discardedEntry = after.entries.find((e) => e.trigger === "discarded");
+    expect(discardedEntry).toBeDefined();
+    expect((await readHistoryVersion(renamed, discardedEntry!.id)).content).toBe(
+      "DRAFT_M_BEFORE_RELOAD",
+    );
+    const savedEntry = after.entries.find((e) => e.trigger === "save");
+    expect(savedEntry).toBeDefined();
+    expect((await readHistoryVersion(renamed, savedEntry!.id)).content).toBe("# Saved A\n");
+
+    // 旧パス側には残らず、他文書の退避には触れない。
+    expect((await listHistory(A)).entries).toEqual([]);
+    const other = await listHistory(B);
+    expect(other.entries).toHaveLength(1);
+    expect((await readHistoryVersion(B, other.entries[0]!.id)).content).toBe("OTHER_NOTE_STASH");
+  });
+
+  it("AC-S-13 AC-T-7: Rename 先に既存の退避本文があっても上書きせず両方残る", async () => {
+    const renamed = "/notes/renamed-collision.md";
+    await native.setAsideBody(renamed, "PREVIOUS_STASH_AT_TARGET", null);
+    await native.setAsideBody(A, "MOVED_STASH_FROM_A", null);
+
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-collision.md")).toBe(true);
+
+    const after = await listHistory(renamed);
+    const bodies = await Promise.all(
+      after.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
+    );
+    expect(bodies.sort()).toEqual(["MOVED_STASH_FROM_A", "PREVIOUS_STASH_AT_TARGET"]);
+    expect((await listHistory(A)).entries).toEqual([]);
+  });
+
+  it("AC-S-13 AC-O-1: Rename で退避本文の付け替えに失敗しても旧退避を消さずに残す", async () => {
+    await native.setAsideBody(A, "DO_NOT_DELETE_ON_FAIL", null);
+    setFallbackDiscardedRelocateError(true);
+
+    const service = new DocumentService();
+    await service.open(A);
+    expect(await service.rename("renamed-fail.md")).toBe(true);
+    expect(service.session?.path).toBe("/notes/renamed-fail.md");
+
+    // 付け替えに失敗しても旧パス側の退避本文は消さずに残る。
+    const oldEntries = await listHistory(A);
+    expect(oldEntries.entries).toHaveLength(1);
+    expect((await readHistoryVersion(A, oldEntries.entries[0]!.id)).content).toBe(
+      "DO_NOT_DELETE_ON_FAIL",
+    );
+    expect(recoveryState().discarded).toMatchObject([
+      { path: A, content: "DO_NOT_DELETE_ON_FAIL" },
+    ]);
   });
 });
