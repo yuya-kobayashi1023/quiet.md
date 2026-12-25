@@ -738,11 +738,12 @@ export class DocumentService {
 
   /** 保留中の autosave があれば即座に走らせる。Window blur / 切替 / close で呼ぶ。 */
   async flush(): Promise<boolean> {
-    // 保存中の追加入力や IME 変換中の未同期入力も次の版として書く。失敗後は再試行の明示操作を待つ。
+    // 保存中の追加入力や IME 変換中の未同期入力も次の版として書く。未確定書込（isUnsettled）は
+    // 外部変更・削除が届いていても canLeave と同じ基準で決着を待つ。失敗後は再試行の明示操作を待つ。
     this.syncPendingEdit(false);
     while (!this.canLeave) {
       if (this.renaming) await this.renaming.catch(() => {});
-      else if (this.session?.saveState === "saving") await this.saveChain;
+      else if (isUnsettled(this.flow) || this.session?.saveState === "saving") await this.saveChain;
       else if (this.session?.saveState === "dirty") await this.save();
       else return false;
       this.syncPendingEdit(false);

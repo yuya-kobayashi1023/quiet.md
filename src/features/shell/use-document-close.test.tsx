@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { documentService } from "@/services/document-service";
 import * as native from "@/services/native-bridge";
-import { recoveryState, resetFallback } from "@/services/native-bridge/browser-fallback";
+import { externalDelete, externalWrite, recoveryState, resetFallback } from "@/services/native-bridge/browser-fallback";
 import { useDocumentClose } from "./use-document-close";
 
 // jsdom には dialog の開閉メソッドがない。フォーカスと Esc は実ブラウザで検証する。
@@ -203,3 +203,163 @@ it("確認を出しているあいだに本文が替わったら、前の本文�
   expect(await close).toBe(true);
   expect(recoveryState().discarded.at(-1)?.content).toBe("確認のあとに替わった本文");
 });
+
+it.each(["外部変更", "外部削除"] as const)(
+  "通常保存の書込応答前に%sが届いても、決着まで終了確認を出さず、破棄して閉じるで誤失敗しない",
+  async (event) => {
+    const realSave = native.saveDocument;
+    let markWrote!: () => void;
+    const wrote = new Promise<void>((resolve) => {
+      markWrote = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await realSave(input);
+      markWrote();
+      await gate;
+      return written;
+    });
+
+    const saving = documentService.save();
+    try {
+      await wrote;
+
+      if (event === "外部変更") {
+        externalWrite("/notes/a.md", "EXTERNAL_C");
+        await documentService.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        expect(documentService.session?.saveState).toBe("conflict");
+      } else {
+        externalDelete("/notes/a.md");
+        documentService.handleExternalDelete("/notes/a.md");
+        expect(documentService.session?.saveState).toBe("missing");
+      }
+
+      let close!: Promise<boolean>;
+      await act(async () => {
+        close = requestClose();
+        await Promise.resolve();
+      });
+
+      // 未確定書込が決着するまでは終了確認を出さない。
+      expect(document.querySelector("dialog")?.open).not.toBe(true);
+
+      await act(async () => {
+        release();
+        await saving;
+      });
+
+      expect(document.querySelector("dialog")?.open).toBe(true);
+      expect(documentService.session?.text).toBe("書きかけの本文");
+
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("dialog button.discard")!.click();
+      });
+
+      expect(await close).toBe(true);
+      expect(showToast).not.toHaveBeenCalled();
+      expect(documentService.session).toBeNull();
+      expect(recoveryState().discarded.at(-1)?.content).toBe("書きかけの本文");
+      if (event === "外部変更") {
+        expect((await native.readDocument("/notes/a.md")).content).toBe("EXTERNAL_C");
+      }
+    } finally {
+      release();
+      await saving;
+    }
+  },
+);
+
+it.each([
+  ["外部変更", "名前を付けて保存"],
+  ["外部変更", "破棄して閉じる"],
+  ["外部削除", "名前を付けて保存"],
+  ["外部削除", "破棄して閉じる"],
+] as const)(
+  "部分取り込みの書込応答前に%sが届いても、決着まで終了確認を出さず、決着後の本文で%sできる",
+  async (event, action) => {
+    externalWrite("/notes/a.md", "EXTERNAL_B");
+    await documentService.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+    const compare = (await documentService.openConflictCompare())!;
+    expect(compare.mine).toBe("書きかけの本文");
+
+    const realSave = native.saveDocument;
+    let markWrote!: () => void;
+    const wrote = new Promise<void>((resolve) => {
+      markWrote = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+      const written = await realSave(input);
+      markWrote();
+      await gate;
+      return written;
+    });
+
+    const deciding = documentService.decideConflict(compare.revision, { content: "PARTIAL_P" });
+    try {
+      await wrote;
+
+      if (event === "外部変更") {
+        externalWrite("/notes/a.md", "EXTERNAL_C");
+        await documentService.handleExternalChange("/notes/a.md", await native.documentRevision("/notes/a.md"));
+        expect(documentService.session?.saveState).toBe("conflict");
+      } else {
+        externalDelete("/notes/a.md");
+        documentService.handleExternalDelete("/notes/a.md");
+        expect(documentService.session?.saveState).toBe("missing");
+      }
+      expect(documentService.session?.text).toBe("書きかけの本文");
+
+      let close!: Promise<boolean>;
+      await act(async () => {
+        close = requestClose();
+        await Promise.resolve();
+      });
+
+      // 部分取り込みが決着する前に、古い本文の終了確認を出さない。
+      expect(document.querySelector("dialog")?.open).not.toBe(true);
+
+      await act(async () => {
+        release();
+        await deciding;
+      });
+
+      expect(document.querySelector("dialog")?.open).toBe(true);
+      expect(documentService.session?.text).toBe("PARTIAL_P");
+
+      if (action === "名前を付けて保存") {
+        const copy = vi.spyOn(native, "saveMarkdownCopy").mockResolvedValueOnce(true);
+        await act(async () => {
+          document.querySelector<HTMLButtonElement>("dialog button:last-child")!.click();
+        });
+        expect(copy).toHaveBeenCalledWith({
+          path: "/notes/a.md",
+          content: "PARTIAL_P",
+          lineEnding: "lf",
+          hasBom: false,
+        });
+      } else {
+        await act(async () => {
+          document.querySelector<HTMLButtonElement>("dialog button.discard")!.click();
+        });
+      }
+
+      expect(await close).toBe(true);
+      expect(showToast).not.toHaveBeenCalled();
+      expect(documentService.session).toBeNull();
+      expect(recoveryState().discarded.map((r) => r.content)).toEqual(["書きかけの本文", "PARTIAL_P"]);
+      if (event === "外部変更") {
+        expect((await native.readDocument("/notes/a.md")).content).toBe("EXTERNAL_C");
+      }
+    } finally {
+      release();
+      await deciding;
+    }
+  },
+);
