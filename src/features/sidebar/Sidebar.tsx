@@ -7,71 +7,44 @@
  * Settings 上の強い divider / `Saved` 文字列。
  */
 
-import {
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { DocumentSummary, SaveState } from "@/domain/document/types";
 import type { RecentFile } from "@/domain/document/recents";
-import {
-  EMPTY_SELECTION,
-  nextSelection,
-  type SelectionClick,
-  type SidebarSelection,
-} from "@/domain/document/selection";
-import { formatCreatedAt } from "@/domain/document/timestamps";
+import type { SidebarSelection } from "@/domain/document/selection";
 import type { WorkspaceEntry } from "@/domain/document/workspaces";
-import { buildTree, type TreeRow } from "@/services/workspace-service";
 import {
   ArchiveIcon,
-  ChevronDownIcon,
-  ChevronIcon,
-  FileIcon,
-  FolderIcon,
-  PinIcon,
   PlusIcon,
   SettingsIcon,
   SidebarIcon,
   WorkspaceIcon,
 } from "@/ui/components/icons";
-import { Tooltip, TooltipButton, useTruncationTooltip } from "@/ui/components/Tooltip";
+import { Tooltip, TooltipButton } from "@/ui/components/Tooltip";
 import { preloadable, preloadWhenIdle } from "@/ui/preloadable";
-import { SaveDot } from "./SaveDot";
 import "./sidebar.css";
 
-const RecentList = preloadable(() => import("./RecentList").then((m) => m.RecentList));
-const WorkspacePicker = preloadable(() => import("./WorkspacePicker").then((m) => m.WorkspacePicker));
+const SidebarExpanded = preloadable(() =>
+  import("./SidebarExpanded").then((m) => m.SidebarExpanded),
+);
+const WorkspacePicker = preloadable(() =>
+  import("./WorkspacePicker").then((m) => m.WorkspacePicker),
+);
 
 interface SidebarProps {
   documents: DocumentSummary[];
-  /**
-   * Workspace 外で開いたファイル（ADR-013）。新しい順、履歴ぶんすべて。
-   * 何件見せるかは Sidebar 側の畳み状態で決める。
-   */
   recents: RecentFile[];
-  /** 過去に開いた Workspace（ADR-016）。新しい順。 */
   workspaces: WorkspaceEntry[];
-  /** 今開いている Workspace の root path。 */
   workspaceRoot: string | null;
-  /** 今開いている Workspace の表示名。未選択なら null。 */
   workspaceName: string | null;
   archived: string[];
-  /** ピン止め（ADR-020）。区分の先頭へ寄せる。Recent には効かない。 */
   pinned: string[];
   expandedFolders: string[];
   activePath: string | null;
-  /** まとめて選択（ADR-024）。Notes と Archive のファイル行だけが対象。 */
   selection: SidebarSelection;
   saveState: SaveState;
   collapsed: boolean;
   compact: boolean;
-  /** ファイル行の右端に作成日時を添える（ADR-019 §4）。Recent には出さない。 */
   showCreatedAt: boolean;
-  /** 静かなトーン遷移を当てる対象パス（ADR-036）。 */
   flash?: readonly string[];
   onToggleCollapsed: () => void;
   onSelect: (doc: DocumentSummary) => void;
@@ -79,7 +52,6 @@ interface SidebarProps {
   onNewNote: () => void;
   onToggleFolder: (path: string) => void;
   onOpenSettings: () => void;
-  /** 選択の中を右クリックしたときは、対象の相対パス一覧も渡す（ADR-024 §6）。 */
   onContextMenu: (
     doc: DocumentSummary,
     position: { x: number; y: number },
@@ -88,276 +60,40 @@ interface SidebarProps {
   onSelectRecent: (file: RecentFile) => void;
   onRecentContextMenu: (file: RecentFile, position: { x: number; y: number }) => void;
   onSelectWorkspace: (entry: WorkspaceEntry) => void;
-  /** フォルダを選んで Workspace として開く。ドロップダウン最下部から呼ぶ。 */
   onOpenWorkspace: () => void;
-  onWorkspaceContextMenu: (
-    entry: WorkspaceEntry,
-    position: { x: number; y: number },
-  ) => void;
-}
-
-
-/** 修飾キーからクリックの意味を決める（ADR-024 §2）。macOS の Meta は Ctrl と同じ扱い。 */
-function clickKind(e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): SelectionClick {
-  if (e.shiftKey) return "range";
-  if (e.ctrlKey || e.metaKey) return "toggle";
-  return "plain";
-}
-
-function FileRow({
-  row,
-  active,
-  selected,
-  flash,
-  saveState,
-  showCreatedAt,
-  onFileClick,
-  onContextMenu,
-}: {
-  row: Extract<TreeRow, { kind: "file" }>;
-  active: boolean;
-  selected: boolean;
-  flash?: boolean;
-  saveState: SaveState;
-  showCreatedAt: boolean;
-  onFileClick: (doc: DocumentSummary, click: SelectionClick) => void;
-  onContextMenu: (doc: DocumentSummary, position: { x: number; y: number }) => void;
-}) {
-  const { ref, tooltip, handlers } = useTruncationTooltip(row.document.filename);
-
-  return (
-    <>
-      <button
-        type="button"
-        className={`tree-row tree-row--file${active ? " is-active" : ""}${
-          selected ? " is-selected" : ""
-        }${flash ? " is-quiet-flash" : ""}`}
-        style={{ paddingLeft: `${8 + row.depth * 13}px` }}
-        aria-current={active ? "true" : undefined}
-        // Shift+クリックの前に、行をまたぐ文字選択が始まらないようにする。
-        onMouseDown={(e) => {
-          if (e.shiftKey) e.preventDefault();
-        }}
-        onClick={(e) => onFileClick(row.document, clickKind(e))}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onContextMenu(row.document, { x: e.clientX, y: e.clientY });
-        }}
-        {...handlers}
-      >
-        {row.pinned ? <PinIcon className="tree-icon tree-pin" /> : <FileIcon className="tree-icon" />}
-        <span className="tree-label" ref={ref}>
-          {row.document.filename}
-        </span>
-        {showCreatedAt ? (
-          <span className="tree-time">{formatCreatedAt(row.document.createdAt)}</span>
-        ) : null}
-        {active ? <SaveDot state={saveState} /> : null}
-      </button>
-      {tooltip}
-    </>
-  );
-}
-
-/** 下端に固定した区分は、行が増えても Sidebar を押し上げないよう一覧だけをスクロールさせる。 */
-function SectionRows({ docked, children }: { docked: boolean; children: ReactNode }) {
-  return docked ? <div className="dock-list">{children}</div> : <>{children}</>;
-}
-
-function Section({
-  label,
-  rows,
-  activePath,
-  selectedPaths,
-  flash,
-  saveState,
-  showCreatedAt,
-  onFileClick,
-  onToggleFolder,
-  onContextMenu,
-  action,
-  disclosure,
-}: {
-  label: string;
-  rows: TreeRow[];
-  activePath: string | null;
-  selectedPaths: ReadonlySet<string>;
-  flash?: readonly string[];
-  saveState: SaveState;
-  showCreatedAt: boolean;
-  onFileClick: (doc: DocumentSummary, click: SelectionClick) => void;
-  onToggleFolder: (path: string) => void;
-  onContextMenu: (doc: DocumentSummary, position: { x: number; y: number }) => void;
-  action?: { label: string; shortcut?: string; onClick: () => void };
-  /**
-   * 見出しごと畳めるようにし、Sidebar の下端へ固定する（ADR-023）。渡さない区分は常に開いたまま。
-   * 開くと一覧は見出しの下に出るが、区分ごと下端に据わっているので、見た目は上へ伸びる。
-   */
-  disclosure?: { open: boolean; onToggle: () => void };
-}) {
-  if (rows.length === 0 && !action) return null;
-
-  const visibleRows = disclosure && !disclosure.open ? [] : rows;
-
-  return (
-    <section className={disclosure ? "sidebar-dock" : "tree-section"}>
-      {disclosure ? (
-        <button
-          type="button"
-          className="section-head section-head--toggle"
-          aria-expanded={disclosure.open}
-          onClick={disclosure.onToggle}
-        >
-          <span className="section-label">{label}</span>
-          <ChevronDownIcon className="recent-caret" />
-        </button>
-      ) : (
-        <div className="section-head">
-          <h2 className="section-label">{label}</h2>
-          {action ? (
-            <TooltipButton
-              className="section-action"
-              label={action.label}
-              shortcut={action.shortcut}
-              onClick={action.onClick}
-            >
-              <PlusIcon />
-            </TooltipButton>
-          ) : null}
-        </div>
-      )}
-
-      <SectionRows docked={disclosure !== undefined}>
-        {visibleRows.map((row) =>
-          row.kind === "folder" ? (
-            <button
-              key={`folder:${row.path}`}
-              type="button"
-              className="tree-row tree-row--folder"
-              style={{ paddingLeft: `${8 + row.depth * 13}px` }}
-              aria-expanded={row.expanded}
-              onClick={() => onToggleFolder(row.path)}
-            >
-              <ChevronIcon
-                className={`tree-chevron${row.expanded ? " is-expanded" : ""}`}
-              />
-              <FolderIcon className="tree-icon" />
-              <span className="tree-label">{row.name}</span>
-            </button>
-          ) : (
-            <FileRow
-              key={row.document.path}
-              row={row}
-              active={row.document.path === activePath}
-              selected={selectedPaths.has(row.document.relativePath)}
-              flash={
-                flash?.includes(row.document.path) ||
-                flash?.includes(row.document.relativePath)
-              }
-              saveState={saveState}
-              showCreatedAt={showCreatedAt}
-              onFileClick={onFileClick}
-              onContextMenu={onContextMenu}
-            />
-          ),
-        )}
-      </SectionRows>
-    </section>
-  );
+  onWorkspaceContextMenu: (entry: WorkspaceEntry, position: { x: number; y: number }) => void;
 }
 
 export function Sidebar(props: SidebarProps) {
   const {
-    documents,
-    recents,
     workspaces,
     workspaceRoot,
-    workspaceName,
-    archived,
-    pinned,
-    expandedFolders,
-    activePath,
-    selection,
     saveState,
     collapsed,
     compact,
-    showCreatedAt,
-    flash,
     onToggleCollapsed,
-    onSelect,
-    onSelectionChange,
     onNewNote,
-    onToggleFolder,
     onOpenSettings,
-    onContextMenu,
-    onSelectRecent,
-    onRecentContextMenu,
     onSelectWorkspace,
     onOpenWorkspace,
     onWorkspaceContextMenu,
   } = props;
 
-  const notes = buildTree(documents, archived, expandedFolders, "notes", pinned);
-  const archiveRows = buildTree(documents, archived, expandedFolders, "archive", pinned);
   const hasDirty = saveState !== "clean";
-
   const [pickerOpen, setPickerOpen] = useState(false);
-  /*
-   * Recent は畳んだ状態で始める。開いていると Notes より下が賑やかになり、
-   * 「たまに戻る」ためのものが常に視界へ入る（ui-spec.md §2）。
-   */
-  const [recentOpen, setRecentOpen] = useState(false);
-  const [recentExpanded, setRecentExpanded] = useState(false);
-  // Archive も同じ理由で畳んだ状態から始める（ADR-023）。開閉は metadata に保存しない。
+  // Archive は畳んだ状態から始める（ADR-023）。開閉は metadata に保存しない。
   const [archiveOpen, setArchiveOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const closePicker = useCallback(() => setPickerOpen(false), []);
+  const togglePicker = useCallback(() => setPickerOpen((open) => !open), []);
+  const toggleArchive = useCallback(() => setArchiveOpen((open) => !open), []);
+  const openArchive = useCallback(() => setArchiveOpen(true), []);
 
-  // 切り替えは押してすぐ出したい。起動して手が空いたら読んでおく。
-  useEffect(() => preloadWhenIdle([WorkspacePicker.preload, RecentList.preload]), []);
+  // 展開・切り替えは押してすぐ出したい。起動して手が空いたら読んでおく。
+  useEffect(() => preloadWhenIdle([SidebarExpanded.preload, WorkspacePicker.preload]), []);
 
   // Workspace が変わったら閉じる。Context menu の「開く」から切り替えたときもここで閉じる。
   useEffect(() => setPickerOpen(false), [workspaceRoot]);
-
-  const activeInArchive = archiveRows.some(
-    (row) => row.kind === "file" && row.document.path === activePath,
-  );
-
-  /*
-   * 開いているノートが Archive 側にあるなら開く（ADR-023 §3）。行が見えないと Active 表示が出ない。
-   * activePath も依存に入れているので、自分で閉じた状態は次のノートを開くまで保たれる。
-   */
-  useEffect(() => {
-    if (activeInArchive) setArchiveOpen(true);
-  }, [activePath, activeInArchive]);
-
-  /*
-   * 選択と Shift の範囲が乗る並び（ADR-024 §3）。
-   * いま見えているファイル行だけを Notes → Archive の順に置く。畳んだフォルダの中と、
-   * 閉じている Archive の行は入らないので、見えない行へ操作が及ばない。
-   */
-  const fileOrder = [...notes, ...(archiveOpen ? archiveRows : [])].flatMap((row) =>
-    row.kind === "file" ? [row.document.relativePath] : [],
-  );
-  const visible = new Set(fileOrder);
-  const selected = selection.paths.filter((path) => visible.has(path));
-  const selectedSet = new Set(selected);
-
-  const onFileClick = (doc: DocumentSummary, click: SelectionClick) => {
-    if (click !== "plain") {
-      onSelectionChange(nextSelection(selection, fileOrder, doc.relativePath, click));
-      return;
-    }
-    if (selection.paths.length > 0) onSelectionChange(EMPTY_SELECTION);
-    onSelect(doc);
-  };
-
-  const onFileContextMenu = (doc: DocumentSummary, position: { x: number; y: number }) => {
-    const inside = selectedSet.has(doc.relativePath);
-    // 選択の外を押したら選択を捨てて、従来どおり 1 件のメニューへ戻す（ADR-024 §6）。
-    if (!inside && selection.paths.length > 0) onSelectionChange(EMPTY_SELECTION);
-    onContextMenu(doc, position, inside && selected.length > 1 ? selected : undefined);
-  };
 
   const picker = pickerOpen ? (
     <Suspense fallback={null}>
@@ -405,7 +141,7 @@ export function Sidebar(props: SidebarProps) {
             label="Workspace を切り替える"
             aria-haspopup="menu"
             aria-expanded={pickerOpen}
-            onClick={() => setPickerOpen((open) => !open)}
+            onClick={togglePicker}
           >
             <WorkspaceIcon />
           </TooltipButton>
@@ -445,126 +181,19 @@ export function Sidebar(props: SidebarProps) {
   }
 
   return (
-    <aside className="sidebar" data-compact={compact}>
-      <div className="sidebar-top" data-tauri-drag-region="deep">
-        <TooltipButton
-          className="icon-btn"
-          label="サイドバーを閉じる"
-          shortcut="Ctrl+B"
-          onClick={onToggleCollapsed}
-        >
-          <SidebarIcon />
-        </TooltipButton>
-      </div>
-
-      <nav className="tree" aria-label="ファイル">
-        {/*
-          今開いている Workspace（ADR-016）。
-          履歴を並べるのではなく 1 行だけ出し、切り替えは右の ⌄ から。
-        */}
-        <section className="tree-section">
-          <div className="section-head">
-            <h2 className="section-label">ワークスペース</h2>
-            <TooltipButton
-              className="section-action"
-              label="Workspace を切り替える"
-              aria-haspopup="menu"
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen((open) => !open)}
-            >
-              <ChevronDownIcon className={`ws-caret${pickerOpen ? " is-open" : ""}`} />
-            </TooltipButton>
-          </div>
-          <button
-            type="button"
-            ref={anchorRef}
-            className={`tree-row tree-row--file${workspaceName ? " is-active" : ""}`}
-            style={{ paddingLeft: "8px" }}
-            title={workspaceRoot ?? undefined}
-            aria-haspopup="menu"
-            aria-expanded={pickerOpen}
-            onClick={() => setPickerOpen((open) => !open)}
-          >
-            <WorkspaceIcon className="tree-icon" />
-            <span className="tree-label">{workspaceName ?? "Workspace を選択"}</span>
-          </button>
-        </section>
-
-        <Section
-          label="ノート"
-          rows={notes}
-          activePath={activePath}
-          selectedPaths={selectedSet}
-          flash={flash}
-          saveState={saveState}
-          showCreatedAt={showCreatedAt}
-          onFileClick={onFileClick}
-          onToggleFolder={onToggleFolder}
-          onContextMenu={onFileContextMenu}
-          action={{ label: "新規ノート", shortcut: "Ctrl+N", onClick: onNewNote }}
-        />
-      </nav>
-
-      {picker}
-
-      {/*
-        Archive（ADR-023）。Notes をできるだけ多く見せるため、Recent と同じく下端へ固定する。
-      */}
-      <Section
-        label="アーカイブ"
-        rows={archiveRows}
-        activePath={activePath}
-        selectedPaths={selectedSet}
-        flash={flash}
-        saveState={saveState}
-        showCreatedAt={showCreatedAt}
-        onFileClick={onFileClick}
-        onToggleFolder={onToggleFolder}
-        onContextMenu={onFileContextMenu}
-        disclosure={{ open: archiveOpen, onToggle: () => setArchiveOpen((open) => !open) }}
+    <Suspense fallback={<aside className="sidebar" data-compact={compact} />}>
+      <SidebarExpanded
+        {...props}
+        pickerOpen={pickerOpen}
+        archiveOpen={archiveOpen}
+        anchorRef={anchorRef}
+        picker={picker}
+        onTogglePicker={togglePicker}
+        onToggleArchive={toggleArchive}
+        onOpenArchive={openArchive}
       />
-
-      {/*
-        Workspace 外で開いたファイル（ADR-013）。新しい順。
-        Notes と一緒にスクロールさせず、Sidebar の下端へ固定する。
-      */}
-      {recents.length > 0 ? (
-        <section className="sidebar-recent" aria-label="Recent">
-          <button
-            type="button"
-            className="section-head section-head--toggle"
-            aria-expanded={recentOpen}
-            aria-controls="recent-list"
-            onClick={() => setRecentOpen((open) => !open)}
-          >
-            <span className="section-label">最近のファイル</span>
-            <ChevronDownIcon className="recent-caret" />
-          </button>
-          {recentOpen ? (
-            <Suspense fallback={null}>
-              <RecentList
-                recents={recents}
-                expanded={recentExpanded}
-                activePath={activePath}
-                flash={flash}
-                saveState={saveState}
-                onToggleExpanded={() => setRecentExpanded((expanded) => !expanded)}
-                onSelect={onSelectRecent}
-                onContextMenu={onRecentContextMenu}
-              />
-            </Suspense>
-          ) : null}
-        </section>
-      ) : null}
-
-      <div className="sidebar-bottom">
-        <button type="button" className="utility-row" onClick={onOpenSettings}>
-          <SettingsIcon className="tree-icon" />
-          <span>設定</span>
-        </button>
-      </div>
-    </aside>
+    </Suspense>
   );
 }
 
-export { Tooltip };
+export { SidebarExpanded, Tooltip };

@@ -12,7 +12,7 @@ import type { ShowToast } from "@/ui/components/Banner";
 import { CommandPalette, type Command } from "@/features/command-palette/CommandPalette";
 import { FOCUS_TOGGLES, type FocusToggle } from "@/features/shell/focus-toggles";
 import { documentService } from "@/services/document-service";
-import * as native from "@/services/native-bridge";
+import { saveAsPdf } from "@/services/native-bridge/deferred";
 import { settingsService, type ViewMode } from "@/services/settings-service";
 
 export interface AppCommandActions {
@@ -81,7 +81,7 @@ async function exportPdf(actions: AppCommandActions): Promise<void> {
     actions.showToast({ urgency: "action_required", message: "先にノートを開いてください" });
     return;
   }
-  const target = await native.saveAsPdf(`${current.title}.pdf`);
+  const target = await saveAsPdf(`${current.title}.pdf`);
   if (target) actions.startPdfExport(target);
 }
 

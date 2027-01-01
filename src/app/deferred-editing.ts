@@ -16,10 +16,13 @@ import { NativeError } from "@/domain/document/errors";
 import { detectFrontmatter } from "@/domain/document/frontmatter-slice";
 import { pastedImageFilename } from "@/domain/document/pasted-image";
 import { toggleTaskLine } from "@/domain/document/task-list";
+import { documentService } from "@/services/document-service";
+import { filenameWithExtension } from "@/domain/document/types";
+import { workspaceService } from "@/services/workspace-service";
 import { HEADING_ID_PREFIX } from "@/domain/document/types";
 import type { SearchHit } from "@/features/search/SearchAllPanel";
 import { HEADING_MARGIN } from "@/features/toc/use-active-heading";
-import * as native from "@/services/native-bridge";
+import * as deferredNative from "@/services/native-bridge/deferred";
 import type { ViewMode } from "@/services/settings-service";
 import type { ShowToast } from "@/ui/components/Banner";
 
@@ -50,7 +53,7 @@ export async function savePastedImage(
   const filename = pastedImageFilename(new Date(), file.type);
   if (!filename) return null;
   try {
-    const saved = await native.savePastedImage(notePath, filename, await fileToBase64(file));
+    const saved = await deferredNative.savePastedImage(notePath, filename, await fileToBase64(file));
     return saved.relativePath;
   } catch (error) {
     showToast({
@@ -138,4 +141,46 @@ export function selectSearchHit(view: EditorView, fileText: string, hit: SearchH
     effects: EditorView.scrollIntoView(from, { y: "center" }),
   });
   view.focus();
+}
+
+/** Preview で、本文の `line` 行目以前に始まる最後の要素（ADR-012 の data-source-line）。 */
+export function previewElementAtLine(pane: HTMLElement, line: number): HTMLElement | null {
+  let found: { line: number; el: HTMLElement } | null = null;
+  for (const el of pane.querySelectorAll<HTMLElement>("[data-source-line]")) {
+    const rawLine = Number(el.dataset.sourceLine);
+    if (!Number.isFinite(rawLine)) continue;
+    const section = el.parentElement?.hasAttribute("data-section-line-offset")
+      ? el.parentElement
+      : el.closest<HTMLElement>("[data-section-line-offset]");
+    const offset = Number(section?.dataset.sectionLineOffset ?? 0);
+    const at = rawLine + (Number.isFinite(offset) ? offset : 0);
+    if (at > line) continue;
+    if (!found || at >= found.line) found = { line: at, el };
+  }
+  return found?.el ?? null;
+}
+
+/** Read モードで Preview を指定行までスクロールする。対象要素があれば true。 */
+export function scrollPreviewToLine(pane: HTMLElement, line: number, margin = 40): boolean {
+  const target = previewElementAtLine(pane, line);
+  if (!target) return false;
+  pane.scrollTo({ top: scrollTopFor(pane, target, margin) });
+  return true;
+}
+
+/** タイトル欄の確定による Rename。エラー時は表示用メッセージを返す。 */
+export async function commitTitleRename(
+  nextTitle: string,
+  currentFilename: string,
+): Promise<string | null> {
+  try {
+    if (!(await documentService.rename(filenameWithExtension(nextTitle, currentFilename)))) {
+      return null;
+    }
+    await Promise.all([workspaceService.refresh(), workspaceService.reloadMetadata()]);
+    workspaceService.setActive(documentService.session?.path ?? null);
+    return null;
+  } catch (error) {
+    return error instanceof NativeError ? error.message : "名前を変更できません";
+  }
 }

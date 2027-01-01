@@ -13,9 +13,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SearchFileResult, SearchMatch, SearchResults } from "@/domain/document/types";
-import * as native from "@/services/native-bridge";
+import { searchWorkspace } from "@/services/native-bridge/deferred";
 import { NativeError } from "@/domain/document/errors";
-import { ArchiveIcon, FileIcon } from "@/ui/components/icons";
+import { ArchiveIcon } from "@/ui/components/icons";
+import { FileIcon } from "@/ui/components/deferred-icons";
 import { whenNotComposing } from "@/ui/ime";
 import "./search-all.css";
 
@@ -143,8 +144,7 @@ export function SearchAllPanel({
     const id = ++runId.current;
     setRunning(true);
     const timer = setTimeout(() => {
-      void native
-        .searchWorkspace({ query: trimmed, includeArchived, caseSensitive })
+      void searchWorkspace({ query: trimmed, includeArchived, caseSensitive })
         .then((next) => {
           if (runId.current !== id) return;
           setResults(next);

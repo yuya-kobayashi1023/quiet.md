@@ -8,16 +8,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AUTOSAVE_DELAY,
+  CONFLICT_CHANGED_MESSAGE,
   DocumentService,
   RECOVERED_STALE_MESSAGE,
   STALE_CONFLICT_MESSAGE,
+  type DiskRevision,
 } from "./index";
 import {
+  externalDelete,
   externalWrite,
   recoveryState,
   resetFallback,
   seedRecovery,
   setFallbackDelay,
+  setFallbackExternalKeepError,
 } from "@/services/native-bridge/browser-fallback";
 import * as native from "@/services/native-bridge";
 
@@ -962,5 +966,428 @@ describe("Crash recovery", () => {
     expect(await service.close(failed)).toBe(true);
     expect(live()).toBeUndefined();
     expect(discarded()).toEqual(["失いたくない"]);
+  });
+});
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("ADR-041: 外部版退避中の再競合・削除優先・統一 deleteEpoch の固定順序検証（#104）", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setFallbackDelay(0);
+    setFallbackExternalKeepError(null);
+    resetFallback();
+    vi.useFakeTimers();
+  });
+
+  /** 古い控え（stale）の競合状態（基準版 A、ディスク B、画面 M）を作る。 */
+  async function openStaleConflict(mine = "原稿 M", externalB = "外部版 B") {
+    const base = await native.documentRevision(A);
+    seedRecovery(A, mine, base);
+    vi.setSystemTime(Date.now() + 1000);
+    externalWrite(A, externalB);
+    const revB = await native.documentRevision(A);
+    const service = new DocumentService();
+    await service.open(A);
+    service.acceptRecovered();
+    await service.save();
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.store.get().incoming?.revision.contentHash).toBe(revB.contentHash);
+    return { service, base, revB };
+  }
+
+  it("行 #25・#33〜#35: 退避中に B → C へ変わり backupExternalRevision が CONFLICT なら、最新 C を incoming へ反映し decideConflict は changed を返す", async () => {
+    const { service, base, revB } = await openStaleConflict();
+    const saveSpy = vi.spyOn(native, "saveDocument");
+    const realBackup = native.backupExternalRevision;
+    vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async (path, expected) => {
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "外部版 C");
+      return realBackup(path, expected);
+    });
+
+    const decided = await service.decideConflict(revB, "mine");
+    const revC = await native.documentRevision(A);
+
+    expect(decided).toEqual({ outcome: "changed", apply: null });
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(await disk()).toBe("外部版 C");
+    expect(service.session).toMatchObject({
+      text: "原稿 M",
+      saveState: "conflict",
+      revision: base,
+      problem: { kind: "conflict", message: CONFLICT_CHANGED_MESSAGE },
+    });
+    expect(service.store.get().incoming?.revision.contentHash).toBe(revC.contentHash);
+    expect(live()).toBe("原稿 M");
+  });
+
+  it("行 #25・#35: 退避 CONFLICT 後にディスクが B へ巻き戻っても、自動保存せず選び直させる", async () => {
+    const { service } = await openStaleConflict();
+    const saveSpy = vi.spyOn(native, "saveDocument");
+    vi.spyOn(native, "backupExternalRevision").mockRejectedValueOnce(new native.NativeError("CONFLICT"));
+
+    const outcome = await service.keepMine();
+
+    expect(outcome).toBe("changed");
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(service.session).toMatchObject({
+      text: "原稿 M",
+      saveState: "conflict",
+      problem: { kind: "conflict", message: CONFLICT_CHANGED_MESSAGE },
+    });
+    expect(await disk()).toBe("外部版 B");
+  });
+
+  it("行 #21・#30・#41: keepMine の二重押下は同一スナップショットで合流し、rechecking 中の後続押下は C を上書きせず即時失効する", async () => {
+    const { service } = await openStaleConflict();
+    const backupGate = deferred<void>();
+    const realBackup = native.backupExternalRevision;
+    const backupSpy = vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async (path, expected) => {
+      await backupGate.promise;
+      return realBackup(path, expected);
+    });
+    const saveSpy = vi.spyOn(native, "saveDocument");
+
+    const first = service.keepMine();
+    const second = service.keepMine();
+    await vi.advanceTimersByTimeAsync(0);
+    // 退避中の二重押下も同一スナップショットなら合流する。
+    const third = service.keepMine();
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+
+    // 退避が CONFLICT になり rechecking へ入った直後の押下は即時失効し、C を上書きしない。
+    const recheckGate = deferred<DiskRevision>();
+    const realRev = native.documentRevision;
+    vi.spyOn(native, "documentRevision").mockImplementationOnce(() => recheckGate.promise);
+    vi.setSystemTime(Date.now() + 1000);
+    externalWrite(A, "外部版 C");
+    backupGate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const duringRecheck = await service.keepMine();
+    expect(duringRecheck).toBe("unresolved");
+
+    const revC = await realRev(A);
+    recheckGate.resolve(revC);
+    expect(await first).toBe("changed");
+    expect(backupSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(await disk()).toBe("外部版 C");
+    expect(service.store.get().incoming?.revision.contentHash).toBe(revC.contentHash);
+  });
+
+  it("行 #24・#34・#42: preparing 中の B' → 遅延 B は mismatch で送信を止め、backing_up 中の純粋な重複 B 通知は有界再照合後に保存へ進む", async () => {
+    // (1) backing_up 中の純粋な重複 B 通知は 1 回の再照合で B 一致を確認して保存へ進む（行 #24）。
+    {
+      const { service, revB } = await openStaleConflict();
+      const realBackup = native.backupExternalRevision;
+      vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async (path, expected) => {
+        await service.handleExternalChange(A, revB);
+        return realBackup(path, expected);
+      });
+      expect(await service.keepMine()).toBe("resolved");
+      expect(await disk()).toBe("原稿 M");
+      expect(service.session?.saveState).toBe("clean");
+    }
+
+    // (2) preparing 中に B' 通知→遅延 B 通知が届くと、mismatch により sendWrite を止め rechecking で D に収束する（行 #34・#42）。
+    resetFallback();
+    const { service, revB } = await openStaleConflict();
+    const saveSpy = vi.spyOn(native, "saveDocument");
+    const realReadSnap = native.readRecoverySnapshot;
+    vi.spyOn(native, "readRecoverySnapshot").mockImplementationOnce(async (path) => {
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "外部版 C");
+      const revC = await native.documentRevision(A);
+      await service.handleExternalChange(A, revC);
+      await service.handleExternalChange(A, revB);
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "外部版 D");
+      return realReadSnap(path);
+    });
+
+    expect(await service.keepMine()).toBe("changed");
+    const revD = await native.documentRevision(A);
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(await disk()).toBe("外部版 D");
+    expect(service.session?.saveState).toBe("conflict");
+    expect(service.store.get().incoming?.revision.contentHash).toBe(revD.contentHash);
+  });
+
+  it("行 #27・#28: 退避先 NOT_FOUND（原本 B 実在）は conflict / NOT_KEPT_MESSAGE、原本 NOT_FOUND は missing に分離する", async () => {
+    // 退避先のみ NOT_FOUND（原本 B は残っている）
+    {
+      const { service, revB } = await openStaleConflict();
+      vi.spyOn(native, "backupExternalRevision").mockRejectedValueOnce(new native.NativeError("NOT_FOUND"));
+      expect(await service.keepMine()).toBe("unresolved");
+      expect(service.session).toMatchObject({
+        saveState: "conflict",
+        problem: { kind: "conflict", message: "ファイルの今の内容を退避できないため、上書きしませんでした。" },
+      });
+      expect(service.store.get().incoming?.revision.contentHash).toBe(revB.contentHash);
+    }
+
+    // 原本そのものが削除された NOT_FOUND
+    resetFallback();
+    const { service } = await openStaleConflict();
+    vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async () => {
+      externalDelete(A);
+      throw new native.NativeError("NOT_FOUND");
+    });
+    expect(await service.keepMine()).toBe("unresolved");
+    expect(service.session).toMatchObject({
+      text: "原稿 M",
+      saveState: "missing",
+      problem: { kind: "missing" },
+    });
+    expect(service.store.get().incoming).toBeNull();
+  });
+
+  it("行 #12（issuecomment-8064413512）: idle (missing) で遅延 C の照会①が NOT_FOUND を読み応答前に E の Created で照会②が開始されても、新世代で再照会し安定 E を確認・再削除なら欠落を保つ", async () => {
+    // (a) 安定した再作成 E: 追加通知が来なくても新世代の再照会で E を確認して conflict(E) に移る。
+    {
+      const service = new DocumentService();
+      await service.open(A);
+      service.setAutosave(false);
+      service.edit("未保存 M");
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "遅延 C");
+      const revC = await native.documentRevision(A);
+      externalDelete(A);
+      service.handleExternalDelete(A);
+      expect(service.session?.saveState).toBe("missing");
+
+      const probe1 = deferred<DiskRevision>();
+      const probe2 = deferred<DiskRevision>();
+      const realRev = native.documentRevision;
+      const revSpy = vi
+        .spyOn(native, "documentRevision")
+        .mockImplementationOnce(() => probe1.promise)
+        .mockImplementationOnce(() => probe2.promise);
+
+      // ① 遅延 C 通知による照会開始（ディスク欠落中に発行）
+      const p1 = service.handleExternalChange(A, revC);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 応答前に実再作成 E と Created 単独通知 → ② 照会開始
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "再作成 E");
+      const revE = await realRev(A);
+      const p2 = service.handleExternalCreate(A);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // ① が NOT_FOUND で返り deleteEpoch が進む（② の開始世代は失効）→ 候補保持により新世代で再照会③して E を確認
+      probe1.reject(new native.NativeError("NOT_FOUND"));
+      probe2.resolve(revE);
+      await Promise.all([p1, p2]);
+
+      expect(revSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(service.session).toMatchObject({ text: "未保存 M", saveState: "conflict" });
+      expect(service.store.get().incoming?.revision.contentHash).toBe(revE.contentHash);
+      expect(await disk()).toBe("再作成 E");
+    }
+
+    // (b) 途中で再削除された場合: missing / incoming = null を保ち、E へ巻き戻らない。
+    resetFallback();
+    vi.restoreAllMocks();
+    {
+      const service = new DocumentService();
+      await service.open(A);
+      service.setAutosave(false);
+      service.edit("未保存 M");
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "遅延 C");
+      const revC = await native.documentRevision(A);
+      externalDelete(A);
+      service.handleExternalDelete(A);
+
+      const probe1 = deferred<DiskRevision>();
+      const probe2 = deferred<DiskRevision>();
+      const realRev = native.documentRevision;
+      vi.spyOn(native, "documentRevision")
+        .mockImplementationOnce(() => probe1.promise)
+        .mockImplementationOnce(() => probe2.promise);
+
+      const p1 = service.handleExternalChange(A, revC);
+      await vi.advanceTimersByTimeAsync(0);
+
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "再作成 E");
+      const revE = await realRev(A);
+      const p2 = service.handleExternalCreate(A);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // 応答前に E が再削除される（実削除 + Removed 通知）
+      externalDelete(A);
+      service.handleExternalDelete(A);
+      probe1.reject(new native.NativeError("NOT_FOUND"));
+      probe2.resolve(revE);
+      await Promise.all([p1, p2]);
+
+      expect(service.session).toMatchObject({ text: "未保存 M", saveState: "missing" });
+      expect(service.store.get().incoming).toBeNull();
+    }
+  });
+
+  it("行 #50（issuecomment-8064413512）: settled → idle をまたぐ遅延通知照会①の NOT_FOUND と Created 照会②の重なりでも、安定 E を確認し再削除なら欠落を保つ", async () => {
+    for (const redelete of [false, true]) {
+      resetFallback();
+      vi.restoreAllMocks();
+      const service = new DocumentService();
+      await service.open(A);
+      service.setAutosave(false);
+      service.edit("原稿 M");
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "外部版 B");
+      const revB = await native.documentRevision(A);
+      await service.handleExternalChange(A, revB);
+
+      // settled（clearRecoverySnapshot 待ち）で止める
+      const clearGate = deferred<void>();
+      const realClear = native.clearRecoverySnapshot;
+      vi.spyOn(native, "clearRecoverySnapshot").mockImplementationOnce(async (path) => {
+        await clearGate.promise;
+        return realClear(path);
+      });
+      const keepPromise = service.keepMine();
+      await vi.advanceTimersByTimeAsync(0);
+      // 決着済み（settled）の状態で遅延 B 通知が届き、recheck ①が開始される。
+      const probe1 = deferred<DiskRevision>();
+      const probe2 = deferred<DiskRevision>();
+      const realRev = native.documentRevision;
+      vi.spyOn(native, "documentRevision")
+        .mockImplementationOnce(() => probe1.promise)
+        .mockImplementationOnce(() => probe2.promise);
+
+      const p1 = service.handleExternalChange(A, revB);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // settled → idle へ完了させる
+      clearGate.resolve();
+      expect(await keepPromise).toBe("resolved");
+
+      // ①の応答前に実再作成 E の Created で②を開始
+      vi.setSystemTime(Date.now() + 1000);
+      externalWrite(A, "再作成 E");
+      const revE = await realRev(A);
+      const p2 = service.handleExternalCreate(A);
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (redelete) {
+        externalDelete(A);
+        service.handleExternalDelete(A);
+      }
+      probe1.reject(new native.NativeError("NOT_FOUND"));
+      probe2.resolve(revE);
+      await Promise.all([p1, p2]);
+
+      if (redelete) {
+        expect(service.session?.saveState).toBe("missing");
+        expect(service.store.get().incoming).toBeNull();
+      } else {
+        expect(service.session?.saveState).toBe("conflict");
+        expect(service.store.get().incoming?.revision.contentHash).toBe(revE.contentHash);
+      }
+    }
+  });
+
+  it("行 #5〜#7: readCompare は NOT_FOUND で過去通知 B へフォールバックせず missing にして閉じ、B' は sameRevision で incoming を同期してループしない", async () => {
+    // (a) readCompare の NOT_FOUND で missing 確定・比較終了
+    {
+      const { service } = await openStaleConflict();
+      externalDelete(A);
+      const compared = await service.openConflictCompare();
+      expect(compared).toBeNull();
+      expect(service.session).toMatchObject({ text: "原稿 M", saveState: "missing" });
+      expect(service.store.get().incoming).toBeNull();
+      expect(service.store.get().compare).toBeUndefined();
+    }
+
+    // (b) 同一内容・更新時刻違い B' を初回比較で開くと incoming が B' へ同期され、続く decideConflict(B', "mine") が成功する
+    resetFallback();
+    {
+      const { service } = await openStaleConflict();
+      vi.setSystemTime(Date.now() + 2000);
+      externalWrite(A, "外部版 B");
+      const revBPrime = await native.documentRevision(A);
+      const compared = await service.openConflictCompare();
+      expect(compared?.revision.modifiedAt).toBe(revBPrime.modifiedAt);
+      expect(service.store.get().incoming?.revision.modifiedAt).toBe(revBPrime.modifiedAt);
+
+      const decided = await service.decideConflict(compared!.revision, "mine");
+      expect(decided).toEqual({ outcome: "resolved", apply: null });
+      expect(await disk()).toBe("原稿 M");
+      expect(service.session?.saveState).toBe("clean");
+    }
+  });
+
+  it("行 #3・#26・#43・#46: 送信前 IME 追記のみは上書きせず中断し、外部削除・再競合は追記より優先する", async () => {
+    // (a) backing_up 中の IME 追記のみ（外部変更なし）→ 原本を書かず conflict のまま M' を保持
+    {
+      const { service } = await openStaleConflict();
+      const saveSpy = vi.spyOn(native, "saveDocument");
+      const realBackup = native.backupExternalRevision;
+      vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async (path, expected) => {
+        service.markPendingEdit(A, service.store.get().loadId, () => "原稿 M+IME");
+        return realBackup(path, expected);
+      });
+      expect(await service.keepMine()).toBe("unresolved");
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(service.session).toMatchObject({ text: "原稿 M+IME", saveState: "conflict" });
+      expect(live()).toBe("原稿 M+IME");
+      expect(await disk()).toBe("外部版 B");
+    }
+
+    // (b) backing_up 中に IME 追記と外部削除が重なる → 削除が優先し missing / M' を保持
+    resetFallback();
+    vi.restoreAllMocks();
+    {
+      const { service } = await openStaleConflict();
+      const saveSpy = vi.spyOn(native, "saveDocument");
+      vi.spyOn(native, "backupExternalRevision").mockImplementationOnce(async () => {
+        service.markPendingEdit(A, service.store.get().loadId, () => "原稿 M+IME");
+        externalDelete(A);
+        service.handleExternalDelete(A);
+        throw new native.NativeError("NOT_FOUND");
+      });
+      expect(await service.keepMine()).toBe("unresolved");
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(service.session).toMatchObject({ text: "原稿 M+IME", saveState: "missing" });
+      expect(service.store.get().incoming).toBeNull();
+      expect(live()).toBe("原稿 M+IME");
+    }
+
+    // (c) writing → failed で EXTERNAL_NOT_KEPT かつ通知なしは notKept を保ち、削除先着なら missing が優先する（行 #46）
+    resetFallback();
+    vi.restoreAllMocks();
+    {
+      const { service } = await openStaleConflict();
+      setFallbackExternalKeepError("EXTERNAL_NOT_KEPT");
+      expect(await service.keepMine()).toBe("unresolved");
+      expect(service.session).toMatchObject({
+        saveState: "conflict",
+        problem: { kind: "conflict", notKept: "failed" },
+      });
+
+      const realSave = native.saveDocument;
+      vi.spyOn(native, "saveDocument").mockImplementationOnce(async (input) => {
+        externalDelete(A);
+        service.handleExternalDelete(A);
+        return realSave(input);
+      });
+      expect(await service.keepMine()).toBe("unresolved");
+      expect(service.session).toMatchObject({ saveState: "missing", problem: { kind: "missing" } });
+      expect(service.store.get().incoming).toBeNull();
+    }
   });
 });

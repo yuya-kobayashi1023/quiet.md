@@ -11,7 +11,8 @@
 
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import * as native from "@/services/native-bridge";
+import * as deferredNative from "@/services/native-bridge/deferred";
+import { NativeError } from "@/domain/document/errors";
 import { Preview } from "./Preview";
 import type { ShowToast } from "@/ui/components/Banner";
 import "./print.css";
@@ -51,7 +52,7 @@ export function PrintSheet({ path, title, body, frontmatterRaw, baseDir, onDone 
       const images = Array.from(sheet.current?.querySelectorAll("img") ?? []);
       await Promise.all(images.map((img) => img.decode().catch(() => {})));
       try {
-        await native.exportPdf(path);
+        await deferredNative.exportPdf(path);
         onDone(path, null);
       } catch (error) {
         onDone(path, error);
@@ -87,7 +88,7 @@ export function notifyPdfDone(showToast: ShowToast, path: string, error: unknown
   if (error) {
     showToast({
       urgency: "action_required",
-      message: error instanceof native.NativeError ? error.message : "PDF を書き出せませんでした",
+      message: error instanceof NativeError ? error.message : "PDF を書き出せませんでした",
     });
     return;
   }
@@ -99,7 +100,7 @@ export function notifyPdfDone(showToast: ShowToast, path: string, error: unknown
         label: "開く",
         // OS の既定のアプリで PDF そのものを開く。
         onClick: () =>
-          void native
+          void deferredNative
             .openPdf(path)
             .catch(() =>
               showToast({ urgency: "action_required", message: "PDF を開けませんでした" }),
@@ -109,7 +110,7 @@ export function notifyPdfDone(showToast: ShowToast, path: string, error: unknown
         label: "フォルダを開く",
         // 保存先のフォルダを開き、書き出した PDF を選択状態にする。
         onClick: () =>
-          void native
+          void deferredNative
             .revealPath(path)
             .catch(() =>
               showToast({ urgency: "action_required", message: "保存先を開けませんでした" }),

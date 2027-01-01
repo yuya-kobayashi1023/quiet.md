@@ -14,6 +14,7 @@ import { NativeError } from "@/domain/document/errors";
 import { documentService } from "@/services/document-service";
 import { settingsService } from "@/services/settings-service";
 import { workspaceService } from "@/services/workspace-service";
+import * as deferredNative from "@/services/native-bridge/deferred";
 import * as native from "@/services/native-bridge";
 
 export interface SidebarActionDeps {
@@ -36,7 +37,7 @@ export async function newNote(deps: SidebarActionDeps): Promise<void> {
   }
   try {
     if (!(await documentService.flush())) return;
-    const doc = await native.createDocument({});
+    const doc = await deferredNative.createDocument({});
     await workspaceService.refresh();
     if (!(await deps.openDocument(doc))) return;
     // 作成直後は Rename 状態に入る（interactions.md §4）。
@@ -51,7 +52,7 @@ export async function newNote(deps: SidebarActionDeps): Promise<void> {
 
 /** ファイルを選んで開く。Workspace の外でもよい（U-001）。 */
 export async function openFile(deps: SidebarActionDeps): Promise<void> {
-  const path = await native.chooseMarkdownFile();
+  const path = await deferredNative.chooseMarkdownFile();
   if (!path) return;
   try {
     await deps.openPath(path);
@@ -64,7 +65,7 @@ export async function openFile(deps: SidebarActionDeps): Promise<void> {
 }
 
 export async function openWorkspace(deps: SidebarActionDeps): Promise<void> {
-  const path = await native.chooseWorkspace();
+  const path = await deferredNative.chooseWorkspace();
   if (!path) return;
   try {
     await deps.openWorkspacePath(path);
@@ -114,13 +115,13 @@ export async function runWorkspaceAction(
         await openWorkspaceEntry(deps, entry);
         break;
       case "open-new-window":
-        await native.openWorkspaceInNewWindow(entry.path);
+        await deferredNative.openWorkspaceInNewWindow(entry.path);
         break;
       case "copy-path":
         await copyPath(deps, entry.path);
         break;
       case "reveal":
-        await native.revealPath(entry.path);
+        await deferredNative.revealPath(entry.path);
         break;
       case "forget":
         settingsService.forgetWorkspace(entry.path);
@@ -146,7 +147,7 @@ export async function runFileAction(
         await deps.openDocument(doc);
         break;
       case "open-new-window":
-        await native.openInNewWindow(doc.path);
+        await deferredNative.openInNewWindow(doc.path);
         break;
       case "rename":
         if (await deps.openDocument(doc)) deps.beginRename(doc.title);
@@ -157,7 +158,7 @@ export async function runFileAction(
         if (documentService.session?.path === doc.path || (await deps.openDocument(doc))) deps.openHistory();
         break;
       case "duplicate": {
-        const duplicatedPath = await native.duplicateDocument(doc.path);
+        const duplicatedPath = await deferredNative.duplicateDocument(doc.path);
         await workspaceService.refresh();
         deps.notifyQuiet(`${doc.filename} を複製しました`, undefined, [duplicatedPath]);
         break;
@@ -166,7 +167,7 @@ export async function runFileAction(
         await copyPath(deps, doc.path, [doc.path]);
         break;
       case "reveal":
-        await native.revealInFileManager(doc.path);
+        await deferredNative.revealInFileManager(doc.path);
         break;
       case "archive":
         await workspaceService.setArchived([doc.relativePath], true);
@@ -302,7 +303,7 @@ export async function runRecentAction(
         await openRecent(deps, file);
         break;
       case "open-new-window":
-        await native.openInNewWindow(file.path);
+        await deferredNative.openInNewWindow(file.path);
         break;
       case "open-folder": {
         await deps.openWorkspacePath(parentOf(file.path));
@@ -316,7 +317,7 @@ export async function runRecentAction(
         // Reveal は Workspace 内か、明示的に開いたファイルにしか使えない。
         // 行を操作した時点で明示的な選択なので、ここで許可を取る。
         await native.allowSingleFile(file.path);
-        await native.revealInFileManager(file.path);
+        await deferredNative.revealInFileManager(file.path);
         break;
       case "forget":
         settingsService.forgetRecent(file.path);

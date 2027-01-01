@@ -9,7 +9,7 @@ import { syntaxTree } from "@codemirror/language";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { editingRanges, type Span } from "@/domain/document/live-markdown";
 import { renderMarkdown } from "@/domain/document/markdown";
-import { openExternal } from "@/services/native-bridge";
+import { openExternal } from "@/services/native-bridge/deferred";
 import { LiveBlock, LiveTask } from "./live-widgets";
 import { showTableResult, type OpenTable } from "./table-edit";
 import "./live.css";

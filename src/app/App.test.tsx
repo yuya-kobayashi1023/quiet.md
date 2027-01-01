@@ -957,4 +957,57 @@ describe("データ消失リスク通知の Inline banner 昇格（ADR-036 §2.2
     expect(copyBtn.getAttribute("aria-label")).toBeNull();
     expect(copyBtn.textContent).toBe("コピーを保存…");
   });
+
+  it("ADR-041: FileWatchEvent::Created 単独通知を開いている DocumentService へ転送し、欠落後の再作成を競合として検知する", async () => {
+    vi.spyOn(native, "onWindowClose").mockResolvedValue(() => {});
+    let emitFileChange!: (event: native.FileWatchEvent) => void;
+    vi.spyOn(native, "onFileChange").mockImplementation(async (handler) => {
+      emitFileChange = handler;
+      return () => {};
+    });
+
+    await documentService.open("/notes/a.md");
+    documentService.setAutosave(false);
+    documentService.edit("# A\n未保存の下書き");
+
+    await act(async () => {
+      root.render(<App />);
+      await flushMicrotasks();
+    });
+
+    // 外部削除で missing 状態にする
+    await act(async () => {
+      externalWrite("/notes/a.md", "# A\n消される前");
+      emitFileChange({ type: "removed", path: "/notes/a.md" });
+      await flushMicrotasks();
+    });
+    expect(documentService.session?.saveState).toBe("missing");
+
+    // 別パスの Created は開いている文書へ影響しない
+    await act(async () => {
+      emitFileChange({ type: "created", path: "/notes/other.md" });
+      await flushMicrotasks();
+    });
+    expect(documentService.session?.saveState).toBe("missing");
+
+    // 開いているパスの実ディスク再作成 + Created 単独通知 → conflict へ遷移し下書きと再作成版を守る
+    await act(async () => {
+      externalWrite("/notes/a.md", "# A\n外で再作成された本文");
+      emitFileChange({ type: "created", path: "/notes/a.md" });
+      await flushMicrotasks();
+    });
+    expect(documentService.session).toMatchObject({
+      text: "# A\n未保存の下書き",
+      saveState: "conflict",
+      problem: { kind: "conflict" },
+    });
+    expect(documentService.store.get().incoming?.revision.contentHash).toBe(
+      (await native.documentRevision("/notes/a.md")).contentHash,
+    );
+
+    // afterEach の close が閉じられるようクリーンアップ
+    await act(async () => {
+      await documentService.reloadFromDisk();
+    });
+  });
 });

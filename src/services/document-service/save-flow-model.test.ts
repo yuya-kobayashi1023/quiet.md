@@ -342,9 +342,10 @@ async function walk(
         service.handleExternalDelete(PATH);
         return true;
       case "recreate":
-        // 作り直し（created）は App が一覧を読み直すだけで、サービスには届かない。消えた通知だけが先に届く。
+        // ADR-041: App.tsx が Created 単独通知を DocumentService.handleExternalCreate へ転送する。
         if (externalDelete(PATH)) service.handleExternalDelete(PATH);
         externalWrite(PATH, `外部${++unique}`);
+        await service.handleExternalCreate(PATH).catch(() => {});
         return true;
       case "other":
         externalWrite(OTHER, `別${++unique}`);
@@ -855,9 +856,18 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     reached.clear();
     const failures: string[] = [];
     const during = ["change", "same", "restore", "remove", "other", ...USERS] as const;
-    for (const name of ["保存", "自分の変更を残す", "比べてすべて外部", "比べて部分", "古い控えから部分", "開き直す"]) {
+    const targets: readonly [string, readonly Api[]][] = [
+      ["保存", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+      ["自分の変更を残す", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+      ["比べてすべて外部", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+      ["比べて部分", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+      ["古い控えを残す", ["backupExternalRevision"]],
+      ["古い控えから部分", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+      ["開き直す", ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"]],
+    ];
+    for (const [name, apis] of targets) {
       const ops = FLOWS[name]!;
-      for (const api of ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"] as const) {
+      for (const api of apis) {
         for (let nth = 0; nth < 4; nth += 1) {
           const at = (action: HookAction): Hook => ({ api, nth, phase: "after", action });
           const called = reachedCalls(await run(name, { ops, hooks: [at("other")] }), api);
@@ -874,7 +884,7 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
       writeFileSync(`${process.env.MODEL_COVERAGE}.3`, [`broken ${failures.length}`, "---", ...failures].join("\n"));
     }
     expect(failures.slice(0, 3).join("\n\n")).toBe("");
-    const expected = ["saveDocument", "documentRevision", "readDocument", "discardRecoverySnapshot", "setAsideBody"].flatMap((api) =>
+    const expected = ["saveDocument", "documentRevision", "readDocument", "backupExternalRevision", "discardRecoverySnapshot", "setAsideBody"].flatMap((api) =>
       during.map((action) => `hook ${api} after ${action}`),
     );
     expect(expected.filter((x) => !reached.has(x))).toEqual([]);
@@ -1066,5 +1076,41 @@ describe("保存・競合解消の流れのモデル検査（G-063）", () => {
     const scenario = { ops: [...STALE_CONFLICT, ...ops], hooks };
     expect((await run(name, scenario, () => new DropsRestored())).broken?.slice(0, 2)).toBe(invariant);
     expect((await run(name, scenario)).broken).toBe(null);
+  });
+
+  it("モデルが見逃さない（ADR-041）: backupExternalRevision の CONFLICT 後に旧版 B へ保存を続行する誤りを I5 で検出する", async () => {
+    // 退避失敗（CONFLICT）を握りつぶして未確認の最新外部版 C を上書きしようとする誤り（#104 再現）。
+    class IgnoresBackupConflict extends DocumentService {
+      override async decideConflict(
+        b: DiskRevision,
+        decision: "mine" | "theirs" | { content: string },
+        show?: Parameters<DocumentService["decideConflict"]>[2],
+      ) {
+        const result = await super.decideConflict(b, decision, show);
+        if (decision === "mine" && result.outcome === "changed" && this.session?.saveState === "conflict") {
+          const s = this.session;
+          const now = await native.documentRevision(s.path).catch(() => null);
+          if (now && now.contentHash !== b.contentHash) {
+            // 退避 CONFLICT 後の最新 C を確認せず上書き保存を強行してしまう誤り
+            await native.saveDocument({
+              path: s.path,
+              content: s.text,
+              lineEnding: s.lineEnding,
+              hasBom: s.hasBom,
+              expectedRevision: now,
+              keepExternal: true,
+            });
+          }
+        }
+        return result;
+      }
+    }
+    const ops: Op[] = [...STALE_CONFLICT, "compare", "decideMine"];
+    const scenario: Scenario = {
+      ops,
+      hooks: [{ api: "backupExternalRevision", nth: 0, phase: "before", action: "silent" }],
+    };
+    expect((await run("退避CONFLICT無視", scenario, () => new IgnoresBackupConflict())).broken).toMatch(/^I5 /);
+    expect((await run("ADR-041実装", scenario)).broken).toBeNull();
   });
 });

@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isSameWorkspace, relativeOpenedAt, type WorkspaceEntry } from "@/domain/document/workspaces";
 import { PlusIcon, WorkspaceIcon } from "@/ui/components/icons";
-import { useTruncationTooltip } from "@/ui/components/Tooltip";
+import { useTruncationTooltip } from "@/ui/components/truncation-tooltip";
 
 /**
  * Workspace 履歴の 1 件（ADR-016）。
