@@ -1088,8 +1088,10 @@ export function App() {
         setSelection(EMPTY_SELECTION);
         return;
       }
-      // F8 / F9 は IME の変換キーでもある。Editor が変換中なら拾わない（ADR-034）。
-      const resolved = resolveShortcut(e, { composing: editorView.current?.composing ?? false });
+      // F8 / F9 は IME の変換キーでもある。Editor が変換中（compositionstart 直後を含む）なら拾わない（ADR-034 / #80）。
+      const resolved = resolveShortcut(e, {
+        composing: editorView.current?.compositionStarted ?? false,
+      });
       if (!resolved) return;
       e.preventDefault();
       if (!resolved.run) return;
