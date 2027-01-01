@@ -8,17 +8,22 @@
  * - 空白の展開前に出力文字数を見積もり、上限（`MAX_FORMATTED_CHARS`）を超える表は対象外とする。
  */
 
-import { parseBlockAst, parseGfmAst } from "./headings";
+import { parseGfmAst } from "./headings";
 import { MAX_CELLS, type Alignment, type TableData } from "./table";
 
 const MIN_COLUMN_WIDTH = 3;
 /** 1 セルだけ極端に長い表を全行へ展開してメモリ・文字列上限を圧迫しないための出力文字数上限。 */
 export const MAX_FORMATTED_CHARS = 500_000;
-/** 同一非空ブロック内で表ヘッダー直前の非表行を検証する際の最大行数。 */
+/** 同一非空ブロック内で表ヘッダー直前の非表行を無圧縮のまま検証する最大行数。 */
 const MAX_PREFIX_LINES = 200;
-/** 空行をまたぐ先行文脈を実 CommonMark ブロックパーサで検証する際の最大文字数上限。 */
-const MAX_CONTEXT_PREFIX_CHARS = 500_000;
-const MAX_CONTEXT_CACHE = 8;
+/** 空行クラスタ単位の先行スケルトンを `parseGfmAst` へ渡す際の最大文字数上限。 */
+const MAX_SKELETON_CHARS = 100_000;
+/** `TOP_LEVEL_IDLE` クラスタ遷移結果の LRU キャッシュ上限。 */
+const MAX_IDLE_CLUSTER_CACHE = 2_048;
+/** キャッシュ対象とする圧縮済みクラスタの最大文字数。 */
+const MAX_CACHEABLE_CLUSTER_CHARS = 4_096;
+/** 1 回の候補判定で先行クラスタ遷移に許容する `parseGfmAst` 呼び出し上限（超過時は安全側拒否）。 */
+const MAX_CLUSTER_PARSES = 128;
 
 const ZERO_WIDTH_MARK_OR_FORMAT = /^[\p{Mn}\p{Me}\p{Cf}]$/u;
 
@@ -322,8 +327,24 @@ export function formatTableSource(source: string): string | null {
   return prepared ? renderPrepared(prepared) : null;
 }
 
-const PROBE_TOKEN = "QUIET_TOPLEVEL_PROBE";
-const blockContextCache = new Map<string, number | null>();
+const PROBE_TOKEN = "quiettableprobe";
+
+type SkeletonKind = "idle" | "openContainer" | "openLeaf";
+type LeafCloserKind = "backtick" | "tilde" | "html" | "any";
+
+interface ClusterContextState {
+  readonly kind: SkeletonKind;
+  readonly skeleton: string;
+  readonly leafCloser: LeafCloserKind;
+}
+
+const IDLE_STATE: ClusterContextState = {
+  kind: "idle",
+  skeleton: "",
+  leafCloser: "any",
+};
+
+const idleClusterCache = new Map<string, ClusterContextState>();
 
 /** CommonMark 0.31 §4.6 Condition 1（raw HTML ブロック）。 */
 const HTML_RAW_NAMES = new Set(["pre", "script", "style", "textarea"]);
@@ -436,106 +457,539 @@ function leadingIndent(text: string): { cols: number; index: number } {
 }
 
 /**
- * 先行行 `1 .. beforeLine - 1` の中に、空行をまたいで `targetIndentCols` の行を囲み得る
- * CommonMark / GFM ブロックの開始文字が 1 つでも存在するかを線形 O(N) で確認する。
- *
- * 状態遷移を手書きせず、該当行が 0 件のときだけ解析を省く健全な十分条件として使う。
+ * 行頭 `0..3` 空白の直後に、`TOP_LEVEL_IDLE` から空行をまたいで状態を残し得る
+ * CommonMark + GFM ブロック（HTML・フェンス・リスト・脚注定義）の開始文字があるかを判定する。
  */
-function hasCrossBlankContextTrigger(
+function hasIdleClusterTrigger(
   reader: DocumentLineReader,
-  beforeLine: number,
-  targetIndentCols: number,
+  startLine: number,
+  endLine: number,
 ): boolean {
-  const checkLists = targetIndentCols >= 1;
-  const checkFootnotes = targetIndentCols >= 4;
-
-  for (let lineNum = 1; lineNum < beforeLine; lineNum++) {
+  for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
     const text = reader.lineInfo(lineNum).text;
     let i = 0;
-    while (i < text.length && isAsciiBlankCode(text.charCodeAt(i))) i++;
-    if (i >= text.length) continue;
+    let spaces = 0;
+    while (i < text.length && text.charCodeAt(i) === 0x20 && spaces < 3) {
+      i++;
+      spaces++;
+    }
+    if (i >= text.length || isAsciiBlankCode(text.charCodeAt(i))) continue;
 
     const c = text.charCodeAt(i);
-    // フェンス（``` / ~~~）または HTML ブロック（<）は列 0 に対しても空行をまたぎ得る。
     if (c === 60 /* < */) return true;
-    if ((c === 96 /* ` */ || c === 126 /* ~ */) && text.charCodeAt(i + 1) === c && text.charCodeAt(i + 2) === c) {
-      return true;
-    }
-    // 字下げされた行はリスト項目の継続になり得る。
     if (
-      checkLists &&
-      (c === 45 /* - */ || c === 42 /* * */ || c === 43 /* + */ || (c >= 48 && c <= 57))
+      (c === 96 /* ` */ || c === 126 /* ~ */) &&
+      text.charCodeAt(i + 1) === c &&
+      text.charCodeAt(i + 2) === c
     ) {
       return true;
     }
-    // 4 空白以上字下げされた行は GFM 脚注定義の継続にもなり得る。
-    if (checkFootnotes && c === 91 /* [ */ && text.charCodeAt(i + 1) === 94 /* ^ */) {
+    if (c === 45 /* - */ || c === 42 /* * */ || c === 43 /* + */) {
+      if (i + 1 >= text.length || isAsciiBlankCode(text.charCodeAt(i + 1))) return true;
+      continue;
+    }
+    if (c >= 48 && c <= 57) {
+      let j = i;
+      while (j < text.length && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57 && j - i < 9) {
+        j++;
+      }
+      const delim = j < text.length ? text.charCodeAt(j) : -1;
+      if (
+        (delim === 46 /* . */ || delim === 41 /* ) */) &&
+        (j + 1 >= text.length || isAsciiBlankCode(text.charCodeAt(j + 1)))
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (c === 91 /* [ */ && text.charCodeAt(i + 1) === 94 /* ^ */) return true;
+  }
+  return false;
+}
+
+/**
+ * 1 行完結の閉じ済み HTML コメント（CommonMark §4.6 Condition 2: `0..3` 空白 + `<!--` + `-->`）か。
+ * `TOP_LEVEL_IDLE` の単独 1 行クラスタであれば空行後に確実に `TOP_LEVEL_IDLE` へ戻る。
+ */
+function isSingleLineClosedHtmlComment(line: string): boolean {
+  let i = 0;
+  let spaces = 0;
+  while (i < line.length && line.charCodeAt(i) === 0x20 && spaces < 3) {
+    i++;
+    spaces++;
+  }
+  if (
+    i + 4 > line.length ||
+    line.charCodeAt(i) !== 60 /* < */ ||
+    line.charCodeAt(i + 1) !== 33 /* ! */ ||
+    line.charCodeAt(i + 2) !== 45 /* - */ ||
+    line.charCodeAt(i + 3) !== 45 /* - */
+  ) {
+    return false;
+  }
+  // CommonMark Condition 2 では `<!-->` / `<!--->` もその行で閉じる（`-->` が `i + 2` 以降にあれば完了）。
+  return line.indexOf("-->", i + 2) !== -1;
+}
+
+/** 行が CommonMark §4.5 の開きフェンス行であれば `{ char, len }` を返す。 */
+function parseOpeningFence(line: string): { char: number; len: number } | null {
+  let i = 0;
+  let spaces = 0;
+  while (i < line.length && line.charCodeAt(i) === 0x20 && spaces < 3) {
+    i++;
+    spaces++;
+  }
+  if (i >= line.length) return null;
+  const ch = line.charCodeAt(i);
+  if (ch !== 96 /* ` */ && ch !== 126 /* ~ */) return null;
+  let j = i;
+  while (j < line.length && line.charCodeAt(j) === ch) j++;
+  const len = j - i;
+  if (len < 3) return null;
+  if (ch === 96) {
+    for (let k = j; k < line.length; k++) {
+      if (line.charCodeAt(k) === 96) return null;
+    }
+  }
+  return { char: ch, len };
+}
+
+/** 行が CommonMark §4.5 の閉じフェンス行（`0..3` 空白 + `minLen` 個以上の `fenceChar` + 空白のみ）か。 */
+function isClosingFenceLine(line: string, fenceChar: number, minLen: number): boolean {
+  let i = 0;
+  let spaces = 0;
+  while (i < line.length && line.charCodeAt(i) === 0x20 && spaces < 3) {
+    i++;
+    spaces++;
+  }
+  if (i >= line.length || line.charCodeAt(i) !== fenceChar) return false;
+  let j = i;
+  while (j < line.length && line.charCodeAt(j) === fenceChar) j++;
+  if (j - i < minLen) return false;
+  return isAsciiBlankRange(line, j, line.length);
+}
+
+/**
+ * `TOP_LEVEL_IDLE` のクラスタが、先頭行の開きフェンスと末尾行の閉じフェンスだけで
+ * 完全に閉じる単一のフェンスコードブロックであれば `true`（`parseGfmAst` 0 回でスキップ可）。
+ */
+function isSingleClosedFenceCluster(
+  reader: DocumentLineReader,
+  startLine: number,
+  endLine: number,
+): boolean {
+  if (endLine <= startLine) return false;
+  const open = parseOpeningFence(reader.lineInfo(startLine).text);
+  if (!open) return false;
+  if (!isClosingFenceLine(reader.lineInfo(endLine).text, open.char, open.len)) return false;
+  for (let lineNum = startLine + 1; lineNum < endLine; lineNum++) {
+    if (isClosingFenceLine(reader.lineInfo(lineNum).text, open.char, open.len)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** ブロック構文の開始・終了に一切関与しない安全なプレーンテキスト部かを O(n) で判定する。 */
+function isPlainTextNoBlockChars(line: string, startIndex: number): boolean {
+  if (startIndex >= line.length) return false;
+  const first = line.charCodeAt(startIndex);
+  if (isAsciiBlankCode(first) || (first >= 48 && first <= 57)) return false;
+  for (let i = startIndex; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (
+      c === 33 || // !
+      c === 35 || // #
+      c === 42 || // *
+      c === 43 || // +
+      c === 45 || // -
+      c === 47 || // /
+      c === 58 || // :
+      c === 60 || // <
+      c === 61 || // =
+      c === 62 || // >
+      c === 63 || // ?
+      c === 91 || // [
+      c === 92 || // \
+      c === 93 || // ]
+      c === 95 || // _
+      c === 96 || // `
+      c === 124 || // |
+      c === 126 // ~
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 圧縮可能な反復行の同型シグネチャを返す（圧縮不可なら `null`）。 */
+function compactLineSignature(line: string): string | null {
+  let spaces = 0;
+  while (spaces < line.length && line.charCodeAt(spaces) === 0x20) spaces++;
+  if (spaces >= line.length || line.charCodeAt(spaces) === 0x09) return null;
+
+  // 1) 同一インデントの単純プレーンテキスト行（ブロック特殊文字なし）
+  if (isPlainTextNoBlockChars(line, spaces)) {
+    return `p:${spaces}`;
+  }
+
+  // 2) 同一インデント・同一マーカー・同一 contentCol の 1 行単純リスト項目（本文はプレーンテキスト）
+  const ch = line.charCodeAt(spaces);
+  if (ch === 45 /* - */ || ch === 42 /* * */ || ch === 43 /* + */) {
+    let j = spaces + 1;
+    let afterSpaces = 0;
+    while (j < line.length && line.charCodeAt(j) === 0x20 && afterSpaces < 4) {
+      j++;
+      afterSpaces++;
+    }
+    if (afterSpaces >= 1 && isPlainTextNoBlockChars(line, j)) {
+      return `l:${spaces}:${ch}:${j}`;
+    }
+  } else if (ch >= 48 && ch <= 57) {
+    let j = spaces;
+    while (j < line.length && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57 && j - spaces < 9) {
+      j++;
+    }
+    const delim = j < line.length ? line.charCodeAt(j) : -1;
+    if (delim === 46 /* . */ || delim === 41 /* ) */) {
+      const isOne = j - spaces === 1 && line.charCodeAt(spaces) === 49 /* 1 */;
+      let k = j + 1;
+      let afterSpaces = 0;
+      while (k < line.length && line.charCodeAt(k) === 0x20 && afterSpaces < 4) {
+        k++;
+        afterSpaces++;
+      }
+      if (afterSpaces >= 1 && isPlainTextNoBlockChars(line, k)) {
+        return `o:${spaces}:${delim}:${isOne ? 1 : 0}:${k}`;
+      }
+    }
+  }
+
+  // 3) 単純な表データ行（0..3 空白・`|` を含む・区切り行でない・他ブロック特殊文字なし）
+  if (spaces <= 3 && isGfmTableBodyRow(line) && !isPotentialGfmDelimiterLine(line)) {
+    let hasPipe = false;
+    for (let i = spaces; i < line.length; i++) {
+      const c = line.charCodeAt(i);
+      if (c === 124 /* | */) {
+        hasPipe = true;
+      } else if (
+        c === 33 || // !
+        c === 35 || // #
+        c === 47 || // /
+        c === 60 || // <
+        c === 61 || // =
+        c === 62 || // >
+        c === 63 || // ?
+        c === 91 || // [
+        c === 92 || // \
+        c === 93 || // ]
+        c === 96 || // `
+        c === 126 // ~
+      ) {
+        return null;
+      }
+    }
+    if (hasPipe) return `t:${spaces}`;
+  }
+
+  return null;
+}
+
+/**
+ * CommonMark + GFM のブロック状態遷移を変えずに、連続する同型反復行（3 行以上）を
+ * 先頭と末尾の 2 行へ圧縮して文字列化する。上限文字数を超えたら `null` を返す。
+ */
+function compactClusterRange(
+  reader: DocumentLineReader,
+  startLine: number,
+  endLine: number,
+  maxChars: number,
+): { text: string; lineCount: number } | null {
+  const out: string[] = [];
+  let totalChars = 0;
+  let runSig: string | null = null;
+  let runCount = 0;
+  let runLastLine = "";
+
+  const pushLine = (text: string): boolean => {
+    totalChars += text.length + (out.length > 0 ? 1 : 0);
+    if (totalChars > maxChars) return false;
+    out.push(text);
+    return true;
+  };
+
+  const flushRun = (): boolean => {
+    if (runSig !== null && runCount >= 2) {
+      if (!pushLine(runLastLine)) return false;
+    }
+    runSig = null;
+    runCount = 0;
+    runLastLine = "";
+    return true;
+  };
+
+  for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
+    const text = reader.lineInfo(lineNum).text;
+    const sig = compactLineSignature(text);
+    if (sig !== null && sig === runSig) {
+      runCount++;
+      runLastLine = text;
+      continue;
+    }
+    if (!flushRun()) return null;
+    if (!pushLine(text)) return null;
+    if (sig !== null) {
+      runSig = sig;
+      runCount = 1;
+      runLastLine = text;
+    }
+  }
+  if (!flushRun()) return null;
+
+  return { text: out.join("\n"), lineCount: out.length };
+}
+
+/** `openLeaf`（未閉鎖フェンス / HTML Condition 1〜5）を閉じ得る行がクラスタに含まれるか。 */
+function canClusterCloseLeaf(
+  reader: DocumentLineReader,
+  startLine: number,
+  endLine: number,
+  leafCloser: LeafCloserKind,
+): boolean {
+  if (leafCloser === "any") return true;
+  for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
+    const text = reader.lineInfo(lineNum).text;
+    if (leafCloser === "html") {
+      if (text.includes(">")) return true;
+    } else if (leafCloser === "backtick") {
+      if (isClosingFenceLine(text, 96 /* ` */, 3)) return true;
+    } else if (isClosingFenceLine(text, 126 /* ~ */, 3)) {
       return true;
     }
   }
   return false;
 }
 
+/** 開いたコンテナ内（インデント剥離後）でブロック開閉の引き金になり得る文字があるか。 */
+function hasAnyIndentClusterTrigger(
+  reader: DocumentLineReader,
+  startLine: number,
+  endLine: number,
+): boolean {
+  for (let lineNum = startLine; lineNum <= endLine; lineNum++) {
+    const text = reader.lineInfo(lineNum).text;
+    if (text.includes(">")) return true;
+    let i = 0;
+    while (i < text.length && isAsciiBlankCode(text.charCodeAt(i))) i++;
+    if (i >= text.length) continue;
+
+    const c = text.charCodeAt(i);
+    if (c === 60 /* < */) return true;
+    if (
+      (c === 96 /* ` */ || c === 126 /* ~ */) &&
+      text.charCodeAt(i + 1) === c &&
+      text.charCodeAt(i + 2) === c
+    ) {
+      return true;
+    }
+    if (c === 45 /* - */ || c === 42 /* * */ || c === 43 /* + */) {
+      if (i + 1 >= text.length || isAsciiBlankCode(text.charCodeAt(i + 1))) return true;
+      continue;
+    }
+    if (c >= 48 && c <= 57) {
+      let j = i;
+      while (j < text.length && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57 && j - i < 9) {
+        j++;
+      }
+      const delim = j < text.length ? text.charCodeAt(j) : -1;
+      if (
+        (delim === 46 /* . */ || delim === 41 /* ) */) &&
+        (j + 1 >= text.length || isAsciiBlankCode(text.charCodeAt(j + 1)))
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (c === 91 /* [ */ && text.charCodeAt(i + 1) === 94 /* ^ */) return true;
+  }
+  return false;
+}
+
+function sliceFromNodeLineStart(text: string, offset: number | undefined): string {
+  if (offset == null || offset <= 0 || offset > text.length) return text;
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  return lineStart > 0 ? text.slice(lineStart) : text;
+}
+
+function detectLeafCloser(nodeType: string | undefined, skeleton: string): LeafCloserKind {
+  if (nodeType === "html") return "html";
+  if (nodeType === "code") {
+    let i = 0;
+    let spaces = 0;
+    while (i < skeleton.length && skeleton.charCodeAt(i) === 0x20 && spaces < 3) {
+      i++;
+      spaces++;
+    }
+    const ch = i < skeleton.length ? skeleton.charCodeAt(i) : -1;
+    if (ch === 96 /* ` */) return "backtick";
+    if (ch === 126 /* ~ */) return "tilde";
+  }
+  return "any";
+}
+
 /**
- * 本物の CommonMark + GFM 脚注ブロックパーサ（`parseBlockAst`）を使い、
- * `headerLine`（インデント 0〜3 空白）が上位コンテナや未閉鎖ブロックの内側に入らず
- * トップレベルで表を開始できるかを検証する。
- *
- * 戻り値: トップレベルであれば表ヘッダー検証の開始行（通常は `headerLine`、直前がトップレベル段落ならその先頭行）、
- * トップレベルでなければ `null`。
+ * 本物の `parseGfmAst`（`remark-parse` + `remark-gfm` フル構成）に `text + "\n\n" + PROBE_TOKEN` を渡し、
+ * 空行通過後のブロック状態（`TOP_LEVEL_IDLE` / `openContainer` / `openLeaf`）と最小スケルトンを返す。
  */
-function resolveTopLevelHeaderPrefixStart(
+function evaluateClusterSkeleton(text: string): ClusterContextState {
+  const probeOffset = text.length + 2;
+  const tree = parseGfmAst(`${text}\n\n${PROBE_TOKEN}`);
+  const children = tree.children;
+  const last = children[children.length - 1];
+
+  if (last?.type === "paragraph" && last.position?.start.offset === probeOffset) {
+    const prev = children.length >= 2 ? children[children.length - 2] : undefined;
+    if (prev?.type === "list" || prev?.type === "footnoteDefinition") {
+      return {
+        kind: "openContainer",
+        skeleton: sliceFromNodeLineStart(text, prev.position?.start.offset),
+        leafCloser: "any",
+      };
+    }
+    return IDLE_STATE;
+  }
+
+  const trimmed = sliceFromNodeLineStart(text, last?.position?.start.offset);
+  return {
+    kind: "openLeaf",
+    skeleton: trimmed,
+    leafCloser: detectLeafCloser(last?.type, trimmed),
+  };
+}
+
+function evaluateIdleClusterCached(compactText: string): ClusterContextState {
+  if (compactText.length <= MAX_CACHEABLE_CLUSTER_CHARS) {
+    const cached = idleClusterCache.get(compactText);
+    if (cached !== undefined) {
+      idleClusterCache.delete(compactText);
+      idleClusterCache.set(compactText, cached);
+      return cached;
+    }
+  }
+  const result = evaluateClusterSkeleton(compactText);
+  if (compactText.length <= MAX_CACHEABLE_CLUSTER_CHARS) {
+    if (idleClusterCache.size >= MAX_IDLE_CLUSTER_CACHE) {
+      const oldest = idleClusterCache.keys().next().value;
+      if (oldest !== undefined) idleClusterCache.delete(oldest);
+    }
+    idleClusterCache.set(compactText, result);
+  }
+  return result;
+}
+
+/**
+ * 候補クラスタ `blockStartLine` の直前までの空行区切りクラスタ列を順に処理し、
+ * `TOP_LEVEL_IDLE` リセット＋安全圧縮＋本物の `parseGfmAst` で有効な先行スケルトンを返す。
+ * 安全上限を超えた場合は `null`（安全側拒否）を返す。
+ */
+function resolveActiveSkeletonBeforeBlock(
   reader: DocumentLineReader,
   blockStartLine: number,
-  headerLine: number,
-): number | null {
-  if (blockStartLine <= 1) return blockStartLine;
+): string | null {
+  if (blockStartLine <= 1) return "";
 
-  const headerText = reader.lineInfo(headerLine).text;
-  const { cols: headerIndentCols, index: headerIndentIndex } = leadingIndent(headerText);
-  const blockStartIndentCols = leadingIndent(reader.lineInfo(blockStartLine).text).cols;
-  const maxIndentCols = Math.max(headerIndentCols, blockStartIndentCols);
+  let state: ClusterContextState = IDLE_STATE;
+  let parseCount = 0;
+  let lineNum = 1;
 
-  if (!hasCrossBlankContextTrigger(reader, blockStartLine, maxIndentCols)) {
-    return blockStartLine;
+  while (lineNum < blockStartLine) {
+    if (isAsciiBlankLine(reader.lineInfo(lineNum).text)) {
+      lineNum++;
+      continue;
+    }
+    const cStart = lineNum;
+    let cEnd = lineNum;
+    while (cEnd + 1 < blockStartLine && !isAsciiBlankLine(reader.lineInfo(cEnd + 1).text)) {
+      cEnd++;
+    }
+    lineNum = cEnd + 1;
+
+    if (state.kind === "openContainer") {
+      const firstText = reader.lineInfo(cStart).text;
+      const firstIndent = leadingIndent(firstText);
+      if (firstIndent.cols === 0) {
+        // 空行後の列 0 行は先行する list / footnoteDefinition を必ず閉じる。
+        state = IDLE_STATE;
+      } else {
+        let clusterText: string;
+        if (!hasAnyIndentClusterTrigger(reader, cStart, cEnd)) {
+          let allGeFirstIndent = true;
+          for (let n = cStart + 1; n <= cEnd; n++) {
+            if (leadingIndent(reader.lineInfo(n).text).cols < firstIndent.cols) {
+              allGeFirstIndent = false;
+              break;
+            }
+          }
+          if (allGeFirstIndent) {
+            const placeholder = `${firstText.slice(0, firstIndent.index)}x`;
+            if (state.skeleton.endsWith(`\n\n${placeholder}`)) continue;
+            clusterText = placeholder;
+          } else {
+            const compacted = compactClusterRange(reader, cStart, cEnd, MAX_SKELETON_CHARS);
+            if (!compacted) return null;
+            clusterText = compacted.text;
+          }
+        } else {
+          const compacted = compactClusterRange(reader, cStart, cEnd, MAX_SKELETON_CHARS);
+          if (!compacted) return null;
+          clusterText = compacted.text;
+        }
+
+        const combined = `${state.skeleton}\n\n${clusterText}`;
+        if (combined.length > MAX_SKELETON_CHARS) return null;
+        if (++parseCount > MAX_CLUSTER_PARSES) return null;
+        state = evaluateClusterSkeleton(combined);
+        continue;
+      }
+    }
+
+    if (state.kind === "openLeaf") {
+      if (!canClusterCloseLeaf(reader, cStart, cEnd, state.leafCloser)) continue;
+      const compacted = compactClusterRange(reader, cStart, cEnd, MAX_SKELETON_CHARS);
+      if (!compacted) return null;
+      const combined = `${state.skeleton}\n\n${compacted.text}`;
+      if (combined.length > MAX_SKELETON_CHARS) return null;
+      if (++parseCount > MAX_CLUSTER_PARSES) return null;
+      state = evaluateClusterSkeleton(combined);
+      continue;
+    }
+
+    // `TOP_LEVEL_IDLE` からの遷移
+    if (cStart === cEnd && isSingleLineClosedHtmlComment(reader.lineInfo(cStart).text)) {
+      continue;
+    }
+    if (!hasIdleClusterTrigger(reader, cStart, cEnd)) {
+      continue;
+    }
+    if (isSingleClosedFenceCluster(reader, cStart, cEnd)) {
+      continue;
+    }
+
+    const compacted = compactClusterRange(reader, cStart, cEnd, MAX_SKELETON_CHARS);
+    if (!compacted) return null;
+    const isCachedHit =
+      compacted.text.length <= MAX_CACHEABLE_CLUSTER_CHARS &&
+      idleClusterCache.has(compacted.text);
+    if (!isCachedHit && ++parseCount > MAX_CLUSTER_PARSES) return null;
+    state = evaluateIdleClusterCached(compacted.text);
   }
 
-  let prefixLen = 0;
-  for (let lineNum = 1; lineNum < headerLine; lineNum++) {
-    prefixLen += reader.lineInfo(lineNum).text.length + 1;
-    if (prefixLen > MAX_CONTEXT_PREFIX_CHARS) return null;
+  if (state.kind === "openContainer") {
+    const targetFirstCols = leadingIndent(reader.lineInfo(blockStartLine).text).cols;
+    if (targetFirstCols === 0) return "";
   }
-
-  const parts: string[] = [];
-  for (let lineNum = 1; lineNum < headerLine; lineNum++) {
-    parts.push(reader.lineInfo(lineNum).text);
-  }
-  const prefix = parts.join("\n") + "\n";
-  const indentWhitespace = headerText.slice(0, headerIndentIndex);
-  const cacheKey = `${prefix}\0${indentWhitespace}`;
-
-  const cached = blockContextCache.get(cacheKey);
-  if (cached !== undefined) {
-    blockContextCache.delete(cacheKey);
-    blockContextCache.set(cacheKey, cached);
-    return cached;
-  }
-
-  const probe = prefix + indentWhitespace + PROBE_TOKEN;
-  const tree = parseBlockAst(probe);
-  const last = tree.children[tree.children.length - 1];
-  let result: number | null = null;
-  if (last?.type === "paragraph" && last.position?.end.offset === probe.length) {
-    const startLine = last.position.start.line;
-    result = startLine >= blockStartLine && startLine <= headerLine ? startLine : headerLine;
-  }
-
-  if (blockContextCache.size >= MAX_CONTEXT_CACHE) {
-    const oldest = blockContextCache.keys().next().value;
-    if (oldest !== undefined) blockContextCache.delete(oldest);
-  }
-  blockContextCache.set(cacheKey, result);
-  return result;
+  return state.skeleton;
 }
 
 /** CommonMark §4.1 のテーマティックブレーク（`[-*_]` が 3 個以上＋空白・タブのみ）か。 */
@@ -852,27 +1306,61 @@ function isCandidateTableHeadPair(headerLine: string, delimiterLine: string): nu
   return headerCells.length === sepCells.length ? sepCells.length : null;
 }
 
+function countNewlines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10 /* \n */) count++;
+  }
+  return count;
+}
+
 /**
- * 同一非空ブロック内の `[prefixStart .. headerLine + 1]` だけを `parseGfmAst` で検証し、
+ * 先行スケルトン（存在する場合）と候補クラスタの `[blockStartLine .. headerLine + 1]` を
+ * 本物の `parseGfmAst`（`remark-parse` + `remark-gfm` フル構成）1 回で検証し、
  * `headerLine`・`headerLine + 1` がトップレベル GFM 表のヘッダー＋区切り行であれば列数を返す。
  */
 function verifyTopLevelTableHead(
   reader: DocumentLineReader,
-  prefixStart: number,
+  activeSkeleton: string,
+  blockStartLine: number,
   headerLine: number,
 ): number | null {
-  if (headerLine - prefixStart > MAX_PREFIX_LINES) return null;
-  const lines: string[] = [];
-  for (let n = prefixStart; n <= headerLine + 1; n++) {
-    lines.push(reader.lineInfo(n).text);
+  let prefixText = "";
+  let prefixLinesCount = 0;
+
+  if (headerLine > blockStartLine) {
+    if (headerLine - blockStartLine <= MAX_PREFIX_LINES) {
+      const lines: string[] = [];
+      let chars = 0;
+      for (let n = blockStartLine; n < headerLine; n++) {
+        const line = reader.lineInfo(n).text;
+        chars += line.length + 1;
+        if (chars > MAX_SKELETON_CHARS) return null;
+        lines.push(line);
+      }
+      prefixText = lines.join("\n");
+      prefixLinesCount = lines.length;
+    } else {
+      const compacted = compactClusterRange(reader, blockStartLine, headerLine - 1, MAX_SKELETON_CHARS);
+      if (!compacted) return null;
+      prefixText = compacted.text;
+      prefixLinesCount = compacted.lineCount;
+    }
   }
-  const slice = lines.join("\n");
-  const tree = parseGfmAst(slice);
+
+  const headPair = `${reader.lineInfo(headerLine).text}\n${reader.lineInfo(headerLine + 1).text}`;
+  const candidateSlice = prefixLinesCount > 0 ? `${prefixText}\n${headPair}` : headPair;
+  const fullSlice = activeSkeleton ? `${activeSkeleton}\n\n${candidateSlice}` : candidateSlice;
+  if (fullSlice.length > MAX_SKELETON_CHARS + headPair.length + 4) return null;
+
+  const skeletonOffsetLines = activeSkeleton ? countNewlines(activeSkeleton) + 2 : 0;
+  const expectedStartLine = skeletonOffsetLines + prefixLinesCount + 1;
+  const expectedEndLine = expectedStartLine + 1;
+
+  const tree = parseGfmAst(fullSlice);
   const last = tree.children[tree.children.length - 1];
   if (!last || last.type !== "table" || last.children.length !== 1) return null;
 
-  const expectedStartLine = headerLine - prefixStart + 1;
-  const expectedEndLine = expectedStartLine + 1;
   if (
     last.position?.start.line !== expectedStartLine ||
     last.position?.end.line !== expectedEndLine
@@ -882,11 +1370,11 @@ function verifyTopLevelTableHead(
 
   const rawStart = last.position.start.offset;
   const rawEnd = last.position.end.offset;
-  if (rawStart == null || rawEnd == null || rawStart < 0 || rawEnd > slice.length) return null;
+  if (rawStart == null || rawEnd == null || rawStart < 0 || rawEnd > fullSlice.length) return null;
 
-  const lineStart = rawStart === 0 ? 0 : slice.lastIndexOf("\n", rawStart - 1) + 1;
-  if (!isLeadingTableIndent(slice, lineStart, rawStart)) return null;
-  if (!isAsciiBlankRange(slice, rawEnd, slice.length)) return null;
+  const lineStart = rawStart === 0 ? 0 : fullSlice.lastIndexOf("\n", rawStart - 1) + 1;
+  if (!isLeadingTableIndent(fullSlice, lineStart, rawStart)) return null;
+  if (!isAsciiBlankRange(fullSlice, rawEnd, fullSlice.length)) return null;
 
   const colCount = last.children[0]?.children.length ?? 0;
   return colCount > 0 ? colCount : null;
@@ -895,10 +1383,9 @@ function verifyTopLevelTableHead(
 /**
  * `DocumentLineReader` 上の指定位置を含む、整形対象上限内のトップレベル GFM 表の正確な範囲を返す。
  *
- * - 行ループ内で `parseGfmAst` を一切呼ばず（局所ヘッダー検証で最大 1 回のみ）、
- *   `MAX_CELLS` 超過時は即座に打ち切る。
- * - 空行をまたぐ先行文脈は手書き追跡せず、本物の CommonMark + GFM 脚注ブロックパーサ
- *   （`parseBlockAst`）で検証する。
+ * - 行ループ内で `parseGfmAst` を一切呼ばず、`MAX_CELLS` 超過時は即座に打ち切る。
+ * - 空行をまたぐ先行文脈は手書き状態機械や `table` 無効パーサを使わず、
+ *   空行クラスタ単位の `TOP_LEVEL_IDLE` リセット＋同型圧縮＋本物の `parseGfmAst` で検証する。
  */
 export function findTopLevelGfmTableRangeInReader(
   reader: DocumentLineReader,
@@ -922,7 +1409,7 @@ export function findTopLevelGfmTableRangeInReader(
   }
 
   // 2) 同一非空ブロック内で `curLine` を含む候補表を O(1) 判定で特定し、
-  //    見つかった 1 件だけ先行文脈（`parseBlockAst`）と表開始（`parseGfmAst` 最大 1 回）を厳密検証する。
+  //    見つかった 1 件だけ先行スケルトン＋候補先頭を本物の `parseGfmAst` で厳密検証する。
   let lineNum = blockStartLine;
   while (lineNum <= curLine) {
     if (lineNum + 1 <= reader.lineCount) {
@@ -954,9 +1441,14 @@ export function findTopLevelGfmTableRangeInReader(
         if (!exceeded) {
           const endLine = lineNum + 1 + bodyRows;
           if (curLine <= endLine) {
-            const prefixStart = resolveTopLevelHeaderPrefixStart(reader, blockStartLine, lineNum);
-            if (prefixStart === null) return undefined;
-            const verifiedCols = verifyTopLevelTableHead(reader, prefixStart, lineNum);
+            const activeSkeleton = resolveActiveSkeletonBeforeBlock(reader, blockStartLine);
+            if (activeSkeleton === null) return undefined;
+            const verifiedCols = verifyTopLevelTableHead(
+              reader,
+              activeSkeleton,
+              blockStartLine,
+              lineNum,
+            );
             if (verifiedCols === null || verifiedCols !== candidateCols) return undefined;
             const from = reader.lineInfo(lineNum).from;
             const to = reader.lineInfo(endLine).to;

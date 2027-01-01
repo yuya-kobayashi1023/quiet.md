@@ -486,3 +486,94 @@ it(
   },
   25_000,
 );
+
+it("AC-C-28: 先行する GFM 表の直後に 2. リスト・単独 HTML タグ・脚注・フェンスが続く複合構文では候補に出さず原文と描画を保つ", () => {
+  const cases = [
+    "p|q\n-|-\n2. hi\n\n   a|b\n   -|-\n   x|y",
+    "p|q\n-|-\n<span>\n```\n\n```\n\na|b\n-|-\nx|y\n\n```",
+    "p|q\n-|-\n3) hi\n\n   a|b\n   -|-\n   x|y",
+    "p|q\n-|-\n<div>\n```\n\n```\n\na|b\n-|-\nx|y\n\n```",
+    "p|q\n-|-\n[^1]: note\n\n    code\na|b\n-|-\nx|y",
+    "p|q\n-|-\n```\n\na|b\n-|-\nx|y\n\n```",
+  ];
+  for (const doc of cases) {
+    const pos = doc.indexOf("a|b");
+    const beforeHtml = renderMarkdown(doc).html;
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        selection: { anchor: pos },
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+    const actions = { editorView: () => view } as AppCommandActions;
+
+    expect(canFormatTableAt(view, pos), doc).toBe(false);
+    expect(appCommands(actions).map((c) => c.label), doc).not.toContain("表を整形");
+    expect(formatTableAt(view, pos), doc).toBe(false);
+    expect(view.state.doc.toString()).toBe(doc);
+    expect(renderMarkdown(view.state.doc.toString()).html).toBe(beforeHtml);
+    view.destroy();
+  }
+});
+
+it(
+  "AC-C-28: 先行に閉じたコメント・フェンスと巨大クラスタがあっても初回・ヘッダー編集後・整形後・先行編集後の小表判定が高速に完了する",
+  () => {
+    const small = "r|s\n-|-\nf|g";
+    const hugeNeg = "a|b\n-|-\n" + Array.from({ length: 8000 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const cases: Array<{ name: string; doc: string; prefixEditPos: number }> = [
+      { name: "comment + 8000 neg table", doc: `<!-- hi -->\n\n${hugeNeg}\n${small}`, prefixEditPos: 5 },
+      { name: "comment + 40000 words", doc: `<!-- hi -->\n\n${"word\n".repeat(40000)}\n${small}`, prefixEditPos: 5 },
+      { name: "comment + 8000 list items", doc: `<!-- hi -->\n\n${"- item\n".repeat(8000)}\n${small}`, prefixEditPos: 5 },
+      { name: "fence + 8000 x|y", doc: `\`\`\`\ncode\n\`\`\`\n\n${"x|y\n".repeat(8000)}\n${small}`, prefixEditPos: 4 },
+      { name: "4000 closed comments", doc: `${"<!-- hi -->\n\n".repeat(4000)}${small}`, prefixEditPos: 5 },
+    ];
+
+    for (const c of cases) {
+      const pos = c.doc.length - small.length;
+      view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: c.doc,
+          selection: { anchor: pos },
+          extensions: [history(), markdown({ base: markdownLanguage })],
+        }),
+      });
+      const actions = { editorView: () => view } as AppCommandActions;
+
+      // 1) 初回
+      const t0 = performance.now();
+      expect(appCommands(actions).map((cmd) => cmd.label), `${c.name} first`).toContain("表を整形");
+      expect(performance.now() - t0, `${c.name} first`).toBeLessThan(100);
+
+      // 2) 対象ヘッダー 1 文字編集後
+      view.dispatch({ changes: { from: pos, to: pos + 1, insert: "c" } });
+      const t1 = performance.now();
+      expect(appCommands(actions).map((cmd) => cmd.label), `${c.name} header-edited`).toContain(
+        "表を整形",
+      );
+      expect(performance.now() - t1, `${c.name} header-edited`).toBeLessThan(100);
+
+      // 3) 整形後
+      expect(formatTableAt(view, pos)).toBe(true);
+      const t2 = performance.now();
+      expect(appCommands(actions).map((cmd) => cmd.label), `${c.name} post-format`).toContain(
+        "表を整形",
+      );
+      expect(performance.now() - t2, `${c.name} post-format`).toBeLessThan(100);
+
+      // 4) 先行部分（prefix やフェンス内）1 文字編集後
+      view.dispatch({ changes: { from: c.prefixEditPos, to: c.prefixEditPos + 1, insert: "z" } });
+      const t3 = performance.now();
+      expect(appCommands(actions).map((cmd) => cmd.label), `${c.name} prefix-edited`).toContain(
+        "表を整形",
+      );
+      expect(performance.now() - t3, `${c.name} prefix-edited`).toBeLessThan(100);
+
+      view.destroy();
+    }
+  },
+  25_000,
+);

@@ -320,6 +320,11 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
       "~~~",
       "para",
       "p|q\n-|-\n1|2",
+      "p|q\n-|-\n2. hi",
+      "p|q\n-|-\n3) hi",
+      "p|q\n-|-\n<span>\n```",
+      "p|q\n-|-\n<div>\n```",
+      "p|q\n-|-\n[^1]: note",
     ] as const;
     const seps = ["\n", "\n\n"] as const;
     const tables = [
@@ -362,6 +367,50 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
           oracleRange(doc, pos),
         );
       }
+    }
+  });
+
+  it("AC-C-28: 先行する GFM 表の直後に 2. リスト・単独 HTML タグ・脚注・フェンスが続く複合構文でも誤認しない", () => {
+    const cases = [
+      "p|q\n-|-\n2. hi\n\n   a|b\n   -|-\n   x|y",
+      "p|q\n-|-\n<span>\n```\n\n```\n\na|b\n-|-\nx|y\n\n```",
+      "p|q\n-|-\n3) hi\n\n   a|b\n   -|-\n   x|y",
+      "p|q\n-|-\n<div>\n```\n\n```\n\na|b\n-|-\nx|y\n\n```",
+      "p|q\n-|-\n[^1]: note\n\n    code\na|b\n-|-\nx|y",
+      "p|q\n-|-\n```\n\na|b\n-|-\nx|y\n\n```",
+    ];
+    for (const doc of cases) {
+      const pos = doc.indexOf("a|b");
+      expect(findTopLevelGfmTableRange(doc, pos), doc).toBeUndefined();
+    }
+  });
+
+  it("AC-C-28: 先行に閉じたコメントやフェンス＋巨大クラスタがあっても初回・先行編集後の小表判定が遅延しない", () => {
+    const small = "r|s\n-|-\nf|g";
+    const hugeNeg = "a|b\n-|-\n" + Array.from({ length: 8000 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const cases: Array<{ name: string; doc: string; editIndex: number }> = [
+      { name: "comment + 8000 neg table", doc: `<!-- hi -->\n\n${hugeNeg}\n${small}`, editIndex: 5 },
+      { name: "comment + 40000 words", doc: `<!-- hi -->\n\n${"word\n".repeat(40000)}\n${small}`, editIndex: 5 },
+      { name: "comment + 8000 list items", doc: `<!-- hi -->\n\n${"- item\n".repeat(8000)}\n${small}`, editIndex: 5 },
+      { name: "fence + 8000 x|y", doc: `\`\`\`\ncode\n\`\`\`\n\n${"x|y\n".repeat(8000)}\n${small}`, editIndex: 4 },
+      { name: "4000 closed comments", doc: `${"<!-- hi -->\n\n".repeat(4000)}${small}`, editIndex: 5 },
+    ];
+    for (const c of cases) {
+      const pos = c.doc.length - small.length;
+      const t0 = performance.now();
+      expect(findTopLevelGfmTableRange(c.doc, pos), `${c.name} first`).toEqual({
+        from: pos,
+        to: c.doc.length,
+      });
+      expect(performance.now() - t0, `${c.name} first`).toBeLessThan(100);
+
+      const edited = c.doc.slice(0, c.editIndex) + "z" + c.doc.slice(c.editIndex + 1);
+      const t1 = performance.now();
+      expect(findTopLevelGfmTableRange(edited, pos), `${c.name} prefix-edited`).toEqual({
+        from: pos,
+        to: edited.length,
+      });
+      expect(performance.now() - t1, `${c.name} prefix-edited`).toBeLessThan(100);
     }
   });
 });
