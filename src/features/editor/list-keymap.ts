@@ -17,8 +17,8 @@ import {
 type Handler = (text: string, pos: number, tabWidth: number) => EditChange | null;
 
 function run(view: EditorView, handler: Handler): boolean {
-  // IME の変換中は横取りしない。Enter は変換確定に使われる。
-  if (view.composing) return false;
+  // IME の変換中（compositionstart 直後を含む）は横取りしない。Enter は変換確定に使われる。
+  if (view.composing || view.compositionStarted) return false;
 
   const { state } = view;
   const selection = state.selection.main;

@@ -220,6 +220,82 @@ test("AC-Q-8: IME の変換中はスクロールも薄める範囲も変えず�
   await expect(page.locator(".cm-line:not(.cm-focus-dim)", { hasText: "漢字" })).toHaveCount(1);
 });
 
+test("AC-Q-9 AC-Q-8: IME 変換中の F8・F9・Enter でモード切替も preventDefault も起きず、確定で文字欠落や余分な改行が入らない", async ({
+  app,
+  page,
+}) => {
+  await app.openNote("scratch.md");
+  await app.replaceBody("段落 1\n\n- 項目A");
+  await app.focusEditorEnd();
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "かんじ", selectionStart: 3, selectionEnd: 3 });
+  await expect(app.editor).toContainText("- 項目Aかんじ");
+
+  await page.evaluate(() => {
+    const w = window as unknown as { __imeKeyEvents?: Array<{ key: string; prevented: boolean }> };
+    w.__imeKeyEvents = [];
+    window.addEventListener("keydown", (event) => {
+      w.__imeKeyEvents?.push({ key: event.key, prevented: event.defaultPrevented });
+    });
+  });
+
+  // 変換中の F8 / F9 をアプリが拾わず preventDefault もしない。
+  await page.keyboard.press("F8");
+  await page.keyboard.press("F9");
+  const realKeyEvents = await page.evaluate(
+    () => (window as unknown as { __imeKeyEvents: Array<{ key: string; prevented: boolean }> }).__imeKeyEvents,
+  );
+  expect(realKeyEvents.filter((e) => e.key === "F8" || e.key === "F9")).toEqual([
+    { key: "F8", prevented: false },
+    { key: "F9", prevented: false },
+  ]);
+
+  // isComposing / keyCode 229 の合成 keydown（F8 / F9 / Enter）も横取り・preventDefault しない。
+  const syntheticResults = await page.evaluate(() => {
+    const target = document.querySelector<HTMLElement>('.cm-content[contenteditable="true"]')!;
+    const out: Array<{ label: string; prevented: boolean }> = [];
+    for (const [label, init] of [
+      ["isComposing:F8", { key: "F8", isComposing: true }],
+      ["isComposing:F9", { key: "F9", isComposing: true }],
+      ["isComposing:Enter", { key: "Enter", isComposing: true }],
+      ["keyCode229:F8", { key: "F8", keyCode: 229 }],
+      ["keyCode229:F9", { key: "F9", keyCode: 229 }],
+      ["keyCode229:Enter", { key: "Enter", keyCode: 229 }],
+    ] as const) {
+      const ev = new KeyboardEvent("keydown", {
+        key: init.key,
+        bubbles: true,
+        cancelable: true,
+        isComposing: "isComposing" in init ? init.isComposing : false,
+      });
+      if ("keyCode" in init) Object.defineProperty(ev, "keyCode", { value: init.keyCode });
+      target.dispatchEvent(ev);
+      out.push({ label, prevented: ev.defaultPrevented });
+    }
+    return out;
+  });
+
+  for (const result of syntheticResults) {
+    expect(result.prevented, result.label).toBe(false);
+  }
+
+  await expect(dimmedLines(page)).toHaveCount(0);
+  await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(0);
+
+  // 確定後に文字欠落や余分な改行・リスト継続が入らないこと。
+  await cdp.send("Input.insertText", { text: "漢字" });
+  await expect(page.locator(".cm-line")).toHaveCount(3);
+  await expect(page.locator(".cm-line").last()).toHaveText("- 項目A漢字");
+  await expect(app.editor).not.toContainText("かんじ");
+
+  // 対照: 確定後は F8 / F9 が通常どおりモードを切り替える。
+  await page.keyboard.press("F8");
+  await expect(dimmedLines(page).first()).toBeAttached();
+  await page.keyboard.press("F9");
+  await expect(page.locator(".cm-editor.cm-typewriter")).toHaveCount(1);
+});
+
 test("AC-Q-10: 集中表示はサイドバー（レールも）とステータスバーを隠し、トップバーは残す", async ({ app, page }) => {
   await runCommand(app, page, "集中表示の切替");
   await expect(page.locator("aside.sidebar")).toBeHidden();
