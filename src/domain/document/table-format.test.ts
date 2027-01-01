@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseGfmAst } from "./headings";
 import { renderMarkdown } from "./markdown";
 import { parseTable } from "./table";
 import {
@@ -217,5 +218,150 @@ describe("AC-C-28: GFM 表の桁揃え整形（IDEA-019）", () => {
     expect(tallRange).toEqual({ from: 0, to: tallOneCol.length - 1 });
     expect(canFormatTableSource(tallOneCol.slice(tallRange!.from, tallRange!.to))).toBe(true);
     expect(performance.now() - t4).toBeLessThan(150);
+  });
+
+  it("AC-C-28: 空行前の複合ブロック（見出しで閉じたリスト後のフェンス/HTML・リスト内 Setext・HTML 内フェンス）で誤認しない", () => {
+    const cases = [
+      "- item\n# head\n  ```\n\na|b\n-|-\nx|y\n\n```",
+      "- x\n# h\n  <!--\n\na|b\n-|-\nx|y\n\n-->",
+      "- item\n  -\n\n  a|b\n  -|-\n  x|y",
+      "- foo\n  *\n\n  a|b\n  -|-\n  x|y",
+      "<div>\n```\n</div>\n\n```\n\na|b\n-|-\nx|y\n\n```",
+      "[^1]: footnote\n\n    code\na|b\n-|-\nx|y",
+    ];
+    for (const doc of cases) {
+      const pos = doc.indexOf("a|b");
+      expect(findTopLevelGfmTableRange(doc, pos), doc).toBeUndefined();
+    }
+  });
+
+  it("AC-C-28: 先頭列に異なる負数や HTML 風・番号付き行が多数並んでも行ごとの同期解析で遅延しない", () => {
+    const one = "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `-${i + 1}\n`).join("");
+    const t0 = performance.now();
+    const oneRange = findTopLevelGfmTableRange(one, 0);
+    expect(oneRange).toEqual({ from: 0, to: one.length - 1 });
+    expect(canFormatTableSource(one.slice(oneRange!.from, oneRange!.to))).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(100);
+
+    const two = "a|b\n-|-\n" + Array.from({ length: 8000 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const t1 = performance.now();
+    expect(findTopLevelGfmTableRange(two, 0)).toBeUndefined();
+    expect(performance.now() - t1).toBeLessThan(100);
+
+    const twoWithin = "a|b\n-|-\n" + Array.from({ length: 1999 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const t2 = performance.now();
+    const twoRange = findTopLevelGfmTableRange(twoWithin, 0);
+    expect(twoRange).toEqual({ from: 0, to: twoWithin.length - 1 });
+    expect(canFormatTableSource(twoWithin.slice(twoRange!.from, twoRange!.to))).toBe(true);
+    expect(performance.now() - t2).toBeLessThan(100);
+
+    const htmlBlockRows =
+      "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `<span id="${i + 1}">\n`).join("");
+    const t3 = performance.now();
+    expect(findTopLevelGfmTableRange(htmlBlockRows, 0)).toEqual({ from: 0, to: 7 });
+    expect(performance.now() - t3).toBeLessThan(100);
+
+    const htmlInlineRows =
+      "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `<span id="${i + 1}">hi</span>\n`).join("");
+    const t4 = performance.now();
+    const inlineRange = findTopLevelGfmTableRange(htmlInlineRows, 0);
+    expect(inlineRange).toEqual({ from: 0, to: htmlInlineRows.length - 1 });
+    expect(performance.now() - t4).toBeLessThan(100);
+
+    const orderedRows =
+      "|a|\n|-|\n" + Array.from({ length: 2000 }, (_, i) => `${i + 2}. a\n`).join("");
+    const t5 = performance.now();
+    expect(findTopLevelGfmTableRange(orderedRows, 0)).toEqual({ from: 0, to: 7 });
+    expect(performance.now() - t5).toBeLessThan(100);
+  });
+
+  it("AC-C-28: 空行前の複合構文を含むランダム生成文書で全文書 parseGfmAst のトップレベル table と完全一致する", () => {
+    const oracleRange = (doc: string, pos: number) => {
+      const tree = parseGfmAst(doc);
+      for (const node of tree.children) {
+        if (node.type !== "table") continue;
+        const rawStart = node.position?.start.offset;
+        const rawEnd = node.position?.end.offset;
+        if (rawStart == null || rawEnd == null) continue;
+        const lineStart = rawStart === 0 ? 0 : doc.lastIndexOf("\n", rawStart - 1) + 1;
+        const nl = doc.indexOf("\n", rawEnd);
+        const lineEnd = nl === -1 ? doc.length : nl;
+        const contentEnd =
+          lineEnd > rawEnd && doc.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+        if (pos >= lineStart && pos <= contentEnd) return { from: lineStart, to: contentEnd };
+      }
+      return undefined;
+    };
+
+    let seed = 0x135_2026;
+    const rand = () => {
+      seed |= 0;
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rand() * arr.length)]!;
+
+    const blocks = [
+      "- item\n# head\n  ```",
+      "- x\n# h\n  <!--",
+      "- item\n  -",
+      "- foo\n  *",
+      "- item\n  =",
+      "<div>\n```\n</div>\n\n```",
+      "[^1]: footnote",
+      "1. item",
+      "<!-- ok -->",
+      "<pre>",
+      "</pre>",
+      "> ```",
+      "    code",
+      "~~~",
+      "para",
+      "p|q\n-|-\n1|2",
+    ] as const;
+    const seps = ["\n", "\n\n"] as const;
+    const tables = [
+      "a|b\n-|-\nx|y",
+      "  a|b\n  -|-\n  x|y",
+      "    a|b\n    -|-\n    x|y",
+      "    code\na|b\n-|-\nx|y",
+      "a\n:-\nb",
+    ] as const;
+    const suffixes = [
+      "",
+      "\n-1|y",
+      "\n---",
+      "\n    x|y",
+      "\n[^1]: note",
+      "\n<span id=\"1\">",
+      "\n<span id=\"1\">hi</span>",
+      "\n2. a",
+    ] as const;
+
+    for (let i = 0; i < 200; i++) {
+      const count = 1 + Math.floor(rand() * 3);
+      let doc = "";
+      for (let j = 0; j < count; j++) {
+        doc += pick(blocks) + pick(seps);
+      }
+      const tblStart = doc.length;
+      const tbl = pick(tables);
+      doc += tbl + pick(suffixes);
+      if (rand() < 0.4) doc += "\n\n```";
+      if (rand() < 0.3) doc += "\n\n-->";
+
+      for (const pos of [
+        tblStart,
+        Math.min(doc.length, tblStart + 2),
+        Math.min(doc.length, tblStart + tbl.length - 1),
+        Math.min(doc.length, tblStart + tbl.length + 2),
+      ]) {
+        expect(findTopLevelGfmTableRange(doc, pos), `case ${i} pos=${pos}\n${doc}`).toEqual(
+          oracleRange(doc, pos),
+        );
+      }
+    }
   });
 });

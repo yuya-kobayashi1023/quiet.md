@@ -77,6 +77,46 @@ export function parseGfmAst(text: string): MdastRoot {
   return getHeadingParser().parse(text);
 }
 
+const DISABLED_FOR_BLOCK_CONTEXT = [
+  "table",
+  "attention",
+  "autolink",
+  "characterEscape",
+  "characterReference",
+  "codeText",
+  "hardBreakEscape",
+  "htmlText",
+  "labelEnd",
+  "labelStartImage",
+  "labelStartLink",
+  "gfmAutolinkLiteral",
+  "gfmStrikethrough",
+  "gfmTaskListItemCheck",
+  "gfmFootnoteCall",
+  "gfmPotentialFootnoteCall",
+];
+
+let cachedBlockParser: ReturnType<typeof createBlockParser> | null = null;
+function createBlockParser() {
+  return unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(function disableTableAndInline() {
+      const data = this.data() as { micromarkExtensions?: Array<Record<string, unknown>> };
+      const list = (data.micromarkExtensions ??= []);
+      list.push({ disable: { null: DISABLED_FOR_BLOCK_CONTEXT } });
+    })
+    .freeze();
+}
+
+/**
+ * CommonMark + GFM 脚注のブロック構造だけを解析する（テーブル拡張・インライン解析は無効）。
+ * 空行をまたぐ上位ブロック（フェンス・HTML ブロック・リスト・脚注定義）の厳密判定に使う。
+ */
+export function parseBlockAst(text: string): MdastRoot {
+  return (cachedBlockParser ??= createBlockParser()).parse(text);
+}
+
 function parseSectionHeadings(
   text: string,
   nextDocHeadings: Map<string, RawHeading[]>,

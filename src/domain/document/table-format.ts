@@ -8,7 +8,7 @@
  * - 空白の展開前に出力文字数を見積もり、上限（`MAX_FORMATTED_CHARS`）を超える表は対象外とする。
  */
 
-import { parseGfmAst } from "./headings";
+import { parseBlockAst, parseGfmAst } from "./headings";
 import { MAX_CELLS, type Alignment, type TableData } from "./table";
 
 const MIN_COLUMN_WIDTH = 3;
@@ -16,6 +16,9 @@ const MIN_COLUMN_WIDTH = 3;
 export const MAX_FORMATTED_CHARS = 500_000;
 /** 同一非空ブロック内で表ヘッダー直前の非表行を検証する際の最大行数。 */
 const MAX_PREFIX_LINES = 200;
+/** 空行をまたぐ先行文脈を実 CommonMark ブロックパーサで検証する際の最大文字数上限。 */
+const MAX_CONTEXT_PREFIX_CHARS = 500_000;
+const MAX_CONTEXT_CACHE = 8;
 
 const ZERO_WIDTH_MARK_OR_FORMAT = /^[\p{Mn}\p{Me}\p{Cf}]$/u;
 
@@ -319,8 +322,84 @@ export function formatTableSource(source: string): string | null {
   return prepared ? renderPrepared(prepared) : null;
 }
 
-const HTML_TYPE1_OPEN = /^<(?:pre|script|style|textarea)(?:[ \t>]|$)/i;
-const HTML_TYPE1_CLOSE = /<\/(?:pre|script|style|textarea)>/i;
+const PROBE_TOKEN = "QUIET_TOPLEVEL_PROBE";
+const blockContextCache = new Map<string, number | null>();
+
+/** CommonMark 0.31 §4.6 Condition 1（raw HTML ブロック）。 */
+const HTML_RAW_NAMES = new Set(["pre", "script", "style", "textarea"]);
+/** CommonMark 0.31 §4.6 Condition 6（ブロックタグ HTML ブロック）。 */
+const HTML_BLOCK_NAMES = new Set([
+  "address",
+  "article",
+  "aside",
+  "base",
+  "basefont",
+  "blockquote",
+  "body",
+  "caption",
+  "center",
+  "col",
+  "colgroup",
+  "dd",
+  "details",
+  "dialog",
+  "dir",
+  "div",
+  "dl",
+  "dt",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "frame",
+  "frameset",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "head",
+  "header",
+  "hr",
+  "html",
+  "iframe",
+  "legend",
+  "li",
+  "link",
+  "main",
+  "menu",
+  "menuitem",
+  "nav",
+  "noframes",
+  "ol",
+  "optgroup",
+  "option",
+  "p",
+  "param",
+  "search",
+  "section",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "title",
+  "tr",
+  "track",
+  "ul",
+]);
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
 
 function isLeadingTableIndent(text: string, start: number, end: number): boolean {
   if (end - start > 3) return false;
@@ -356,263 +435,317 @@ function leadingIndent(text: string): { cols: number; index: number } {
   return { cols, index: i };
 }
 
-/** 行が CommonMark リスト項目を開始する場合、その本文インデント列と空項目かを返す。 */
-function detectListMarker(
-  text: string,
-  startIndex: number,
-  startCols: number,
-): { contentCol: number; empty: boolean } | null {
-  if (startIndex >= text.length) return null;
-  const ch = text.charCodeAt(startIndex);
-  let markerEnd = -1;
-  if (ch === 45 /* - */ || ch === 42 /* * */ || ch === 43 /* + */) {
-    markerEnd = startIndex + 1;
-  } else if (ch >= 48 && ch <= 57) {
-    let j = startIndex;
-    while (j < text.length && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57 && j - startIndex < 9) {
-      j++;
-    }
-    if (j < text.length && (text.charCodeAt(j) === 46 /* . */ || text.charCodeAt(j) === 41 /* ) */)) {
-      markerEnd = j + 1;
-    }
-  }
-  if (markerEnd === -1) return null;
-
-  const markerWidth = markerEnd - startIndex;
-  // テーマティックブレーク（`---`, `***` 等）はリストではない。
-  if (markerEnd < text.length && !isAsciiBlankCode(text.charCodeAt(markerEnd))) return null;
-
-  // マーカー直後の空白を数える（CommonMark §5.2）。
-  let afterCols = startCols + markerWidth;
-  let k = markerEnd;
-  let blankCols = 0;
-  while (k < text.length) {
-    const c = text.charCodeAt(k);
-    if (c === 0x20) {
-      blankCols += 1;
-      afterCols += 1;
-      k++;
-    } else if (c === 0x09) {
-      const step = 4 - (afterCols % 4);
-      blankCols += step;
-      afterCols += step;
-      k++;
-    } else {
-      break;
-    }
-  }
-  if (k >= text.length) {
-    return { contentCol: startCols + markerWidth + 1, empty: true };
-  }
-  // マーカー後に 5 列以上の空白がある場合はインデントコード開始となり、内容列は +1。
-  const contentCol = blankCols >= 5 ? startCols + markerWidth + 1 : afterCols;
-  return { contentCol, empty: false };
-}
-
-/** 行が CommonMark HTML ブロック（type 1〜5: 空行をまたいで継続し得る種別）を開始するか。 */
-function detectCrossBlankHtmlBlock(text: string, startIndex: number): 0 | 1 | 2 | 3 | 4 | 5 {
-  if (startIndex >= text.length || text.charCodeAt(startIndex) !== 60 /* < */) return 0;
-  const sub = text.slice(startIndex);
-  if (sub.startsWith("<!--")) return sub.includes("-->") ? 0 : 2;
-  if (sub.startsWith("<?")) return sub.includes("?>") ? 0 : 3;
-  if (sub.startsWith("<![CDATA[")) return sub.includes("]]>") ? 0 : 5;
-  if (sub.length >= 3 && sub.charCodeAt(1) === 33 /* ! */) {
-    const third = sub.charCodeAt(2);
-    if ((third >= 65 && third <= 90) || (third >= 97 && third <= 122)) {
-      return sub.includes(">") ? 0 : 4;
-    }
-  }
-  if (HTML_TYPE1_OPEN.test(sub)) {
-    return HTML_TYPE1_CLOSE.test(sub) ? 0 : 1;
-  }
-  return 0;
-}
-
-function closesCrossBlankHtmlBlock(text: string, htmlType: 1 | 2 | 3 | 4 | 5): boolean {
-  if (htmlType === 1) return HTML_TYPE1_CLOSE.test(text);
-  if (htmlType === 2) return text.includes("-->");
-  if (htmlType === 3) return text.includes("?>");
-  if (htmlType === 4) return text.includes(">");
-  return text.includes("]]>");
-}
-
-/** 行がコードフェンス開きなら `{ char, len }` を返す。 */
-function detectFenceOpen(
-  text: string,
-  startIndex: number,
-): { char: 96 | 126; len: number } | null {
-  if (startIndex + 2 >= text.length) return null;
-  const ch = text.charCodeAt(startIndex);
-  if (ch !== 96 /* ` */ && ch !== 126 /* ~ */) return null;
-  let i = startIndex;
-  while (i < text.length && text.charCodeAt(i) === ch) i++;
-  const len = i - startIndex;
-  if (len < 3) return null;
-  if (ch === 96) {
-    for (let j = i; j < text.length; j++) {
-      if (text.charCodeAt(j) === 96) return null;
-    }
-  }
-  return { char: ch, len };
-}
-
-function isFenceCloseLine(
-  text: string,
-  startIndex: number,
-  indentCols: number,
-  maxIndentCols: number,
-  fenceChar: 96 | 126,
-  fenceLen: number,
+/**
+ * 先行行 `1 .. beforeLine - 1` の中に、空行をまたいで `targetIndentCols` の行を囲み得る
+ * CommonMark / GFM ブロックの開始文字が 1 つでも存在するかを線形 O(N) で確認する。
+ *
+ * 状態遷移を手書きせず、該当行が 0 件のときだけ解析を省く健全な十分条件として使う。
+ */
+function hasCrossBlankContextTrigger(
+  reader: DocumentLineReader,
+  beforeLine: number,
+  targetIndentCols: number,
 ): boolean {
-  if (indentCols > maxIndentCols) return false;
-  let i = startIndex;
-  while (i < text.length && text.charCodeAt(i) === fenceChar) i++;
-  if (i - startIndex < fenceLen) return false;
-  return isAsciiBlankRange(text, i, text.length);
+  const checkLists = targetIndentCols >= 1;
+  const checkFootnotes = targetIndentCols >= 4;
+
+  for (let lineNum = 1; lineNum < beforeLine; lineNum++) {
+    const text = reader.lineInfo(lineNum).text;
+    let i = 0;
+    while (i < text.length && isAsciiBlankCode(text.charCodeAt(i))) i++;
+    if (i >= text.length) continue;
+
+    const c = text.charCodeAt(i);
+    // フェンス（``` / ~~~）または HTML ブロック（<）は列 0 に対しても空行をまたぎ得る。
+    if (c === 60 /* < */) return true;
+    if ((c === 96 /* ` */ || c === 126 /* ~ */) && text.charCodeAt(i + 1) === c && text.charCodeAt(i + 2) === c) {
+      return true;
+    }
+    // 字下げされた行はリスト項目の継続になり得る。
+    if (
+      checkLists &&
+      (c === 45 /* - */ || c === 42 /* * */ || c === 43 /* + */ || (c >= 48 && c <= 57))
+    ) {
+      return true;
+    }
+    // 4 空白以上字下げされた行は GFM 脚注定義の継続にもなり得る。
+    if (checkFootnotes && c === 91 /* [ */ && text.charCodeAt(i + 1) === 94 /* ^ */) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
- * 空行をまたいで継続し得る上位ブロック（未閉フェンス・HTML ブロック type 1〜5・ルーズリスト）
- * の内側に `blockStartLine` が入っていないかを線形 O(blockStartLine) で判定する。
+ * 本物の CommonMark + GFM 脚注ブロックパーサ（`parseBlockAst`）を使い、
+ * `headerLine`（インデント 0〜3 空白）が上位コンテナや未閉鎖ブロックの内側に入らず
+ * トップレベルで表を開始できるかを検証する。
  *
- * 通常の表行や段落行は先頭 1 文字の検査だけで素通りするため、前に 8,000 行の表があっても 1 ms 未満で終わる。
+ * 戻り値: トップレベルであれば表ヘッダー検証の開始行（通常は `headerLine`、直前がトップレベル段落ならその先頭行）、
+ * トップレベルでなければ `null`。
  */
-function isTopLevelAtBlockStart(
+function resolveTopLevelHeaderPrefixStart(
   reader: DocumentLineReader,
   blockStartLine: number,
-  blockStartIndentCols: number,
-): boolean {
-  if (blockStartLine <= 1) return true;
+  headerLine: number,
+): number | null {
+  if (blockStartLine <= 1) return blockStartLine;
 
-  let fence: { char: 96 | 126; len: number; listCol: number | null } | null = null;
-  let htmlType: 0 | 1 | 2 | 3 | 4 | 5 = 0;
-  let htmlListCol: number | null = null;
-  let activeListCol: number | null = null;
-  let prevBlank = true;
-  let emptyListPendingBlank = false;
+  const headerText = reader.lineInfo(headerLine).text;
+  const { cols: headerIndentCols, index: headerIndentIndex } = leadingIndent(headerText);
+  const blockStartIndentCols = leadingIndent(reader.lineInfo(blockStartLine).text).cols;
+  const maxIndentCols = Math.max(headerIndentCols, blockStartIndentCols);
 
-  for (let lineNum = 1; lineNum < blockStartLine; lineNum++) {
-    const text = reader.lineInfo(lineNum).text;
-    const { cols, index } = leadingIndent(text);
-    const blank = index >= text.length;
-
-    if (fence !== null) {
-      if (blank) {
-        prevBlank = true;
-        continue;
-      }
-      if (fence.listCol !== null && cols < fence.listCol) {
-        // リスト項目が閉じたため、その内側のフェンスも終了している。
-        fence = null;
-        activeListCol = null;
-      } else {
-        const maxCloseIndent = (fence.listCol ?? 0) + 3;
-        if (isFenceCloseLine(text, index, cols, maxCloseIndent, fence.char, fence.len)) {
-          fence = null;
-        }
-        prevBlank = false;
-        continue;
-      }
-    }
-
-    if (htmlType !== 0) {
-      if (blank) {
-        prevBlank = true;
-        continue;
-      }
-      if (htmlListCol !== null && cols < htmlListCol) {
-        htmlType = 0;
-        htmlListCol = null;
-        activeListCol = null;
-      } else {
-        if (closesCrossBlankHtmlBlock(text, htmlType)) {
-          htmlType = 0;
-          htmlListCol = null;
-        }
-        prevBlank = false;
-        continue;
-      }
-    }
-
-    if (blank) {
-      if (emptyListPendingBlank) {
-        activeListCol = null;
-        emptyListPendingBlank = false;
-      }
-      prevBlank = true;
-      continue;
-    }
-
-    if (prevBlank && activeListCol !== null && cols < activeListCol) {
-      activeListCol = null;
-    }
-    emptyListPendingBlank = false;
-
-    const first = text.charCodeAt(index);
-
-    // 1) トップレベル（またはリスト内）リスト項目の開始を最小限に追跡。
-    if (cols <= 3 && (first === 45 || first === 42 || first === 43 || (first >= 48 && first <= 57))) {
-      // テーマティックブレーク（`---` / `***`）はリスト開始ではない。
-      const list = detectListMarker(text, index, cols);
-      if (list) {
-        if (activeListCol === null || cols < activeListCol) {
-          activeListCol = list.contentCol;
-        }
-        emptyListPendingBlank = list.empty;
-        prevBlank = false;
-        continue;
-      }
-    }
-
-    // 2) 空行をまたぐ HTML ブロック（type 1〜5）の開始。
-    const baseCol = activeListCol !== null && cols >= activeListCol ? activeListCol : 0;
-    if (first === 60 /* < */ && cols <= baseCol + 3) {
-      const openedHtml = detectCrossBlankHtmlBlock(text, index);
-      if (openedHtml !== 0) {
-        htmlType = openedHtml;
-        htmlListCol = activeListCol !== null && cols >= activeListCol ? activeListCol : null;
-        prevBlank = false;
-        continue;
-      }
-    }
-
-    // 3) コードフェンスの開始。
-    if ((first === 96 /* ` */ || first === 126 /* ~ */) && cols <= baseCol + 3) {
-      const openedFence = detectFenceOpen(text, index);
-      if (openedFence) {
-        fence = {
-          char: openedFence.char,
-          len: openedFence.len,
-          listCol: activeListCol !== null && cols >= activeListCol ? activeListCol : null,
-        };
-        prevBlank = false;
-        continue;
-      }
-    }
-
-    prevBlank = false;
+  if (!hasCrossBlankContextTrigger(reader, blockStartLine, maxIndentCols)) {
+    return blockStartLine;
   }
 
-  if (fence !== null && (fence.listCol === null || blockStartIndentCols >= fence.listCol)) {
-    return false;
+  let prefixLen = 0;
+  for (let lineNum = 1; lineNum < headerLine; lineNum++) {
+    prefixLen += reader.lineInfo(lineNum).text.length + 1;
+    if (prefixLen > MAX_CONTEXT_PREFIX_CHARS) return null;
   }
-  if (htmlType !== 0 && (htmlListCol === null || blockStartIndentCols >= htmlListCol)) {
-    return false;
+
+  const parts: string[] = [];
+  for (let lineNum = 1; lineNum < headerLine; lineNum++) {
+    parts.push(reader.lineInfo(lineNum).text);
   }
-  if (activeListCol !== null && blockStartIndentCols >= activeListCol) {
-    return false;
+  const prefix = parts.join("\n") + "\n";
+  const indentWhitespace = headerText.slice(0, headerIndentIndex);
+  const cacheKey = `${prefix}\0${indentWhitespace}`;
+
+  const cached = blockContextCache.get(cacheKey);
+  if (cached !== undefined) {
+    blockContextCache.delete(cacheKey);
+    blockContextCache.set(cacheKey, cached);
+    return cached;
   }
-  return true;
+
+  const probe = prefix + indentWhitespace + PROBE_TOKEN;
+  const tree = parseBlockAst(probe);
+  const last = tree.children[tree.children.length - 1];
+  let result: number | null = null;
+  if (last?.type === "paragraph" && last.position?.end.offset === probe.length) {
+    const startLine = last.position.start.line;
+    result = startLine >= blockStartLine && startLine <= headerLine ? startLine : headerLine;
+  }
+
+  if (blockContextCache.size >= MAX_CONTEXT_CACHE) {
+    const oldest = blockContextCache.keys().next().value;
+    if (oldest !== undefined) blockContextCache.delete(oldest);
+  }
+  blockContextCache.set(cacheKey, result);
+  return result;
+}
+
+/** CommonMark §4.1 のテーマティックブレーク（`[-*_]` が 3 個以上＋空白・タブのみ）か。 */
+function isThematicBreak(line: string, startIndex: number): boolean {
+  const marker = line.charCodeAt(startIndex);
+  let count = 0;
+  for (let i = startIndex; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === marker) count++;
+    else if (!isAsciiBlankCode(c)) return false;
+  }
+  return count >= 3;
 }
 
 /**
- * 確定済みの GFM 表ヘッダー＋区切り行の後ろに、指定行がデータ行として継続できるか判定する。
- *
- * `micromark` + `micromark-extension-gfm` の全 `document` / `flowInitial` / `flow` 開始文字
- * （空行・4 空白/タブ・`#`・`*`・`+`・`-`・`0-9`・`<`・`>`・`[`・`_`・`` ` ``・`~`）以外は
- * 数学的に表を中断できないため O(1) で true を返し、曖昧な行だけ 3 行の `parseGfmAst` で厳密判定する。
+ * `micromark-extension-gfm-footnote` の `tokenizeDefinitionStart` と完全一致する
+ * GFM 脚注定義開始（`[^label]:`）判定（線形 O(n)）。
  */
-function isGfmTableBodyRow(line: string, rowCache: Map<string, boolean>): boolean {
+function isGfmFootnoteDefinitionStart(line: string, startIndex: number): boolean {
+  if (
+    startIndex + 3 >= line.length ||
+    line.charCodeAt(startIndex) !== 91 /* [ */ ||
+    line.charCodeAt(startIndex + 1) !== 94 /* ^ */
+  ) {
+    return false;
+  }
+  let i = startIndex + 2;
+  let size = 0;
+  let hasData = false;
+  while (i < line.length) {
+    const c = line.charCodeAt(i);
+    if (size > 999 || c === 91 /* [ */ || isAsciiBlankCode(c)) return false;
+    if (c === 93 /* ] */) {
+      return hasData && i + 1 < line.length && line.charCodeAt(i + 1) === 58 /* : */;
+    }
+    hasData = true;
+    size++;
+    i++;
+    if (c === 92 /* \ */ && i < line.length) {
+      const next = line.charCodeAt(i);
+      if (next === 91 || next === 92 || next === 93) {
+        size++;
+        i++;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * `micromark-core-commonmark` の `html-flow.js`（Condition 1〜7）と完全一致する
+ * HTML ブロック開始判定（バックトラッキングなしの線形 O(n)）。
+ */
+function isCommonMarkHtmlFlowStart(line: string, startIndex: number): boolean {
+  if (startIndex >= line.length || line.charCodeAt(startIndex) !== 60 /* < */) return false;
+  let i = startIndex + 1;
+  if (i >= line.length) return false;
+  const second = line.charCodeAt(i);
+
+  // Condition 3: `<?`
+  if (second === 63 /* ? */) return true;
+
+  // Condition 2 (`<!--`), 4 (`<![A-Za-z]`), 5 (`<![CDATA[`)
+  if (second === 33 /* ! */) {
+    i++;
+    if (i >= line.length) return false;
+    const third = line.charCodeAt(i);
+    if (third === 45 /* - */) return i + 1 < line.length && line.charCodeAt(i + 1) === 45;
+    if (third === 91 /* [ */) return line.startsWith("CDATA[", i + 1);
+    return isAsciiAlpha(third);
+  }
+
+  let closingTag = false;
+  if (second === 47 /* / */) {
+    closingTag = true;
+    i++;
+    if (i >= line.length) return false;
+  }
+
+  if (!isAsciiAlpha(line.charCodeAt(i))) return false;
+  const nameStart = i;
+  i++;
+  while (i < line.length) {
+    const c = line.charCodeAt(i);
+    if (c === 45 /* - */ || isAsciiAlnum(c)) i++;
+    else break;
+  }
+
+  const next = i < line.length ? line.charCodeAt(i) : -1;
+  if (next !== -1 && next !== 47 /* / */ && next !== 62 /* > */ && !isAsciiBlankCode(next)) {
+    return false;
+  }
+
+  const tagName = line.slice(nameStart, i).toLowerCase();
+  const slash = next === 47;
+  // Condition 1: raw HTML tag (`<pre>`, `<script>`, `<style>`, `<textarea>`)
+  if (!slash && !closingTag && HTML_RAW_NAMES.has(tagName)) return true;
+  // Condition 6: block tag (`<div>`, `</p>`, `<div/>` 等)
+  if (HTML_BLOCK_NAMES.has(tagName)) {
+    if (slash) return i + 1 < line.length && line.charCodeAt(i + 1) === 62 /* > */;
+    return true;
+  }
+
+  // Condition 7: complete closing tag (`</tag>` + optional blanks)
+  if (closingTag) {
+    while (i < line.length && isAsciiBlankCode(line.charCodeAt(i))) i++;
+    if (i >= line.length || line.charCodeAt(i) !== 62 /* > */) return false;
+    return isAsciiBlankRange(line, i + 1, line.length);
+  }
+
+  // Condition 7: complete open tag (`<tag ...>` + optional blanks、`html-flow.js` の状態機械と同一)
+  type AttrState =
+    | "attrNameBefore"
+    | "attrName"
+    | "attrNameAfter"
+    | "attrValueBefore"
+    | "attrValueUnquoted"
+    | "attrValueQuoted"
+    | "attrValueQuotedAfter"
+    | "completeEnd";
+  let state: AttrState = "attrNameBefore";
+  let quote = 0;
+
+  while (true) {
+    const c = i < line.length ? line.charCodeAt(i) : -1;
+    if (state === "attrNameBefore") {
+      if (c === 47 /* / */) {
+        i++;
+        state = "completeEnd";
+      } else if (c === 58 /* : */ || c === 95 /* _ */ || (c !== -1 && isAsciiAlpha(c))) {
+        i++;
+        state = "attrName";
+      } else if (c !== -1 && isAsciiBlankCode(c)) {
+        i++;
+      } else {
+        state = "completeEnd";
+      }
+    } else if (state === "attrName") {
+      if (c === 45 || c === 46 || c === 58 || c === 95 || (c !== -1 && isAsciiAlnum(c))) {
+        i++;
+      } else {
+        state = "attrNameAfter";
+      }
+    } else if (state === "attrNameAfter") {
+      if (c === 61 /* = */) {
+        i++;
+        state = "attrValueBefore";
+      } else if (c !== -1 && isAsciiBlankCode(c)) {
+        i++;
+      } else {
+        state = "attrNameBefore";
+      }
+    } else if (state === "attrValueBefore") {
+      if (c === -1 || c === 60 || c === 61 || c === 62 || c === 96) return false;
+      if (c === 34 /* " */ || c === 39 /* ' */) {
+        quote = c;
+        i++;
+        state = "attrValueQuoted";
+      } else if (isAsciiBlankCode(c)) {
+        i++;
+      } else {
+        state = "attrValueUnquoted";
+      }
+    } else if (state === "attrValueQuoted") {
+      if (c === -1) return false;
+      if (c === quote) {
+        i++;
+        state = "attrValueQuotedAfter";
+      } else {
+        i++;
+      }
+    } else if (state === "attrValueUnquoted") {
+      if (
+        c === -1 ||
+        c === 34 ||
+        c === 39 ||
+        c === 47 ||
+        c === 60 ||
+        c === 61 ||
+        c === 62 ||
+        c === 96 ||
+        isAsciiBlankCode(c)
+      ) {
+        state = "attrNameAfter";
+      } else {
+        i++;
+      }
+    } else if (state === "attrValueQuotedAfter") {
+      if (c === 47 || c === 62 || (c !== -1 && isAsciiBlankCode(c))) {
+        state = "attrNameBefore";
+      } else {
+        return false;
+      }
+    } else {
+      // completeEnd
+      if (c !== 62 /* > */) return false;
+      return isAsciiBlankRange(line, i + 1, line.length);
+    }
+  }
+}
+
+/**
+ * 確定済みの GFM 表ヘッダー＋区切り行の後ろに、指定行がデータ行として継続できるかを
+ * `parseGfmAst` を一切呼ばず線形 O(lineLen) で厳密判定する。
+ *
+ * `micromark` + `micromark-extension-gfm` の全 `document` / `flowInitial` / `flow` 開始条件
+ * （空行・4 空白/タブ・`>`・ATX 見出し・コードフェンス・テーマティックブレーク・
+ * 箇条書き/番号付きリスト・GFM 脚注定義・HTML ブロック Condition 1〜7）と一致する。
+ */
+function isGfmTableBodyRow(line: string): boolean {
   let i = 0;
   let spaces = 0;
   while (i < line.length && line.charCodeAt(i) === 0x20 && spaces < 3) {
@@ -639,43 +772,84 @@ function isGfmTableBodyRow(line: string, rowCache: Map<string, boolean>): boolea
     return true;
   }
 
+  // 引用（`>`）は必ず表を終了する。
   if (c === 62 /* > */) return false;
-  if (c === 91 /* [ */ && line.charCodeAt(i + 1) !== 94 /* ^ */) return true;
-  if (c === 43 /* + */ && i + 1 < line.length && !isAsciiBlankCode(line.charCodeAt(i + 1))) {
-    return true;
+
+  // 箇条書き（`-`, `*`, `+`）とテーマティックブレーク（`---`, `***`, `___`）。
+  if (c === 45 /* - */ || c === 42 /* * */) {
+    if (i + 1 >= line.length || isAsciiBlankCode(line.charCodeAt(i + 1))) return false;
+    return !isThematicBreak(line, i);
   }
-  if (c === 35 /* # */) {
-    let j = i;
-    while (j < line.length && line.charCodeAt(j) === 35 && j - i < 7) j++;
-    if (j - i > 6 || (j < line.length && !isAsciiBlankCode(line.charCodeAt(j)))) return true;
+  if (c === 95 /* _ */) {
+    return !isThematicBreak(line, i);
   }
-  if (c === 96 /* ` */ || c === 126 /* ~ */) {
-    if (line.charCodeAt(i + 1) !== c || line.charCodeAt(i + 2) !== c) return true;
+  if (c === 43 /* + */) {
+    return i + 1 < line.length && !isAsciiBlankCode(line.charCodeAt(i + 1));
   }
+
+  // 番号付きリスト（1〜9 桁の数字＋`.` または `)`＋空白・タブ・行末）。
   if (c >= 48 && c <= 57) {
     let j = i;
     while (j < line.length && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57 && j - i < 9) {
       j++;
     }
-    const delim = line.charCodeAt(j);
+    const delim = j < line.length ? line.charCodeAt(j) : -1;
     if (
-      (delim !== 46 /* . */ && delim !== 41 /* ) */) ||
-      (j + 1 < line.length && !isAsciiBlankCode(line.charCodeAt(j + 1)))
+      (delim === 46 /* . */ || delim === 41 /* ) */) &&
+      (j + 1 >= line.length || isAsciiBlankCode(line.charCodeAt(j + 1)))
     ) {
-      return true;
+      return false;
     }
+    return true;
   }
 
-  const cached = rowCache.get(line);
-  if (cached !== undefined) return cached;
+  // ATX 見出し（`#` 1〜6 個＋空白・タブ・行末）。
+  if (c === 35 /* # */) {
+    let j = i;
+    while (j < line.length && line.charCodeAt(j) === 35 && j - i < 7) j++;
+    if (j - i <= 6 && (j >= line.length || isAsciiBlankCode(line.charCodeAt(j)))) return false;
+    return true;
+  }
 
-  const tree = parseGfmAst(`a\n|-|\n${line}`);
-  const continues =
-    tree.children.length === 1 &&
-    tree.children[0]?.type === "table" &&
-    tree.children[0].children.length === 2;
-  rowCache.set(line, continues);
-  return continues;
+  // コードフェンス（3 連続以上の `` ` `` または `~`。バッククォートは info string に `` ` `` 不可）。
+  if (c === 96 /* ` */ || c === 126 /* ~ */) {
+    let j = i;
+    while (j < line.length && line.charCodeAt(j) === c) j++;
+    if (j - i >= 3) {
+      if (c === 126) return false;
+      let hasBacktick = false;
+      for (let k = j; k < line.length; k++) {
+        if (line.charCodeAt(k) === 96) {
+          hasBacktick = true;
+          break;
+        }
+      }
+      if (!hasBacktick) return false;
+    }
+    return true;
+  }
+
+  // GFM 脚注定義（`[^label]:`）。通常のリンク参照定義は表を中断しない。
+  if (c === 91 /* [ */) {
+    return !isGfmFootnoteDefinitionStart(line, i);
+  }
+
+  // HTML ブロック（Condition 1〜7）。
+  return !isCommonMarkHtmlFlowStart(line, i);
+}
+
+/** ヘッダー行＋区切り行が構文上 GFM 表見出しになり得るかを O(lineLen) で事前確認する。 */
+function isCandidateTableHeadPair(headerLine: string, delimiterLine: string): number | null {
+  if (!isPotentialGfmDelimiterLine(delimiterLine)) return null;
+  const { cols } = leadingIndent(headerLine);
+  if (cols > 3) return null;
+  const sepCells = splitRawCells(delimiterLine);
+  if (sepCells.length === 0) return null;
+  for (const cell of sepCells) {
+    if (parseSeparator(cell) === undefined) return null;
+  }
+  const headerCells = splitRawCells(headerLine);
+  return headerCells.length === sepCells.length ? sepCells.length : null;
 }
 
 /**
@@ -721,9 +895,10 @@ function verifyTopLevelTableHead(
 /**
  * `DocumentLineReader` 上の指定位置を含む、整形対象上限内のトップレベル GFM 表の正確な範囲を返す。
  *
- * - セクション全体や無関係な巨大表は `parseGfmAst` へ渡さず、カーソル周辺の局所ブロックだけを検証する。
- * - `MAX_CELLS` を超える巨大表は上限超過を検出した時点で即座に打ち切り `undefined` を返す。
- * - 表外のインデントコード・脚注定義・4 字下げ区切り行・入れ子表・未閉フェンス・HTML ブロック等は除外する。
+ * - 行ループ内で `parseGfmAst` を一切呼ばず（局所ヘッダー検証で最大 1 回のみ）、
+ *   `MAX_CELLS` 超過時は即座に打ち切る。
+ * - 空行をまたぐ先行文脈は手書き追跡せず、本物の CommonMark + GFM 脚注ブロックパーサ
+ *   （`parseBlockAst`）で検証する。
  */
 export function findTopLevelGfmTableRangeInReader(
   reader: DocumentLineReader,
@@ -746,36 +921,28 @@ export function findTopLevelGfmTableRangeInReader(
     if (linesAbove > MAX_CELLS + 2) return undefined;
   }
 
-  // 2) 空行をまたぐ上位ブロック（フェンス・HTML ブロック・ルーズリスト）の内側なら対象外。
-  const blockStartIndent = leadingIndent(reader.lineInfo(blockStartLine).text).cols;
-  if (!isTopLevelAtBlockStart(reader, blockStartLine, blockStartIndent)) return undefined;
-
-  // 3) 同一非空ブロック内で `curLine` を含むトップレベル GFM 表を局所特定する。
-  const rowCache = new Map<string, boolean>();
-  let prefixStart = blockStartLine;
+  // 2) 同一非空ブロック内で `curLine` を含む候補表を O(1) 判定で特定し、
+  //    見つかった 1 件だけ先行文脈（`parseBlockAst`）と表開始（`parseGfmAst` 最大 1 回）を厳密検証する。
   let lineNum = blockStartLine;
-
   while (lineNum <= curLine) {
-    const hasDelimiterBelow =
-      lineNum + 1 <= reader.lineCount &&
-      isPotentialGfmDelimiterLine(reader.lineInfo(lineNum + 1).text);
-
-    if (hasDelimiterBelow) {
-      const colCount = verifyTopLevelTableHead(reader, prefixStart, lineNum);
-      if (colCount !== null) {
-        const maxBodyRows = Math.floor(MAX_CELLS / colCount) - 1;
+    if (lineNum + 1 <= reader.lineCount) {
+      const candidateCols = isCandidateTableHeadPair(
+        reader.lineInfo(lineNum).text,
+        reader.lineInfo(lineNum + 1).text,
+      );
+      if (candidateCols !== null) {
+        const maxBodyRows = Math.floor(MAX_CELLS / candidateCols) - 1;
         let bodyRows = 0;
         let r = lineNum + 2;
         let exceeded = false;
         while (r <= reader.lineCount) {
-          if (!isGfmTableBodyRow(reader.lineInfo(r).text, rowCache)) break;
+          if (!isGfmTableBodyRow(reader.lineInfo(r).text)) break;
           bodyRows++;
           if (bodyRows > maxBodyRows) {
             exceeded = true;
             if (curLine <= r) return undefined;
-            // curLine がさらに下にある場合だけ、この巨大表の終わりを探す（上限 curLine まで）。
             r++;
-            while (r <= curLine && isGfmTableBodyRow(reader.lineInfo(r).text, rowCache)) {
+            while (r <= curLine && isGfmTableBodyRow(reader.lineInfo(r).text)) {
               r++;
             }
             if (r > curLine) return undefined;
@@ -787,16 +954,18 @@ export function findTopLevelGfmTableRangeInReader(
         if (!exceeded) {
           const endLine = lineNum + 1 + bodyRows;
           if (curLine <= endLine) {
+            const prefixStart = resolveTopLevelHeaderPrefixStart(reader, blockStartLine, lineNum);
+            if (prefixStart === null) return undefined;
+            const verifiedCols = verifyTopLevelTableHead(reader, prefixStart, lineNum);
+            if (verifiedCols === null || verifiedCols !== candidateCols) return undefined;
             const from = reader.lineInfo(lineNum).from;
             const to = reader.lineInfo(endLine).to;
             return pos >= from && pos <= to ? { from, to } : undefined;
           }
-          prefixStart = endLine + 1;
           lineNum = endLine + 1;
           continue;
         }
 
-        prefixStart = r;
         lineNum = r;
         continue;
       }

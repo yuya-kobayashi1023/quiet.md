@@ -405,3 +405,84 @@ it(
   },
   20_000,
 );
+
+it("AC-C-28: 空行をまたぐ複合構文（見出し後フェンス/HTML・リスト内 Setext・HTML 内フェンス）では候補に出さず原文と描画を保つ", () => {
+  const cases = [
+    "- item\n# head\n  ```\n\na|b\n-|-\nx|y\n\n```",
+    "- x\n# h\n  <!--\n\na|b\n-|-\nx|y\n\n-->",
+    "- item\n  -\n\n  a|b\n  -|-\n  x|y",
+    "- foo\n  *\n\n  a|b\n  -|-\n  x|y",
+    "<div>\n```\n</div>\n\n```\n\na|b\n-|-\nx|y\n\n```",
+    "[^1]: footnote\n\n    code\na|b\n-|-\nx|y",
+  ];
+  for (const doc of cases) {
+    const pos = doc.indexOf("a|b");
+    const beforeHtml = renderMarkdown(doc).html;
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc,
+        selection: { anchor: pos },
+        extensions: [history(), markdown({ base: markdownLanguage })],
+      }),
+    });
+    const actions = { editorView: () => view } as AppCommandActions;
+
+    expect(canFormatTableAt(view, pos), doc).toBe(false);
+    expect(appCommands(actions).map((c) => c.label), doc).not.toContain("表を整形");
+    expect(formatTableAt(view, pos), doc).toBe(false);
+    expect(view.state.doc.toString()).toBe(doc);
+    expect(renderMarkdown(view.state.doc.toString()).html).toBe(beforeHtml);
+    view.destroy();
+  }
+});
+
+it(
+  "AC-C-28: 先頭列に異なる負数や HTML 風・番号付き行が並んでも初回・1 文字編集後の候補生成が高速に完了する",
+  () => {
+    const one = "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `-${i + 1}\n`).join("");
+    const two = "a|b\n-|-\n" + Array.from({ length: 8000 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const twoWithin = "a|b\n-|-\n" + Array.from({ length: 1999 }, (_, i) => `-${i + 1}|y\n`).join("");
+    const htmlTags =
+      "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `<span id="${i + 1}">\n`).join("");
+    const htmlInline =
+      "|a|\n|-|\n" + Array.from({ length: 3999 }, (_, i) => `<span id="${i + 1}">hi</span>\n`).join("");
+    const ordered = "|a|\n|-|\n" + Array.from({ length: 2000 }, (_, i) => `${i + 2}. a\n`).join("");
+
+    const cases: Array<{ name: string; doc: string; expectCandidate: boolean; editFrom: number }> = [
+      { name: "one (3999x1 negative)", doc: one, expectCandidate: true, editFrom: 1 },
+      { name: "two (8000x2 negative)", doc: two, expectCandidate: false, editFrom: 0 },
+      { name: "twoWithin (1999x2 negative)", doc: twoWithin, expectCandidate: true, editFrom: 0 },
+      { name: "htmlTags (3999x1 <span id>)", doc: htmlTags, expectCandidate: true, editFrom: 1 },
+      { name: "htmlInline (3999x1 <span id>hi</span>)", doc: htmlInline, expectCandidate: true, editFrom: 1 },
+      { name: "ordered (2000x1 2. a)", doc: ordered, expectCandidate: true, editFrom: 1 },
+    ];
+
+    for (const c of cases) {
+      view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: c.doc,
+          extensions: [history(), markdown({ base: markdownLanguage })],
+        }),
+      });
+      const actions = { editorView: () => view } as AppCommandActions;
+
+      const t0 = performance.now();
+      const labels0 = appCommands(actions).map((cmd) => cmd.label);
+      const ms0 = performance.now() - t0;
+      expect(labels0.includes("表を整形"), c.name).toBe(c.expectCandidate);
+      expect(ms0, `${c.name} first`).toBeLessThan(120);
+
+      view.dispatch({ changes: { from: c.editFrom, to: c.editFrom + 1, insert: "c" } });
+      const t1 = performance.now();
+      const labels1 = appCommands(actions).map((cmd) => cmd.label);
+      const ms1 = performance.now() - t1;
+      expect(labels1.includes("表を整形"), `${c.name} edited`).toBe(c.expectCandidate);
+      expect(ms1, `${c.name} edited`).toBeLessThan(120);
+
+      view.destroy();
+    }
+  },
+  25_000,
+);
