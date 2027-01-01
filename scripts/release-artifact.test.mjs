@@ -113,13 +113,24 @@ it('release.yml は空にしてビルドし、記録した exe だけを照合�
     INSTALLER_PATH: '${{ steps.artifact.outputs.path }}',
     INSTALLER_SHA256: '${{ steps.artifact.outputs.sha256 }}',
   };
+  const upgrade = only('node scripts/verify-nsis-upgrade.mjs');
+  expect(steps[upgrade]).toMatchObject({
+    run: 'node scripts/verify-nsis-upgrade.mjs',
+    env: {
+      ...recorded,
+      EXPECTED_VERSION: '${{ steps.bump.outputs.version }}',
+      GH_TOKEN: '${{ github.token }}',
+      QUIET_ALLOW_NSIS_INSTALL: '1',
+    },
+  });
   const tag = only('git push');
   expect(steps[tag - 1]).toMatchObject({ run: 'node scripts/release-artifact.mjs verify', env: recorded });
-  for (const i of [build - 1, build, build + 1, tag - 1]) expect(steps[i].if).toBeUndefined();
+  for (const i of [build - 1, build, build + 1, upgrade, tag - 1]) expect(steps[i].if).toBeUndefined();
 
-  // 記録 → 照合 → tag → 公開の順で、tag と公開は dry_run では動かさない。
+  // 記録 → 更新検証 → 照合 → tag → 公開の順で、tag と公開は dry_run では動かさない。
   const publishIndex = only('gh release');
-  expect(build + 1).toBeLessThan(tag - 1);
+  expect(build + 1).toBeLessThan(upgrade);
+  expect(upgrade).toBeLessThan(tag - 1);
   expect(tag).toBeLessThan(publishIndex);
   for (const i of [tag, publishIndex]) expect(steps[i].if).toBe('${{ !inputs.dry_run }}');
 

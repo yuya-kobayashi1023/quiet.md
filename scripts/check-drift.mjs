@@ -607,7 +607,12 @@ const web = ['npx playwright install chromium', 'npm run e2e'];
 const native = ['npm run e2e:native:build', 'npm run e2e:native'];
 const release = [
   'npm ci', 'node scripts/bump-version.mjs "$VERSION_SPEC"',
-  ...frontend, ...rust, ...web, ...native, 'npm run tauri:build',
+  ...frontend, ...rust, ...web, ...native,
+  'node scripts/release-artifact.mjs clean',
+  'npm run tauri:build',
+  'node scripts/release-artifact.mjs record "${{ steps.bump.outputs.version }}"',
+  'node scripts/verify-nsis-upgrade.mjs',
+  'node scripts/release-artifact.mjs verify',
 ];
 const SHELLS = [undefined, 'bash', 'pwsh'];
 function requireSteps(wf, id, commands) {
@@ -633,6 +638,94 @@ requireSteps('ci.yml', 'rust', rust);
 requireSteps('e2e.yml', 'web', ['npm ci', ...web]);
 requireSteps('e2e.yml', 'native', ['npm ci', ...native]);
 requireSteps('release.yml', 'release', release);
+
+// release.yml の成果物 1 本限定・旧版更新検証・公開直前 SHA-256 同一性ゲート（G-011 / G-013）
+{
+  const wfFile = '.github/workflows/release.yml';
+  const workflow = parse(read(wfFile)) ?? {};
+  const job = workflow.jobs?.release;
+  const steps = Array.isArray(job?.steps) ? job.steps : [];
+  if (workflow.defaults?.run?.shell !== 'bash') {
+    errors.push(`release.yml#release: defaults.run.shell は bash（-eo pipefail）で固定する（G-011 / G-013）`);
+  }
+  for (const step of steps) {
+    if (step['continue-on-error']) errors.push(`release.yml#release: ステップ「${step.name ?? step.run}」に continue-on-error を付けられない（G-011 / G-013）`);
+    if (step.shell !== undefined) errors.push(`release.yml#release: ステップ「${step.name ?? step.run}」で shell を上書きできない（G-011 / G-013）`);
+  }
+  const findOnly = (label, match) => {
+    const found = steps.map((step, index) => ({ step, index })).filter(({ step }) => match(step));
+    if (found.length !== 1) {
+      errors.push(`release.yml#release: ${label} ステップが 1 つではない（${found.length} 件。G-011 / G-013）`);
+      return null;
+    }
+    return found[0];
+  };
+  const expectedArtifactEnv = {
+    INSTALLER_PATH: '${{ steps.artifact.outputs.path }}',
+    INSTALLER_SHA256: '${{ steps.artifact.outputs.sha256 }}',
+  };
+  const hasEnv = (step, expected) => Object.entries(expected).every(([k, v]) => step?.env?.[k] === v);
+
+  const clean = findOnly('出力先清掃（release-artifact.mjs clean）', (s) => s.run?.trim() === 'node scripts/release-artifact.mjs clean');
+  const build = findOnly('インストーラビルド（npm run tauri:build）', (s) => s.run?.trim() === 'npm run tauri:build');
+  const record = findOnly('単一 exe 記録（release-artifact.mjs record）', (s) => s.run?.trim() === 'node scripts/release-artifact.mjs record "${{ steps.bump.outputs.version }}"');
+  const upgrade = findOnly('旧版更新・データ保全検証（verify-nsis-upgrade.mjs）', (s) => s.run?.trim() === 'node scripts/verify-nsis-upgrade.mjs');
+  const preTagVerify = findOnly('tag 前 SHA-256 照合（release-artifact.mjs verify）', (s) => s.run?.trim() === 'node scripts/release-artifact.mjs verify');
+  const tag = findOnly('tag push', (s) => typeof s.run === 'string' && s.run.includes('git push'));
+  const publish = findOnly('Release 公開（gh release create）', (s) => typeof s.run === 'string' && s.run.includes('gh release create'));
+
+  if (clean && build && clean.index !== build.index - 1) {
+    errors.push('release.yml#release: 出力先清掃は npm run tauri:build の直前に置く（G-013）');
+  }
+  if (build && record) {
+    if (record.index !== build.index + 1) errors.push('release.yml#release: 単一 exe 記録は npm run tauri:build の直後に置く（G-013）');
+    if (record.step.id !== 'artifact') errors.push('release.yml#release: 単一 exe 記録ステップの id は artifact にする（G-013）');
+  }
+  if (record && upgrade) {
+    if (upgrade.index <= record.index) errors.push('release.yml#release: 旧版更新検証は単一 exe 記録の後に置く（G-011 / G-013）');
+    if (upgrade.step.if !== undefined) errors.push('release.yml#release: 旧版更新検証は dry_run を含め無条件で実行する（G-011 / G-013）');
+    if (!hasEnv(upgrade.step, {
+      ...expectedArtifactEnv,
+      EXPECTED_VERSION: '${{ steps.bump.outputs.version }}',
+      GH_TOKEN: '${{ github.token }}',
+      QUIET_ALLOW_NSIS_INSTALL: '1',
+    })) {
+      errors.push('release.yml#release: 旧版更新検証の env に INSTALLER_PATH・INSTALLER_SHA256・EXPECTED_VERSION・GH_TOKEN・QUIET_ALLOW_NSIS_INSTALL=1 が揃っていない（G-011 / G-013）');
+    }
+    if (upgrade.step.env?.QUIET_NSIS_BASELINE_FALLBACK !== undefined) {
+      errors.push('release.yml#release: 旧版更新検証で QUIET_NSIS_BASELINE_FALLBACK を設定して実 v0.1.9 検証を緩和しない（G-011）');
+    }
+  }
+  if (upgrade && preTagVerify && preTagVerify.index <= upgrade.index) {
+    errors.push('release.yml#release: tag 前 SHA-256 照合は旧版更新検証の後に置く（G-013）');
+  }
+  if (preTagVerify && !hasEnv(preTagVerify.step, expectedArtifactEnv)) {
+    errors.push('release.yml#release: tag 前 SHA-256 照合の env に記録した INSTALLER_PATH と INSTALLER_SHA256 が無い（G-013）');
+  }
+  if (preTagVerify && tag && preTagVerify.index !== tag.index - 1) {
+    errors.push('release.yml#release: tag 前 SHA-256 照合は tag push の直前に置く（G-013）');
+  }
+  if (tag && tag.step.if !== '${{ !inputs.dry_run }}') {
+    errors.push('release.yml#release: tag push ステップは dry_run で動かさない条件（!inputs.dry_run）を保つ（G-011）');
+  }
+  if (tag && publish) {
+    if (publish.index <= tag.index) errors.push('release.yml#release: Release 公開は tag push の後に置く（G-011 / G-013）');
+    if (publish.step.if !== '${{ !inputs.dry_run }}') errors.push('release.yml#release: Release 公開は dry_run で動かさない条件（!inputs.dry_run）を保つ（G-011）');
+    if (!hasEnv(publish.step, expectedArtifactEnv)) {
+      errors.push('release.yml#release: Release 公開の env に記録した INSTALLER_PATH と INSTALLER_SHA256 が無い（G-013）');
+    }
+    const runLines = publish.step.run.trim().split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    if (runLines[0] !== 'node scripts/release-artifact.mjs verify') {
+      errors.push('release.yml#release: Release 公開ステップの先頭で node scripts/release-artifact.mjs verify を実行する（G-013）');
+    }
+    if (runLines.at(-1) !== '"$INSTALLER_PATH"') {
+      errors.push('release.yml#release: Release 公開ステップは照合した "$INSTALLER_PATH" だけを添付する（G-013）');
+    }
+    if (/\.exe|set \+e/.test(publish.step.run)) {
+      errors.push('release.yml#release: Release 公開ステップに .exe の直書きや set +e を含めない（G-013）');
+    }
+  }
+}
 
 // 8. 実アプリの E2E が利用者の画面のフォーカスを奪わない（G-027）と、CDP へつなぐ前にアプリのページを待つ（G-028）
 //   - e2e-native/ のコードに、窓の前面化・OS のキー入力・クリップボードの API が無い（AST の名前と文字列で見る。コメントは見ない）

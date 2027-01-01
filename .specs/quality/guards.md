@@ -155,15 +155,15 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-24
 - 統合・削除候補: なし
 
-### G-011 版確定後のリリース前検査
+### G-011 版確定後のリリース前検査と隔離 VM での NSIS 更新検証
 - 種類: CI
 - 状態: 有効
-- 場所: `.github/workflows/release.yml#release`, `scripts/release-artifact.test.mjs::release.yml は空にしてビルドし、記録した exe だけを照合の直後に公開する`, `scripts/release-artifact.test.mjs::release.yml は tag の ref を明示して push し`
-- 防ぐもの: テストを通していない内容を、手動実行のリリースでそのままビルド・配布すること（release は任意のブランチで実行できる）。検査の後に作った exe が、G-013 の記録・照合を通らずに公開されること。同じ版を並行に実行したとき、別の実行が別の commit に打った tag へ exe を添えること
+- 場所: `.github/workflows/release.yml#release`, `scripts/verify-nsis-upgrade.mjs`, `scripts/verify-nsis-upgrade.test.mjs`, `scripts/release-artifact.test.mjs::release.yml は空にしてビルドし、記録した exe だけを照合の直後に公開する`, `scripts/release-artifact.test.mjs::release.yml は tag の ref を明示して push し`, `scripts/check-drift.mjs::release.yml の成果物 1 本限定・旧版更新検証・公開直前 SHA-256 同一性ゲート`
+- 防ぐもの: テストを通していない内容を、手動実行のリリースでそのままビルド・配布すること（release は任意のブランチで実行できる）。検査の後に作った exe が、G-013 の記録・照合および隔離 Windows VM での旧版（v0.1.9）からの NSIS 上書き更新・データ保全検証を通らずに公開されること。同じ版を並行に実行したとき、別の実行が別の commit に打った tag へ exe を添えること
 - きっかけ: release.yml の導入（9b25674）、監査 8（AUTO-090）、監査 9（#81）、PR #120 の独立レビュー（並行実行の tag、順序の検査漏れ）
-- 意図: 同版指定・dry_run を含め、版確定後に型・単体テスト、Lint、drift、build・bundle、Rust テストと Clippy（いずれも --locked）、ブラウザ・実アプリ E2E を通してからインストーラを作る。必須ステップは G-040 で PR と照合する。ビルドから公開までの順序（空にする → ビルド → 記録 → 照合 → tag → 照合して公開）は release-artifact のテストが release.yml を読んで固定し、tag と公開を dry_run で動かさない条件も見る。tag は ref を明示して push し（ブランチも送るときは `--atomic`）、リモートに同名の tag があれば拒否されて公開前に止まる。インストーラの実際の更新・起動はここでは確かめない（`docs/nsis-upgrade-check.md` の手動確認）
-- 決定論的: はい（実アプリは G-006 と同じく実機・WebView2 に依存する）
-- 最終棚卸し: 2026-12-24
+- 意図: 同版指定・dry_run を含め、版確定後に型・単体テスト、Lint、drift、build・bundle、Rust テストと Clippy（いずれも --locked）、ブラウザ・実アプリ E2E を通してからインストーラを作る。ビルド後は隔離された `windows-latest` VM 上で `scripts/verify-nsis-upgrade.mjs` により、(1) GitHub Releases の `v0.1.9`（固定 SHA-256 照合済み）を `/S` で導入、(2) 本番識別子 `%APPDATA%\com.quiet-md.app` に旧版形式の設定・`recovery/`・BOM+CRLF 原本 Markdown と `.quiet/workspace.json` を配置、(3) 今回ビルドした候補 NSIS で同一ユーザー上書き更新（`/S`）を実行、(4) インストール先の `quiet-md.exe` の実体・PE バージョン・更新直後と実アプリ起動後（復元操作を選ぶ前）の設定・ピン・Archive・復元候補・原本 SHA-256 不変を自動照合し、確実にプロセスを終了させる。**自動検証の範囲と限界**: 自動化するのは隔離 CI VM での `/S` 無人更新・初回起動・復元バナー表示と選択前の原本不変までであり、対話ウィザードの UI・Windows SmartScreen 警告・署名検証・復元後の手動保存/再起動通し確認は `e2e-native/recovery.spec.ts` と `docs/nsis-upgrade-check.md` の手動確認で補う。ローカルのホスト PC では `GITHUB_ACTIONS=true` + `QUIET_ALLOW_NSIS_INSTALL=1` が揃わないため実インストールを拒否し、単体テスト（`verify-nsis-upgrade.test.mjs`）だけを実行する。必須ステップと順序（空にする → ビルド → 記録 → 旧版更新検証 → 照合 → tag → 照合して公開）は `check-drift`（G-003 / G-040）と `release-artifact.test.mjs` の両方で固定する
+- 決定論的: はい（実アプリの起動確認は G-006 と同じく実機・WebView2 に依存し、`v0.1.9` の取得は GitHub Releases に依存する）
+- 最終棚卸し: 2027-01-01
 - 統合・削除候補: G-001 / G-002 と実行内容が重なる。release は任意のブランチで実行できるため、2026-12-24 の棚卸しでは残した。PR で必ず通ったコミットだけを release できる運用にするなら、削除を検討する
 
 ### G-012 リリースのタグ重複の確認
@@ -177,15 +177,15 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 - 最終棚卸し: 2026-12-24
 - 統合・削除候補: なし
 
-### G-013 公開するインストーラを、今回作って記録した 1 本に限る
+### G-013 公開するインストーラを、今回作って更新検証を通した 1 本に限る
 - 種類: スクリプト
 - 状態: 有効
-- 場所: `scripts/release-artifact.mjs`, `scripts/release-artifact.test.mjs`, `scripts/release-artifact.test.mjs::古い成果物が混じっていたら record で止め`, `scripts/release-artifact.test.mjs::exe が 0 本なら`, `scripts/release-artifact.test.mjs::1 本でも今回の版でなければ`, `scripts/release-artifact.test.mjs::記録した後に中身が変わったら verify で止める`, `scripts/release-artifact.test.mjs::記録した値が渡っていなければ`
-- 防ぐもの: キャッシュした `target/` に残る前回のインストーラ（同じ版名のものを含む）を、今回の成果物として公開すること。記録した後に差し替わった・作り直された exe を公開すること
-- きっかけ: PR #6（前回のインストーラが添付された不具合）、監査 9（#81。版名で選ぶだけでは、同じ版の古い exe を見分けられない）
-- 意図: ビルドの直前に出力先を空にし、直後に exe が今回の版の 1 本だけか確かめて SHA-256 を記録する（Actions の Summary にも残し、手動の更新確認と照合できるようにする）。tag の push 前と公開の直前に照合し、違えば止める。守るのは 1 回の実行の中だけで、dry-run と本番は別のビルドなので互いの同一性は保証しない。検証済みの exe をそのまま公開する運用に変えたら見直す
+- 場所: `scripts/release-artifact.mjs`, `scripts/release-artifact.test.mjs`, `scripts/release-artifact.test.mjs::古い成果物が混じっていたら record で止め`, `scripts/release-artifact.test.mjs::exe が 0 本なら`, `scripts/release-artifact.test.mjs::1 本でも今回の版でなければ`, `scripts/release-artifact.test.mjs::記録した後に中身が変わったら verify で止める`, `scripts/release-artifact.test.mjs::記録した値が渡っていなければ`, `scripts/verify-nsis-upgrade.test.mjs::verifyCandidateInstaller は単一 exe と SHA-256 の一致を強制し`, `scripts/verify-nsis-upgrade.test.mjs::上書き更新で実行ファイルの版が上がらない・原本が壊れる・検証後に候補 exe が差し替わると失敗する`
+- 防ぐもの: キャッシュした `target/` に残る前回のインストーラ（同じ版名のものを含む）を、今回の成果物として公開すること。記録・NSIS 更新検証を通した exe とは 1 ビットでも異なる exe を公開すること
+- きっかけ: PR #6（前回のインストーラが添付された不具合）、監査 9（#81。版名で選ぶだけでは、同じ版の古い exe を見分けられない。更新検証を通した exe と公開対象の同一性保証が必要）
+- 意図: ビルドの直前に出力先を空にし、直後に exe が今回の版の 1 本だけか確かめて SHA-256（`INSTALLER_SHA256`）を記録する（Actions の Summary にも残す）。同じワークフロー実行内でその exe を `verify-nsis-upgrade.mjs`（G-011）の前後で SHA-256 照合し、さらに tag の push 前と `gh release create` の直前に `release-artifact.mjs verify` で再計算・照合して、1 ビットでも違えば即 exit 1 で公開を止める。**限界**: 同一性を保証するのは 1 回の `release.yml` 実行内（ビルド → 更新検証 → 公開）に限る。`dry_run` と本番実行は別ビルドとなるが、本番実行でも公開直前に同じ自動更新検証と SHA-256 照合を必ず通すことで「検証済みのその 1 本だけを公開する」条件を満たす
 - 決定論的: はい
-- 最終棚卸し: 2026-12-24
+- 最終棚卸し: 2027-01-01
 - 統合・削除候補: なし
 
 ### G-014 保存・外部変更の競合を扱うサービスの単体テスト
@@ -411,7 +411,7 @@ check-drift が確かめること: 必須キーの有無、ID の重複、日付
 ### G-040 check-drift の検出漏れを防ぐ回帰テスト
 - 種類: テスト
 - 状態: 有効
-- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `scripts/check-drift.test.mjs::通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_info_only の禁止を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の action_required ガード・別名呼び出し・スプレッド属性の抜け道を塞ぎ`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の data_risk_supplement の流用・空の actions・計算した名前・間接呼び出しを検出する（#107）`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の、実行時の名前での取り出し・値としての持ち出し・型や部品の別名を検出する（PR #119 の後続）`, `scripts/check-drift.test.mjs::約 2 秒で消える静かな通知を、時計を止めずに・実時間で待って確かめる E2E を検出する（G-005、#107）`, `scripts/check-drift.test.mjs::インラインエラーの role="alert" は要素単位の許可一覧`, `scripts/check-drift.test.mjs::ブラウザ E2E の壁時計・固定タイマー依存と、メインスレッドからの重い差分関数の直接呼び出しを検出する（G-005）`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
+- 場所: `scripts/check-drift.test.mjs`, `scripts/check-drift.test.mjs::テスト名を残した skip・only・空本体を検出する`, `scripts/check-drift.test.mjs::必須ステップの echo 置換をジョブごとに検出する`, `scripts/check-drift.test.mjs::同版指定でも版確定後の検査を省けない`, `scripts/check-drift.test.mjs::package-lock.json の packages[""] だけの版ずれを検出する`, `scripts/check-drift.test.mjs::options・文脈・別名によるスキップと失敗前提を検出する`, `scripts/check-drift.test.mjs::条件つきの登録・途中の return・空の表を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::npm run check から単体テストを外す・絞る変更を検出する`, `scripts/check-drift.test.mjs::テスト設定で対象を絞る・除外する変更を検出する`, `scripts/check-drift.test.mjs::Rust のテストを cfg・cfg_attr・Cargo.toml で外す変更を検出し、例外は意図つきで許す`, `scripts/check-drift.test.mjs::必須ステップの shell 差し替えを検出する`, `scripts/check-drift.test.mjs::通知の統一ルール（ADR-036 §3）の違反と info_only / legacy_info_only の禁止を検出し、正当な形は通す`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の action_required ガード・別名呼び出し・スプレッド属性の抜け道を塞ぎ`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の data_risk_supplement の流用・空の actions・計算した名前・間接呼び出しを検出する（#107）`, `scripts/check-drift.test.mjs::通知の統一ルール（G-003）の、実行時の名前での取り出し・値としての持ち出し・型や部品の別名を検出する（PR #119 の後続）`, `scripts/check-drift.test.mjs::約 2 秒で消える静かな通知を、時計を止めずに・実時間で待って確かめる E2E を検出する（G-005、#107）`, `scripts/check-drift.test.mjs::インラインエラーの role="alert" は要素単位の許可一覧`, `scripts/check-drift.test.mjs::ブラウザ E2E の壁時計・固定タイマー依存と、メインスレッドからの重い差分関数の直接呼び出しを検出する（G-005）`, `scripts/check-drift.test.mjs::release.yml の出力先清掃・単一 exe 記録・旧版更新検証・公開直前 SHA-256 照合の欠落や改変を検出する（G-011 / G-013、#81）`, `vitest.config.ts::scripts/check-drift.test.mjs`, `scripts/check-drift.mjs`
 - 防ぐもの: G-003 が無効・空のテスト（options の `{ skip: true }`・文脈の `skip()`・条件つきの登録や return を含む）、npm script や テスト設定の改変で単体テスト・E2E が外れること、必須コマンドの echo・shell 置換、リリース時の検査漏れ、package-lock.json のルートパッケージの版ずれ、および ADR-036 §3 の通知ルール違反（無印・動的 `urgency` の `showToast`、`info_only` / `legacy_info_only` の再混入、`direct_response_exception` 未許可使用、通常完了経路での `action_required`（actions なし）、`alert`/`confirm`/`prompt`、未許可ファイルでの通知ロール/`aria-live`/`<dialog>` 新設、`notification-exceptions.json` への例外再追加、else 節・任意の否定・`if (error) return` 後・`.then().catch()` の成功経路に置いた `action_required`、`showToast` の別名（配列リテラル・デフォルト値含む）や非 null 表明/括弧経由呼び出し、`setToast` 直呼び、スプレッド属性経由の通知ロール）を見逃すこと
 - きっかけ: 監査 7・8（AUTO-090）。PR #66 の独立レビュー（`it(name, { skip: true }, fn)` が検出をすり抜け、`npm run check` から test を外す変更も通った）。通知ルール回帰テストは PR #87（ADR-036 §3.3）、抜け道の回帰テストは PR #92（#87 のレビュー指摘）
 - 意図: npm run check で一時ディレクトリの入力だけを変えて検出を確かめ、check:drift ステップ自体の置換も止める。実際のリリースは実行しない

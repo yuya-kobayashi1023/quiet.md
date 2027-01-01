@@ -104,6 +104,17 @@ jobs:
         id: artifact
         run: node scripts/release-artifact.mjs record "${{ steps.bump.outputs.version }}"
 
+      # 隔離された windows-latest VM で v0.1.9 からの同一ユーザー上書き更新とデータ保全を検証する（G-011 / G-013）。
+      - name: 配布用 NSIS の更新とデータ保全を検証
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          INSTALLER_PATH: ${{ steps.artifact.outputs.path }}
+          INSTALLER_SHA256: ${{ steps.artifact.outputs.sha256 }}
+          EXPECTED_VERSION: ${{ steps.bump.outputs.version }}
+          QUIET_ALLOW_NSIS_INSTALL: '1'
+        run: node scripts/verify-nsis-upgrade.mjs
+
       - name: dry-run の成果物を上げる
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v4
