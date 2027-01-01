@@ -7,8 +7,8 @@
 
 import type { SaveState } from "@/domain/document/types";
 import { RECENT_COLLAPSED_COUNT, type RecentFile } from "@/domain/document/recents";
-import { FileIcon } from "@/ui/components/icons";
-import { useTruncationTooltip } from "@/ui/components/Tooltip";
+import { FileIcon } from "@/ui/components/deferred-icons";
+import { useTruncationTooltip } from "@/ui/components/truncation-tooltip";
 import { SaveDot } from "./SaveDot";
 
 /**

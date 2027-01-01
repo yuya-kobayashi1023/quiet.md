@@ -26,7 +26,6 @@ import {
   captureReloadCarry,
   type ReloadCarry,
 } from "@/features/editor/reload-carry";
-import type { AppCommandActions } from "./AppCommandPalette";
 import type { SearchHit } from "@/features/search/SearchAllPanel";
 import type { TableTarget } from "@/features/editor/table-edit";
 import {
@@ -47,10 +46,7 @@ import {
   countWords,
   derivedStatsDelayMs,
 } from "@/domain/document/edit-performance";
-import {
-  filenameWithExtension,
-  type DocumentSummary,
-} from "@/domain/document/types";
+import type { DocumentSummary } from "@/domain/document/types";
 import {
   filenameOf,
   isInsideWorkspace,
@@ -82,60 +78,23 @@ const loadDeferredEditing = () => import("./deferred-editing");
 const loadTocPopover = () => import("@/features/toc/TocPopover");
 const loadSidebarActions = () => import("./sidebar-actions");
 type SidebarActions = Awaited<ReturnType<typeof loadSidebarActions>>;
-const loadSidebarContextMenus = () => {
-  // メニューを出すと同時に、選んだときに使う操作も読み始める。
-  loadSidebarActions().catch(() => {});
-  return import("@/features/sidebar/SidebarContextMenus");
-};
-
-const FileContextMenu = lazy(() =>
-  loadSidebarContextMenus().then((m) => ({ default: m.FileContextMenu })),
-);
-const MultiFileContextMenu = lazy(() =>
-  loadSidebarContextMenus().then((m) => ({ default: m.MultiFileContextMenu })),
-);
-const RecentContextMenu = lazy(() =>
-  loadSidebarContextMenus().then((m) => ({ default: m.RecentContextMenu })),
-);
-const WorkspaceContextMenu = lazy(() =>
-  loadSidebarContextMenus().then((m) => ({ default: m.WorkspaceContextMenu })),
-);
+const loadAppOverlays = () => import("./AppOverlays");
+const AppOverlays = preloadable(() => loadAppOverlays().then((m) => m.AppOverlays));
 
 const Preview = lazy(() => loadPreview().then((m) => ({ default: m.Preview })));
 const loadPrintSheet = () => import("@/features/preview/PrintSheet");
-const PrintSheet = lazy(() => loadPrintSheet().then((m) => ({ default: m.PrintSheet })));
 const Metadata = lazy(() =>
   import("@/features/frontmatter/DocumentMetadata").then((m) => ({ default: m.DocumentMetadata })),
 );
 const TocOutline = lazy(() => loadTocPopover().then((m) => ({ default: m.TocOutline })));
-/*
- * 入力欄を持つ画面。起動して手が空いたら先読みし（preloadWhenIdle）、初めて開いたときも
- * 同じ描画で入力欄を出す。開くキーの直後に打った文字（IME を含む）を本文へ取りこぼさない。
- */
-const TableDialog = preloadable(() =>
-  import("@/features/editor/TableDialog").then((m) => m.TableDialog),
-);
-const SettingsModal = preloadable(() =>
-  import("@/features/settings/SettingsModal").then((m) => m.SettingsModal),
-);
-const CommandPalette = preloadable(() =>
-  import("./AppCommandPalette").then((m) => m.AppCommandPalette),
-);
 const FindBar = preloadable(() => import("@/features/search/FindBar").then((m) => m.FindBar));
-const SearchAllPanel = preloadable(() =>
-  import("@/features/search/SearchAllPanel").then((m) => m.SearchAllPanel),
-);
 // 比べる画面（ADR-038 / ADR-037）。画面ごと遅延読み込みし、Entry に置くのはこの呼び出しだけ。
 const CompareView = lazy(() => import("@/features/compare/CompareView"));
 const loadConflictCompare = () => import("@/features/compare/ConflictCompare");
 const ConflictCompare = lazy(loadConflictCompare);
 const HistoryPanel = lazy(() => import("@/features/history/HistoryPanel"));
-const MoreMenu = preloadable(() => import("@/features/shell/MoreMenu").then((m) => m.MoreMenu));
 const SyncScroll = lazy(() =>
   import("@/features/shell/SyncScroll").then((m) => ({ default: m.SyncScroll })),
-);
-const EditorContextMenu = lazy(() =>
-  import("@/features/editor/EditorContextMenu").then((m) => ({ default: m.EditorContextMenu })),
 );
 
 const COPY_SAVED_MSG = "コピーを保存しました";
@@ -169,30 +128,6 @@ function targetFromLocation(): native.OpenTarget | null {
   const workspace = params.get("workspace");
   if (workspace) return { kind: "workspace", path: workspace };
   return null;
-}
-
-/** `target` の上端が pane の上端から `margin` px 下に来る scrollTop。 */
-function scrollTopFor(pane: HTMLElement, target: HTMLElement, margin: number): number {
-  return (
-    pane.scrollTop + target.getBoundingClientRect().top - pane.getBoundingClientRect().top - margin
-  );
-}
-
-/** Preview で、本文の `line` 行目以前に始まる最後の要素（ADR-012 の data-source-line）。 */
-function previewElementAtLine(pane: HTMLElement, line: number): HTMLElement | null {
-  let found: { line: number; el: HTMLElement } | null = null;
-  for (const el of pane.querySelectorAll<HTMLElement>("[data-source-line]")) {
-    const rawLine = Number(el.dataset.sourceLine);
-    if (!Number.isFinite(rawLine)) continue;
-    const section = el.parentElement?.hasAttribute("data-section-line-offset")
-      ? el.parentElement
-      : el.closest<HTMLElement>("[data-section-line-offset]");
-    const offset = Number(section?.dataset.sectionLineOffset ?? 0);
-    const at = rawLine + (Number.isFinite(offset) ? offset : 0);
-    if (at > line) continue;
-    if (!found || at >= found.line) found = { line: at, el };
-  }
-  return found?.el ?? null;
 }
 
 export function App() {
@@ -291,12 +226,9 @@ export function App() {
     () =>
       preloadWhenIdle(
         [
-          CommandPalette.preload,
+          () => loadAppOverlays().then((m) => m.preloadAppOverlays()),
+          AppOverlays.preload,
           FindBar.preload,
-          SearchAllPanel.preload,
-          SettingsModal.preload,
-          TableDialog.preload,
-          MoreMenu.preload,
           loadDeferredEditing,
           loadSidebarActions,
         ],
@@ -592,10 +524,13 @@ export function App() {
         }
         if (event.type === "created") {
           void workspaceService.refresh();
-          return;
+          if (documentService.session?.path !== event.path) return;
         }
-        void documentService
-          .handleExternalChange(event.path, event.revision)
+        const pending =
+          event.type === "created"
+            ? documentService.handleExternalCreate(event.path)
+            : documentService.handleExternalChange(event.path, event.revision);
+        void pending
           .then(() => {
             if (disposed) return;
             setExternalChangeError((current) => (current?.path === event.path ? null : current));
@@ -660,10 +595,11 @@ export function App() {
     const lineNumber = pendingReadScrollLine.current;
     const pane = previewPane.current;
     if (lineNumber == null || !pane) return;
-    const target = previewElementAtLine(pane, lineNumber);
-    if (!target) return;
-    pendingReadScrollLine.current = null;
-    pane.scrollTo({ top: scrollTopFor(pane, target, 40) });
+    void loadDeferredEditing().then((m) => {
+      if (pendingReadScrollLine.current === lineNumber && m.scrollPreviewToLine(pane, lineNumber)) {
+        pendingReadScrollLine.current = null;
+      }
+    });
   }, []);
 
   /**
@@ -690,13 +626,12 @@ export function App() {
 
     const pane = previewPane.current;
     if (!remembered || settings.viewMode !== "read" || !pane) return;
-    const target = previewElementAtLine(pane, lineNumber);
-    if (target) {
-      pendingReadScrollLine.current = null;
-      pane.scrollTo({ top: scrollTopFor(pane, target, 40) });
-    } else {
-      pendingReadScrollLine.current = lineNumber;
-    }
+    pendingReadScrollLine.current = lineNumber;
+    void loadDeferredEditing().then((m) => {
+      if (pendingReadScrollLine.current === lineNumber && m.scrollPreviewToLine(pane, lineNumber)) {
+        pendingReadScrollLine.current = null;
+      }
+    });
   };
 
   /* ---------------------------------------------------------------- *
@@ -902,17 +837,8 @@ export function App() {
       setTitleError(null);
       return;
     }
-    try {
-      if (!(await documentService.rename(filenameWithExtension(next, session.filename)))) return;
-      // metadata を先に読み直す。そうしないと setActive が store に残った
-      // rename 前の metadata をそのまま保存し、Native 側の追従を上書きする。
-      await Promise.all([workspaceService.refresh(), workspaceService.reloadMetadata()]);
-      workspaceService.setActive(documentService.session?.path ?? null);
-      setTitleError(null);
-    } catch (error) {
-      // 失敗したら元の名前へ戻す（AC-N）。
-      setTitleError(errorMessage(error, "名前を変更できません"));
-    }
+    const err = await (await loadDeferredEditing()).commitTitleRename(next, session.filename);
+    setTitleError(err);
   }, [session, titleDraft]);
 
   // Rename の成否にかかわらず本文へ移る。失敗時はタイトルが元へ戻り
@@ -1005,11 +931,10 @@ export function App() {
     );
   }, []);
 
-  /** PDF 書き出し（ADR-021）の完了と失敗。書き出しの開始はコマンドパレット（AppCommandPalette）。 */
+  /** PDF 書き出し（ADR-021）の完了と失敗。G-003 許可リストに従い App.tsx から notifyPdfDone へ渡す。 */
   const onPdfDone = useCallback(
     (path: string, error: unknown) => {
       setPdfExport(null);
-      // 結果の文言は PrintSheet のモジュールにある。ここに来る時点で読み込み済み。
       loadPrintSheet()
         .then((m) => m.notifyPdfDone(showToast, path, error))
         .catch(() =>
@@ -1018,10 +943,6 @@ export function App() {
     },
     [showToast],
   );
-
-  /* ---------------------------------------------------------------- *
-   * Commands / Shortcuts（U-029）
-   * ---------------------------------------------------------------- */
 
   /** フォーカス / タイプライター / 集中表示の切り替え（ADR-034 / ADR-036）。Toast は使わない。 */
   const toggleFocusSetting = useCallback(
@@ -1040,27 +961,6 @@ export function App() {
   const toggleSidebar = useCallback(() => {
     settingsService.update(sidebarToggle(settingsService.get()));
   }, []);
-
-  /** コマンドパレットに渡す操作（AppCommandPalette）。一覧そのものはパレットと一緒に読み込む。 */
-  const commandActions: AppCommandActions = {
-    newNote,
-    openWorkspace,
-    openFile,
-    toggleSidebar,
-    toggleFocusSetting,
-    setView: (mode) => setView(mode),
-    openSettings: () => setSettingsOpen(true),
-    openFind: () => openFind(),
-    openSearchAll: () => setSearchAllOpen(true),
-    openToc: () => setTocOpen(true),
-    // 書き出し中にもう一度呼ばれても、走っている紙面はそのまま。
-    startPdfExport: (path) => setPdfExport((job) => job ?? { path }),
-    showToast,
-    openHistory,
-    editorView: () => editorView.current,
-    // 競合の間だけ候補に出す（ADR-038 §1）。
-    openConflictDiff: session?.problem?.kind === "conflict" ? () => void handleProblem(() => openConflictDiff()) : undefined,
-  };
 
   const setView = (mode: ViewMode) => {
     if (mode === "read") setFind(null);
@@ -1638,137 +1538,70 @@ export function App() {
       <Toast toast={toast} onDismiss={() => setToast(null)} />
       {closeDialog}
 
-      {recentMenu ? (
+      {recentMenu ||
+      workspaceMenu ||
+      contextMenu ||
+      editorMenu ||
+      table ||
+      multiMenu ||
+      moreMenu ||
+      searchAllOpen ||
+      settingsOpen ||
+      pdfExport ||
+      paletteOpen ? (
         <Suspense fallback={null}>
-          <RecentContextMenu
-            file={recentMenu.file}
-            position={recentMenu.position}
-            onClose={() => setRecentMenu(null)}
-            onAction={(action, file) =>
-              runSidebarAction((m, deps) => m.runRecentAction(deps, action, file))
-            }
-          />
-        </Suspense>
-      ) : null}
-
-      {workspaceMenu ? (
-        <Suspense fallback={null}>
-          <WorkspaceContextMenu
-            entry={workspaceMenu.entry}
-            position={workspaceMenu.position}
-            onClose={() => setWorkspaceMenu(null)}
-            onAction={(action, entry) =>
-              runSidebarAction((m, deps) => m.runWorkspaceAction(deps, action, entry))
-            }
-          />
-        </Suspense>
-      ) : null}
-
-      {contextMenu ? (
-        <Suspense fallback={null}>
-          <FileContextMenu
-            document={contextMenu.document}
-            position={contextMenu.position}
-            archived={workspaceService.isArchived(contextMenu.document.relativePath)}
-            pinned={workspaceService.isPinned(contextMenu.document.relativePath)}
-            onClose={() => setContextMenu(null)}
-            onAction={(action, doc) =>
-              runSidebarAction((m, deps) => m.runFileAction(deps, action, doc))
-            }
-          />
-        </Suspense>
-      ) : null}
-
-      {editorMenu ? (
-        <Suspense fallback={null}>
-          <EditorContextMenu
-            onTable={setTable}
-            target={editorMenu}
-            view={editorView.current}
-            onSearch={openFind}
-            onError={(message) => showToast({ urgency: "action_required", message })}
-            onClose={() => setEditorMenu(null)}
-          />
-        </Suspense>
-      ) : null}
-
-      {table ? (
-        <Suspense fallback={null}>
-          <TableDialog target={table} onClose={() => setTable(null)} />
-        </Suspense>
-      ) : null}
-
-      {multiMenu ? (
-        <Suspense fallback={null}>
-          <MultiFileContextMenu
-            paths={multiMenu.paths}
-            position={multiMenu.position}
-            archived={workspace.metadata?.archived ?? []}
-            pinned={workspace.metadata?.pinned ?? []}
-            onClose={() => setMultiMenu(null)}
-            onAction={(action, paths) =>
-              runSidebarAction((m, deps) => m.runMultiAction(deps, action, paths))
-            }
-          />
-        </Suspense>
-      ) : null}
-
-      {moreMenu ? (
-        <Suspense fallback={null}>
-          <MoreMenu
-            position={moreMenu}
-            canAddMetadata={session != null && slice.raw == null}
-            editorView={editorView}
-            frontmatterPrefix={frontmatterPrefix}
-            onFind={() => openFind()}
-            onSearchAll={() => setSearchAllOpen(true)}
-            onOpenWorkspace={openWorkspace}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onClose={() => setMoreMenu(null)}
-          />
-        </Suspense>
-      ) : null}
-
-      {searchAllOpen ? (
-        <Suspense fallback={null}>
-          <SearchAllPanel
-            hasWorkspace={workspace.snapshot != null}
-            includeArchived={settings.searchIncludeArchived}
-            onIncludeArchivedChange={(value) =>
-              settingsService.update({ searchIncludeArchived: value })
-            }
-            onOpenHit={openHit}
-            onClose={() => setSearchAllOpen(false)}
-          />
-        </Suspense>
-      ) : null}
-
-      {settingsOpen ? (
-        <Suspense fallback={null}>
-          <SettingsModal onClose={closeSettings} />
-        </Suspense>
-      ) : null}
-
-      {pdfExport && session ? (
-        <Suspense fallback={null}>
-          <PrintSheet
-            path={pdfExport.path}
-            title={session.title}
+          <AppOverlays
+            recentMenu={recentMenu}
+            workspaceMenu={workspaceMenu}
+            contextMenu={contextMenu}
+            multiMenu={multiMenu}
+            editorMenu={editorMenu}
+            table={table}
+            moreMenu={moreMenu}
+            searchAllOpen={searchAllOpen}
+            settingsOpen={settingsOpen}
+            pdfExport={pdfExport}
+            paletteOpen={paletteOpen}
+            sessionTitle={session?.title ?? null}
+            hasSession={session != null}
+            hasConflictProblem={session?.problem?.kind === "conflict"}
             body={slice.body}
             frontmatterRaw={slice.raw}
             baseDir={baseDir}
-            onDone={onPdfDone}
-          />
-        </Suspense>
-      ) : null}
-
-      {paletteOpen ? (
-        <Suspense fallback={null}>
-          <CommandPalette
-            actions={commandActions}
             documents={workspace.snapshot?.documents ?? []}
-            onOpenDocument={(doc) => void openDocument(doc)}
-            onClose={() => setPaletteOpen(false)}
+            hasWorkspace={workspace.snapshot != null}
+            archived={workspace.metadata?.archived ?? []}
+            pinned={workspace.metadata?.pinned ?? []}
+            searchIncludeArchived={settings.searchIncludeArchived}
+            editorView={editorView}
+            frontmatterPrefix={frontmatterPrefix}
+            showToast={showToast}
+            runSidebarAction={runSidebarAction}
+            newNote={newNote}
+            openWorkspace={openWorkspace}
+            openFile={openFile}
+            toggleSidebar={toggleSidebar}
+            toggleFocusSetting={toggleFocusSetting}
+            setView={setView}
+            openFind={openFind}
+            openHistory={openHistory}
+            openConflictDiff={() => void handleProblem(() => openConflictDiff())}
+            openDocument={openDocument}
+            onOpenHit={openHit}
+            setPdfExport={setPdfExport}
+            onPdfDone={onPdfDone}
+            setRecentMenu={setRecentMenu}
+            setWorkspaceMenu={setWorkspaceMenu}
+            setContextMenu={setContextMenu}
+            setMultiMenu={setMultiMenu}
+            setEditorMenu={setEditorMenu}
+            setTable={setTable}
+            setMoreMenu={setMoreMenu}
+            setSearchAllOpen={setSearchAllOpen}
+            setSettingsOpen={setSettingsOpen}
+            closeSettings={closeSettings}
+            setTocOpen={setTocOpen}
+            setPaletteOpen={setPaletteOpen}
           />
         </Suspense>
       ) : null}

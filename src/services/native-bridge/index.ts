@@ -11,13 +11,9 @@
 import type {
   DiskRevision,
   DocumentContent,
-  DocumentSummary,
   LineEnding,
   RecoverySnapshot,
   RenameResult,
-  SavedImage,
-  SearchQuery,
-  SearchResults,
   WorkspaceMetadata,
   WorkspaceSnapshot,
 } from "@/domain/document/types";
@@ -185,10 +181,6 @@ export const setArchived = (relativePaths: string[], archived: boolean) =>
 export const setPinned = (relativePaths: string[], pinned: boolean) =>
   invoke<WorkspaceMetadata>("set_pinned", { relativePaths, pinned });
 
-/** Workspace 全体の全文検索（U-013 / ADR-011）。 */
-export const searchWorkspace = (query: SearchQuery) =>
-  invoke<SearchResults>("search_workspace", { query });
-
 /* ------------------------------------------------------------------ *
  * Document
  * ------------------------------------------------------------------ */
@@ -212,23 +204,11 @@ export interface SaveDocumentInput {
 export const saveDocument = (input: SaveDocumentInput) =>
   invoke<DiskRevision>("save_document", { input });
 
-export const createDocument = (input: {
-  directory?: string;
-  filename?: string;
-}) => invoke<DocumentSummary>("create_document", { input });
-
 export const renameDocument = (from: string, toFilename: string) =>
   invoke<RenameResult>("rename_document", { from, toFilename });
 
-export const duplicateDocument = (path: string) =>
-  invoke<string>("duplicate_document", { path });
-
 export const documentRevision = (path: string) =>
   invoke<DiskRevision>("document_revision", { path });
-
-/** クリップボードの画像をノートの `assets/` へ保存する（AUTO-050）。 */
-export const savePastedImage = (notePath: string, filename: string, dataBase64: string) =>
-  invoke<SavedImage>("save_pasted_image", { notePath, filename, dataBase64 });
 
 /* ------------------------------------------------------------------ *
  * Recovery（U-014）
@@ -274,29 +254,6 @@ export const saveAppSettings = (settingsJson: unknown) =>
  * System
  * ------------------------------------------------------------------ */
 
-export const revealInFileManager = (path: string) =>
-  invoke<void>("reveal_in_file_manager", { path });
-
-/**
- * Workspace の外にあるパスを Explorer / Finder で選択状態で表示する（ADR-016 / ADR-021）。
- *
- * 中身へは触れないので Workspace scope の判定は要らない。実在確認だけ Native が行う。
- */
-export const revealPath = (path: string) => invoke<void>("reveal_path", { path });
-
-/** 書き出した PDF を OS の既定のアプリで開く（ADR-021 §1）。`.pdf` 以外は Native が断る。 */
-export const openPdf = (path: string) => invoke<void>("open_pdf", { path });
-
-export const openExternal = (url: string) =>
-  invoke<void>("open_external", { url });
-
-export const openInNewWindow = (path: string) =>
-  invoke<void>("open_in_new_window", { path });
-
-/** Workspace を新しい Window で開く（ADR-016）。 */
-export const openWorkspaceInNewWindow = (path: string) =>
-  invoke<void>("open_workspace_in_new_window", { path });
-
 /** Explorer の右クリック「Quiet で開く」の登録状態（ADR-014）。 */
 export interface ContextMenuStatus {
   /** この OS で登録できるか。Windows 以外は false。 */
@@ -309,14 +266,6 @@ export const contextMenuStatus = () => invoke<ContextMenuStatus>("context_menu_s
 
 export const setContextMenu = (enabled: boolean) =>
   invoke<ContextMenuStatus>("set_context_menu", { enabled });
-
-/**
- * この Window の紙面を PDF として書き出す（ADR-021）。
- *
- * 何を紙面に載せるかは `@media print`（`print.css`）が決める。呼ぶ前に
- * `PrintSheet` を mount しておく。
- */
-export const exportPdf = (path: string) => invoke<void>("export_pdf", { path });
 
 /* ------------------------------------------------------------------ *
  * Window（ADR-010 / Custom title bar）
@@ -375,40 +324,12 @@ export async function onWindowMaximizeChange(
  * Native dialogs
  * ------------------------------------------------------------------ */
 
-export async function chooseWorkspace(): Promise<string | null> {
-  if (!isNative()) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const result = await open({ directory: true, multiple: false });
-  return typeof result === "string" ? result : null;
-}
-
-export async function chooseMarkdownFile(): Promise<string | null> {
-  if (!isNative()) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const result = await open({
-    multiple: false,
-    filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
-  });
-  return typeof result === "string" ? result : null;
-}
-
 /** 保存先の選択と書き込みは Rust 側で一体にし、選択したファイルだけに退避する。 */
 export async function saveMarkdownCopy(
   input: Omit<SaveDocumentInput, "expectedRevision">,
 ): Promise<boolean> {
   if (!isNative()) return false;
   return invoke<boolean>("save_markdown_copy", { input });
-}
-
-/** PDF の保存先を選ぶ（ADR-021）。キャンセルは null。 */
-export async function saveAsPdf(defaultName: string): Promise<string | null> {
-  if (!isNative()) return null;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const result = await save({
-    defaultPath: defaultName,
-    filters: [{ name: "PDF", extensions: ["pdf"] }],
-  });
-  return result ?? null;
 }
 
 export { NativeError };

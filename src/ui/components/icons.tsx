@@ -19,13 +19,6 @@ export const box = {
   "aria-hidden": true,
 } as const;
 
-export const FileIcon = ({ className }: IconProps) => (
-  <svg {...box} className={className}>
-    <path d="M4 2.5h5l3 3v8H4z" />
-    <path d="M9 2.5v3h3" />
-  </svg>
-);
-
 export const FolderIcon = ({ className }: IconProps) => (
   <svg {...box} className={className}>
     <path d="M2.5 4.5h4l1.2 1.5h5.8v7h-11z" />
@@ -42,12 +35,6 @@ export const WorkspaceIcon = ({ className }: IconProps) => (
   <svg {...box} className={className}>
     <path d="M8 2.4 14 5.7 8 9 2 5.7z" />
     <path d="m2 9.6 6 3.3 6-3.3" />
-  </svg>
-);
-
-export const ChevronIcon = ({ className }: IconProps) => (
-  <svg {...box} className={className}>
-    <path d="m6 4 4 4-4 4" />
   </svg>
 );
 
@@ -71,15 +58,6 @@ export const ArchiveIcon = ({ className, label }: IconProps) => (
   >
     <path d="M3 4.5h10v8H3z" />
     <path d="M2.5 2.5h11v2h-11zM6 7h4" />
-  </svg>
-);
-
-/** ピン止め（ADR-020）。押しピンの輪郭。 */
-export const PinIcon = ({ className }: IconProps) => (
-  <svg {...box} className={className}>
-    <path d="M5.5 2.5h5" />
-    <path d="M6.5 2.5v3.5l-2 2.5h7l-2-2.5V2.5" />
-    <path d="M8 8.5v5" />
   </svg>
 );
 

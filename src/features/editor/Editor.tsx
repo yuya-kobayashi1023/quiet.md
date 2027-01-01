@@ -20,8 +20,7 @@ import { indentUnit } from "@codemirror/language";
 import { baseTheme, coreExtensions } from "./extensions";
 import type { LiveOptions } from "./live-markdown";
 import type { EditorContextTarget } from "./EditorContextMenu";
-import { fullWidthInput } from "./fullwidth-input";
-import { imagePaste, type ImageSaver } from "./image-paste";
+import type { ImageSaver } from "./image-paste";
 import { isComposingEvent } from "@/ui/ime";
 import "./editor.css";
 
@@ -164,15 +163,29 @@ export function Editor({
     const extensions: Extension[] = [
       ...coreExtensions(),
       liveCompartment.current.of([]),
-      // 全角記号の置き換え。設定で差し替わるので coreExtensions には入れない。
-      halfWidthCompartment.current.of(
-        fullWidthInput({
-          ascii: settings.halfWidthAscii,
-          separators: settings.halfWidthSeparators,
-        }),
-      ),
-      // アプリ側の saver が要るので coreExtensions には入れない。
-      imagePaste(() => callbacks.current.onPasteImage),
+      // 全角記号の置き換え（下の effect で設定に応じて読み込む）。
+      halfWidthCompartment.current.of([]),
+      // 画像貼り付けは実際に画像を貼ったときだけ読み込む。
+      EditorView.domEventHandlers({
+        paste(event, instance) {
+          const data = event.clipboardData;
+          if (!data || instance.composing) return false;
+          const file =
+            Array.from(data.files).find((f) => f.type.startsWith("image/")) ??
+            Array.from(data.items)
+              .find((i) => i.kind === "file" && i.type.startsWith("image/"))
+              ?.getAsFile() ??
+            null;
+          if (!file) return false;
+          const saver = callbacks.current.onPasteImage;
+          if (!saver) return false;
+          event.preventDefault();
+          void import("./image-paste").then(({ handleImagePaste }) =>
+            handleImagePaste(instance, file, saver),
+          );
+          return true;
+        },
+      }),
       EditorView.domEventHandlers({
         compositionstart: (_event, instance) => {
           // 前の変換の確定分が 0ms 同期前に残っていれば、次の変換を始める前に必ず flush する。
@@ -199,8 +212,6 @@ export function Editor({
           const handler = callbacks.current.onContextMenu;
           if (!handler) return false;
           event.preventDefault();
-
-          // 選択の外を押したらそこへカーソルを移す。項目の対象を見た目と合わせる（ADR-025 §3）。
           const cell = event.target instanceof Element ? event.target.closest("th, td") : null;
           const widget = cell?.closest(".live-widget");
           const tablePos = widget ? view.posAtDOM(widget) : undefined;
@@ -209,12 +220,13 @@ export function Editor({
           if (pos != null && (pos < before.from || pos > before.to)) {
             view.dispatch({ selection: { anchor: pos } });
           }
-
           const selection = view.state.selection.main;
           handler({
             tablePos,
-            tableCell: cell instanceof HTMLTableCellElement
-              ? { row: cell.closest("tr")!.rowIndex, column: cell.cellIndex } : undefined,
+            tableCell:
+              cell instanceof HTMLTableCellElement
+                ? { row: cell.closest("tr")!.rowIndex, column: cell.cellIndex }
+                : undefined,
             position: { x: event.clientX, y: event.clientY },
             selected: view.state.sliceDoc(selection.from, selection.to),
             canUndo: undoDepth(view.state) > 0,
@@ -349,11 +361,26 @@ export function Editor({
   }, [spellCheck]);
 
   useEffect(() => {
-    reconfigure(
-      halfWidthCompartment.current,
-      fullWidthInput({ ascii: halfWidthAscii, separators: halfWidthSeparators }),
-    );
-  }, [halfWidthAscii, halfWidthSeparators]);
+    const compartment = halfWidthCompartment.current;
+    if (!halfWidthAscii) {
+      reconfigure(compartment, []);
+      return;
+    }
+    let cancelled = false;
+    void import("./fullwidth-input")
+      .then(({ fullWidthInput }) => {
+        if (!cancelled) {
+          reconfigure(
+            compartment,
+            fullWidthInput({ ascii: halfWidthAscii, separators: halfWidthSeparators }),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [documentKey, halfWidthAscii, halfWidthSeparators]);
 
   // 入力の側だけでなく、コマンドからの変更も止める（readOnly は入力とコマンドへの目印、changeFilter が実際に止める）。
   useEffect(() => {
@@ -372,9 +399,11 @@ export function Editor({
       return;
     }
     let cancelled = false;
-    void import("./focus-mode").then(({ focusMode: extension }) => {
-      if (!cancelled) reconfigure(compartment, extension());
-    });
+    void import("./focus-mode")
+      .then(({ focusMode: extension }) => {
+        if (!cancelled) reconfigure(compartment, extension());
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -387,9 +416,11 @@ export function Editor({
       return;
     }
     let cancelled = false;
-    void import("./typewriter").then(({ typewriter }) => {
-      if (!cancelled) reconfigure(compartment, typewriter());
-    });
+    void import("./typewriter")
+      .then(({ typewriter }) => {
+        if (!cancelled) reconfigure(compartment, typewriter());
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };

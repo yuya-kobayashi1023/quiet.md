@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_SELECTION } from "@/domain/document/selection";
 import type { DocumentSummary } from "@/domain/document/types";
 import { Tooltip } from "@/ui/components/Tooltip";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, SidebarExpanded } from "./Sidebar";
 
 // @ts-expect-error React の act 環境フラグ
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -112,7 +112,8 @@ describe("Rail", () => {
     ]);
   });
 
-  it("アーカイブを押すと、Archive 区分が開いた状態で Sidebar が開く", () => {
+  it("アーカイブを押すと、Archive 区分が開いた状態で Sidebar が開く", async () => {
+    await act(() => SidebarExpanded.preload());
     const host = mount();
     act(() => button(host, "アーカイブ").click());
 

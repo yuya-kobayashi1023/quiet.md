@@ -202,6 +202,17 @@ pub fn discard_recovery(dir: &Path, doc_path: &Path) -> Result<()> {
 
 /// 「自分の変更を残す」で選んだ外部版だけを退避する。原稿の控えは一時置き場にも使わない。
 pub fn backup_external_revision(dir: &Path, doc_path: &Path, expected: DiskRevision) -> Result<()> {
+    backup_external_revision_with(dir, doc_path, expected, |target, snapshot| {
+        write_snapshot_at(target, &snapshot)
+    })
+}
+
+fn backup_external_revision_with(
+    dir: &Path,
+    doc_path: &Path,
+    expected: DiskRevision,
+    write: impl FnOnce(&Path, RecoverySnapshot) -> Result<()>,
+) -> Result<()> {
     // 照合したバイト列そのものを残す。BOM・改行も含め、照合後の読み直しはしない。
     let content = std::fs::read_to_string(doc_path).map_err(|e| NativeError::from_io(&e, doc_path))?;
     if crate::filesystem::hash_bytes(content.as_bytes()) != expected.content_hash {
@@ -210,9 +221,9 @@ pub fn backup_external_revision(dir: &Path, doc_path: &Path, expected: DiskRevis
         });
     }
     store_discarded(dir, doc_path, |target, saved_at| {
-        write_snapshot_at(
+        write(
             target,
-            &RecoverySnapshot {
+            RecoverySnapshot {
                 path: doc_path.display().to_string(),
                 content,
                 saved_at,
@@ -220,6 +231,17 @@ pub fn backup_external_revision(dir: &Path, doc_path: &Path, expected: DiskRevis
             },
         )
     })
+    .map_err(backup_storage_error)
+}
+
+/// 退避先（App Data / `recovery/discarded/`・一時ファイル）側の `NotFound` を原本欠落の `NOT_FOUND` と混同しない（ADR-041）。
+fn backup_storage_error(err: NativeError) -> NativeError {
+    match err {
+        NativeError::NotFound { path } => NativeError::IoError {
+            message: format!("backup target not found: {path}"),
+        },
+        other => other,
+    }
 }
 
 /// 渡された本文を直接 `recovery/discarded/` に退避する（ADR-040）。原稿の控えは一時置き場にも使わない。
@@ -772,5 +794,34 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&app_dir);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backup_external_revision_separates_original_not_found_from_backup_target_not_found() {
+        let dir = temp_dir("external-backup-not-found");
+        let doc = dir.join("a.md");
+        let path = doc.to_str().unwrap();
+        std::fs::write(&doc, "外部版 B").unwrap();
+        let revision = crate::filesystem::current_revision(&doc).unwrap();
+        write_recovery(&dir, &snapshot(path, "未保存の M")).unwrap();
+        let live = recovery_path(&dir, &doc);
+        let before_live = std::fs::read(&live).unwrap();
+
+        // 退避先側で NotFound が起きても、原本が存在すれば NOT_FOUND ではなく IO_ERROR として返す（ADR-041）。
+        let target_err = backup_external_revision_with(&dir, &doc, revision.clone(), |target, _| {
+            let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "backup dir gone");
+            Err(NativeError::from_io(&io_err, target))
+        });
+        assert!(matches!(target_err, Err(NativeError::IoError { .. })), "{target_err:?}");
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "外部版 B");
+        assert_eq!(std::fs::read(&live).unwrap(), before_live);
+
+        // 原本が消えていれば原本欠落として NOT_FOUND を返す。
+        std::fs::remove_file(&doc).unwrap();
+        let orig_err = backup_external_revision(&dir, &doc, revision);
+        assert!(matches!(orig_err, Err(NativeError::NotFound { .. })), "{orig_err:?}");
+        assert_eq!(std::fs::read(&live).unwrap(), before_live);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

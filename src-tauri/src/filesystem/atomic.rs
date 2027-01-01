@@ -81,8 +81,8 @@ fn write_with_sync(
                 });
             }
         }
-        written.map_err(|e| NativeError::from_io(&e, &tmp))?;
-        std::fs::rename(&tmp, path).map_err(|e| NativeError::from_io(&e, path))
+        written.map_err(|e| temp_io_error(&e, &tmp))?;
+        std::fs::rename(&tmp, path).map_err(|e| rename_io_error(&e, &tmp, path))
     })();
     if let Err(e) = result {
         if created_temp {
@@ -101,6 +101,26 @@ fn write_with_sync(
         size: meta.len(),
         content_hash: hash_bytes(bytes),
     })
+}
+
+/// 一時ファイル側の `NotFound` を原本欠落の `NOT_FOUND` と混同しない（ADR-041）。
+fn temp_io_error(err: &std::io::Error, tmp: &Path) -> NativeError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return NativeError::IoError {
+            message: format!("temp file not found: {}", tmp.display()),
+        };
+    }
+    NativeError::from_io(err, tmp)
+}
+
+/// 一時ファイル消失による `rename` の `NotFound` で原本欠落（`NOT_FOUND`）を誤報しない（ADR-041）。
+fn rename_io_error(err: &std::io::Error, tmp: &Path, path: &Path) -> NativeError {
+    if err.kind() == std::io::ErrorKind::NotFound && matches!(path.try_exists(), Ok(true)) {
+        return NativeError::IoError {
+            message: format!("temp file not found during rename: {}", tmp.display()),
+        };
+    }
+    NativeError::from_io(err, path)
 }
 
 /// 作成時刻は並び順のための情報でしかないので、失敗しても保存は成功させる。
@@ -352,5 +372,30 @@ mod tests {
         write_atomic_checked(&path, b"local", Some(&expected)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"local");
         assert_no_temp(&dir);
+    }
+
+    #[test]
+    fn checked_save_maps_missing_temp_file_to_io_error_not_not_found() {
+        let dir = temp_dir("atomic-missing-tmp");
+        let path = dir.join("a.md");
+        std::fs::write(&path, b"original").unwrap();
+        let expected = crate::filesystem::current_revision(&path).unwrap();
+        let tmp = temp_path_for(&path);
+
+        // 一時ファイル書込・同期側で NotFound が返っても、原本が残っていれば NOT_FOUND と混同しない（ADR-041）。
+        let sync_err = write_with_sync(&path, b"local", Some(&expected), tmp.clone(), |_| {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, "tmp gone"))
+        });
+        assert!(matches!(sync_err, Err(NativeError::IoError { .. })), "{sync_err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_no_temp(&dir);
+
+        // rename 側も、原本が存在すれば一時ファイル消失の NotFound を IO_ERROR として分離する。
+        let nf = std::io::Error::new(std::io::ErrorKind::NotFound, "tmp gone");
+        assert!(matches!(rename_io_error(&nf, &tmp, &path), NativeError::IoError { .. }));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(rename_io_error(&nf, &tmp, &path), NativeError::NotFound { .. }));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

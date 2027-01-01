@@ -282,6 +282,37 @@ test.describe("LF の文書", () => {
     expect(await read(file)).toBe("# Note\n\nexternal edit\n");
   });
 
+  test("ADR-041: 外部削除後に同名ファイルが再作成（Created）されると、下書きを保ったまま競合バナーへ移り選択できる", async ({
+    app,
+    workspace,
+  }) => {
+    const file = path.join(workspace, "note.md");
+    const banner = app.page.getByRole("alert");
+    await app.openNote("note.md");
+    await app.setAutosave(false);
+    await app.replaceBody("未保存の下書き");
+    await expect(app.dirtyDot).toBeVisible();
+
+    // 1. 原本を外部削除し、実ファイル監視の Removed 通知で missing バナーが出るのを因果順で待つ（G-029）。
+    await rm(file);
+    await expect(banner).toContainText("このファイルはエディタの外で削除されました。");
+    await expect(app.editor).toHaveText("未保存の下書き");
+
+    // 2. 同名ファイルを外で再作成し、実ファイル監視の Created 通知→App.tsx→DocumentService を通って競合へ移るのを待つ。
+    const recreated = "# Note\n\nrecreated outside\n";
+    await writeFile(file, recreated);
+    await expect(banner).toContainText("このファイルはエディタの外で変更されました。");
+    await expect(banner.getByRole("button", { name: "自分の変更を残す" })).toBeVisible();
+    await expect(app.editor).toHaveText("未保存の下書き");
+    expect(await read(file)).toBe(recreated);
+
+    // 3. 「自分の変更を残す」で下書きを保存でき、再作成版も履歴退避を経て解消する。
+    await banner.getByRole("button", { name: "自分の変更を残す" }).click();
+    await expect(banner).toHaveCount(0);
+    await expect.poll(() => read(file)).toBe("未保存の下書き");
+    await expect(app.dirtyDot).toHaveCount(0);
+  });
+
   test("AC-N-3 AC-N-8: タイトル欄で Rename するとファイル名が変わり、Archive はファイルを動かさない", async ({ app, workspace }) => {
     await app.openNote("note.md");
     await app.titleInput.fill("Renamed note");

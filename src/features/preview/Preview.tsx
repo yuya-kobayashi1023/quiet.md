@@ -23,6 +23,7 @@ import {
   TASK_LINE_ATTR,
 } from "@/domain/document/markdown";
 import { parseFrontmatter } from "@/domain/document/frontmatter";
+import { openExternal } from "@/services/native-bridge/deferred";
 import * as native from "@/services/native-bridge";
 import "./preview.css";
 
@@ -218,7 +219,7 @@ export const Preview = memo(function Preview({
       const href = anchor.getAttribute("href") ?? "";
 
       if (kind === "external") {
-        void native.openExternal(href).catch(() => {});
+        void openExternal(href).catch(() => {});
         return;
       }
       if (kind === "document") {

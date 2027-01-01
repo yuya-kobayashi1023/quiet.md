@@ -161,6 +161,7 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
     await act(async () => {
       expandBtn.click();
     });
+    await waitForSelector(host, "nav.tree");
     await flushRender();
 
     const expandedActual = collectNormalScreenControls(host, { checkLayout: false });
@@ -279,6 +280,7 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
     await act(async () => {
       expandBtn.click();
     });
+    await waitForSelector(host, "nav.tree");
     await flushRender();
     const firstFileRow = host.querySelector<HTMLButtonElement>(
       "nav.tree > section.tree-section:nth-of-type(2) .tree-row--file",
@@ -485,6 +487,7 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
     await act(async () => {
       host.querySelector<HTMLButtonElement>('button[aria-label="サイドバーを開く"]')!.click();
     });
+    await waitForSelector(host, "nav.tree");
     await flushRender();
     const expanded = expectedNormalControls({
       sidebar: "expanded",
@@ -517,7 +520,7 @@ describe("AC-R-1: ふだんの画面の常設操作要素の許可一覧照合",
         expanded,
       );
     }
-  });
+  }, 15_000);
 
   it("AC-R-1: 実アプリだけに出る WindowControls（最小化・最大化・閉じる）が許可一覧の並びと一致する", async () => {
     vi.spyOn(native, "isNative").mockReturnValue(true);
