@@ -16,6 +16,7 @@ import {
   externalWrite,
   recoveryState,
   resetFallback,
+  seedFallbackDiscardedRecord,
   seedHistory,
   seedRecovery,
   setFallbackDelay,
@@ -1132,14 +1133,24 @@ describe("Crash recovery", () => {
     expect(await service.rename("renamed-read-fail.md")).toBe(true);
     const renamed = "/notes/renamed-read-fail.md";
 
-    expect((await listHistory(renamed)).entries).toEqual([]);
-    const oldList = await listHistory(A);
-    const oldBodies = (
+    // 物理レコードは部分移行も削除もせず旧パス側に全件を残す一方、
+    // 改名系譜により論理所属は renamed へ追随し、旧名 A の再利用時に混入させない。
+    expect(
+      recoveryState()
+        .discarded.map((d) => ({ path: d.path, content: d.content }))
+        .sort((x, y) => x.content.localeCompare(y.content)),
+    ).toEqual([
+      { path: A, content: "M1_LOCKED" },
+      { path: A, content: "M2_READABLE" },
+    ]);
+    expect((await listHistory(A)).entries).toEqual([]);
+    const movedList = await listHistory(renamed);
+    const movedBodies = (
       await Promise.all(
-        oldList.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+        movedList.entries.map((e) => readHistoryVersion(renamed, e.id).then((v) => v.content)),
       )
     ).sort();
-    expect(oldBodies).toEqual(["M1_LOCKED", "M2_READABLE"]);
+    expect(movedBodies).toEqual(["M1_LOCKED", "M2_READABLE"]);
   });
 
   it("AC-S-13 AC-T-7: 一覧取得と読出しの間に別文書を Rename しても退避履歴 ID が別の本文を返さない", async () => {
@@ -1274,5 +1285,110 @@ describe("Crash recovery", () => {
       )
     ).sort();
     expect(eBodies).toEqual(["D_STASH", "E_AFTER_UNLOCK", "E_NEW"]);
+  });
+
+  it("AC-S-13 AC-T-7: 読取失敗中の改名後に旧ファイル名が別文書へ再利用され掃除が走っても、X が w に残り q へ混入しない", async () => {
+    const C = "/notes/c.md";
+    const D = "/notes/d.md";
+    const service = new DocumentService();
+    externalWrite(C, "# C\n");
+    externalWrite(D, "# D\n");
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(A, "M", null);
+    vi.setSystemTime(new Date(2000));
+    await native.setAsideBody(C, "X", null);
+
+    // 1. a -> b で旧 M の削除だけ拒否し、解除して c -> a。
+    setFallbackDiscardedRelocateMode("delete-fail");
+    await service.open(A);
+    expect(await service.rename("b-p4.md")).toBe(true);
+    const B = "/notes/b-p4.md";
+    setFallbackDiscardedRelocateMode("ok");
+
+    await service.open(C);
+    expect(await service.rename("a.md")).toBe(true);
+    const aAfterReuse = await listHistory(A);
+    expect(
+      await Promise.all(
+        aAfterReuse.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+      ),
+    ).toEqual(["X"]);
+
+    // 2. read-fail 中に a -> z（本文ファイル改名のみ成功）し、解除後に z -> w。
+    setFallbackDiscardedRelocateMode("read-fail");
+    expect(await service.rename("z.md")).toBe(true);
+    setFallbackDiscardedRelocateMode("ok");
+    expect(await service.rename("w.md")).toBe(true);
+    const W = "/notes/w.md";
+
+    // 3. Y を退避した d -> a、a -> q、b への追加退避で掃除。
+    vi.setSystemTime(new Date(3000));
+    await native.setAsideBody(D, "Y", null);
+    await service.open(D);
+    expect(await service.rename("a.md")).toBe(true);
+    expect(await service.rename("q.md")).toBe(true);
+    const Q = "/notes/q.md";
+
+    vi.setSystemTime(new Date(4000));
+    await native.setAsideBody(B, "N", null);
+
+    const bBodies = (
+      await Promise.all(
+        (await listHistory(B)).entries.map((e) =>
+          readHistoryVersion(B, e.id).then((v) => v.content),
+        ),
+      )
+    ).sort();
+    expect(bBodies).toEqual(["M", "N"]);
+
+    const wBodies = await Promise.all(
+      (await listHistory(W)).entries.map((e) =>
+        readHistoryVersion(W, e.id).then((v) => v.content),
+      ),
+    );
+    expect(wBodies).toEqual(["X"]);
+
+    const qBodies = await Promise.all(
+      (await listHistory(Q)).entries.map((e) =>
+        readHistoryVersion(Q, e.id).then((v) => v.content),
+      ),
+    );
+    expect(qBodies).toEqual(["Y"]);
+
+    expect((await listHistory(A)).entries).toEqual([]);
+    expect((await listHistory("/notes/z.md")).entries).toEqual([]);
+  });
+
+  it("AC-S-13 AC-T-7: 同じ stashId でも本文が異なる 2 件は掃除で重複削除されず両方個別に読み出せる", async () => {
+    const B = "/notes/b.md";
+    vi.setSystemTime(new Date(1000));
+    seedFallbackDiscardedRecord({
+      stashId: "stash-shared-01",
+      relocationGen: 0,
+      path: A,
+      content: "BODY_M1",
+      savedAt: 1000,
+    });
+    seedFallbackDiscardedRecord({
+      stashId: "stash-shared-01",
+      relocationGen: 1,
+      path: A,
+      content: "BODY_B_DIVERGED",
+      savedAt: 1000,
+    });
+
+    // 別文書への退避で掃除が走っても、本文の異なる 2 件はどちらも消されない。
+    vi.setSystemTime(new Date(2000));
+    await native.setAsideBody(B, "OTHER_DOC_EXTRA", null);
+
+    const aList = await listHistory(A);
+    expect(aList.entries).toHaveLength(2);
+    expect(new Set(aList.entries.map((e) => e.id)).size).toBe(2);
+    const aBodies = (
+      await Promise.all(
+        aList.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(aBodies).toEqual(["BODY_B_DIVERGED", "BODY_M1"]);
   });
 });
