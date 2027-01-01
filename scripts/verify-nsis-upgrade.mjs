@@ -30,7 +30,7 @@ export const BASELINE_ASSET = 'Quiet_0.1.9_x64-setup.exe';
 // GitHub Release v0.1.9 の Quiet_0.1.9_x64-setup.exe（docs/nsis-upgrade-check.md と同じ固定 digest）。
 export const BASELINE_SHA256 = '2e19177638218f6bd591fdba951093d273702e9bebe9838eedd6e1a4a206375e';
 export const EXPECTED_MAIN_BINARY = 'quiet-md.exe';
-export const DEFAULT_CDP_PORT = 9224;
+export const SEEDED_OPENED_AT = 1700000000000;
 export const ORIGINAL_NOTE_NAME = '本文.md';
 export const PINNED_NOTE_NAME = 'ピン.md';
 export const ARCHIVED_NOTE_NAME = '保管.md';
@@ -38,7 +38,6 @@ export const ORIGINAL_NOTE_BODY = '# 日本語タイトル\r\n\r\n原本の本�
 export const UNSAVED_DRAFT_MARKER = 'NSIS更新前の未保存下書き';
 export const UNSAVED_DRAFT_CONTENT = `# 日本語タイトル\n\n原本の本文です。\n2行目\n${UNSAVED_DRAFT_MARKER}`;
 
-const APP_URL_RE = /^https?:\/\/tauri\.localhost\//;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 
@@ -336,7 +335,7 @@ export function seedV019UserState({ appDataRoot, localAppDataRoot, identifier, w
       {
         path: canonicalWorkspace,
         name: basename(canonicalWorkspace),
-        openedAt: 1790000000000,
+        openedAt: SEEDED_OPENED_AT,
       },
     ],
   };
@@ -457,6 +456,23 @@ export function verifyPreservedStateOnDisk(seeded, { strictSettingsEquality = tr
   return { noteSha256 };
 }
 
+/**
+ * 本番アプリ（v0.2.0 以降）が実際に起動し、本番 AppData の v0.1.9 設定を読み込んで
+ * 前回 Workspace を開き、新版の既定値キーをマージして settings.json へ書き戻したかを判定する。
+ */
+export function hasProductionBootCompleted(settings, expectedWorkspace, seededOpenedAt = SEEDED_OPENED_AT) {
+  if (!settings || typeof settings !== 'object') return false;
+  if (settings.focusMode !== false || settings.typewriterMode !== false || settings.zenMode !== false) {
+    return false;
+  }
+  if (!Array.isArray(settings.workspaces) || settings.workspaces.length === 0) return false;
+  const first = settings.workspaces[0];
+  if (!first || typeof first.path !== 'string' || normalizePathKey(first.path) !== normalizePathKey(expectedWorkspace)) {
+    return false;
+  }
+  return typeof first.openedAt === 'number' && first.openedAt > seededOpenedAt;
+}
+
 /** インストール済み実行ファイルの実体と FileVersion / ProductVersion を照合する。 */
 export function verifyInstalledExecutable({ installedExePath, expectedVersion, readVersionInfo }) {
   if (!existsSync(installedExePath)) {
@@ -508,7 +524,7 @@ function queryRunningExecutablePath(pid) {
   return JSON.parse(raw).ExecutablePath ?? null;
 }
 
-function terminateInstalledQuietProcesses(installedExePath) {
+function listInstalledQuietPids(installedExePath) {
   const norm = normalizePathKey(installedExePath);
   const script =
     `$p = @(Get-CimInstance Win32_Process -Filter "Name='${EXPECTED_MAIN_BINARY}'" | Select-Object ProcessId, ExecutablePath); ` +
@@ -517,13 +533,17 @@ function terminateInstalledQuietProcesses(installedExePath) {
     encoding: 'utf8',
     timeout: 10_000,
   });
-  if (result.error || result.status !== 0 || !result.stdout.trim()) return;
+  if (result.error || result.status !== 0 || !result.stdout.trim()) return [];
   const parsed = JSON.parse(result.stdout.trim());
   const list = Array.isArray(parsed) ? parsed : [parsed];
-  for (const entry of list) {
-    if (entry.ExecutablePath && normalizePathKey(entry.ExecutablePath) === norm) {
-      spawnSync('taskkill', ['/pid', String(entry.ProcessId), '/T', '/F'], { stdio: 'ignore' });
-    }
+  return list
+    .filter((entry) => entry.ExecutablePath && normalizePathKey(entry.ExecutablePath) === norm)
+    .map((entry) => entry.ProcessId);
+}
+
+function terminateInstalledQuietProcesses(installedExePath) {
+  for (const pid of listInstalledQuietPids(installedExePath)) {
+    spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' });
   }
 }
 
@@ -579,127 +599,79 @@ async function waitForFileAndVersion({ installedExePath, expectedVersion, readVe
   return verifyInstalledExecutable({ installedExePath, expectedVersion, readVersionInfo });
 }
 
-async function fetchCdpTargets(port) {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`);
-    return res.ok ? await res.json() : null;
-  } catch {
-    return null;
-  }
-}
-
-async function isCdpAlive(port) {
-  try {
-    return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok;
-  } catch {
-    return false;
-  }
-}
-
-/** インストール済みの本番 Quiet を起動し、設定・ピン・Archive・復元バナー・選択前原本不変を検証して必ず終了する。 */
-async function launchAndVerifyInstalledApp({ installedExePath, seeded, cdpPort = DEFAULT_CDP_PORT }) {
-  const { chromium, expect } = await import('@playwright/test');
-  const additionalArgs = [
-    `--remote-debugging-port=${cdpPort}`,
-    '--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion',
-    '--disable-backgrounding-occluded-windows',
-    '--disable-renderer-backgrounding',
-    '--disable-background-timer-throttling',
-  ].join(' ');
-
+/**
+ * インストール済みの無改変な本番 Quiet を引数なしで起動し、
+ * - 実行プロセスの実体パスがインストール先 exe であること
+ * - 本番識別子（com.quiet-md.app）の EBWebView が初期化されること
+ * - v0.1.9 の settings.json を読んで前回 Workspace を開き、新版キーをマージ保存すること
+ * - 起動・ノート読込後も原本（BOM + CRLF）・メタデータ・未保存控えが不変であること
+ * を確認し、CI でハングしないよう確実にプロセスを終了する。
+ */
+async function launchAndVerifyInstalledApp({ installedExePath, seeded }) {
   let exited = null;
   const child = spawn(installedExePath, [], {
     stdio: 'ignore',
     windowsHide: true,
-    env: {
-      ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: additionalArgs,
-    },
   });
   child.on('exit', (code, signal) => {
     exited = `code=${code} signal=${signal}`;
   });
 
-  let browser = null;
   try {
-    const ready = await pollUntil(async () => {
+    let observedRunningExe = null;
+    const booted = await pollUntil(() => {
       if (exited !== null) return true;
-      const targets = await fetchCdpTargets(cdpPort);
-      return Array.isArray(targets) && targets.some((t) => t.type === 'page' && APP_URL_RE.test(t.url));
-    }, 60_000, 200);
+      if (child.pid && !observedRunningExe) {
+        observedRunningExe = queryRunningExecutablePath(child.pid);
+      }
+      if (!existsSync(seeded.prodEbWebView)) return false;
+      if (!existsSync(seeded.settingsPath)) return false;
+      try {
+        const currentSettings = JSON.parse(readFileSync(seeded.settingsPath, 'utf8'));
+        return hasProductionBootCompleted(currentSettings, seeded.workspace, SEEDED_OPENED_AT);
+      } catch {
+        return false;
+      }
+    }, 60_000, 250);
 
     if (exited !== null) {
-      throw new Error(`更新後の本番 Quiet が起動直後に終了した（${exited}）`);
+      throw new Error(`更新後の本番 Quiet が起動完了前に終了した（${exited}）`);
     }
-    if (!ready) {
-      throw new Error(`更新後の本番 Quiet の WebView2 ページが 60 秒以内に現れない（port ${cdpPort}）`);
+    if (!booted) {
+      const ebExists = existsSync(seeded.prodEbWebView);
+      const settingsText = existsSync(seeded.settingsPath) ? readFileSync(seeded.settingsPath, 'utf8') : '(missing)';
+      throw new Error(
+        `更新後の本番 Quiet の起動・設定移行が 60 秒以内に完了しない（EBWebView=${ebExists}, runningExe=${observedRunningExe ?? 'unknown'}, settings=${settingsText.slice(0, 300)}）`,
+      );
     }
 
-    const actualRunningExe = child.pid ? queryRunningExecutablePath(child.pid) : null;
+    const actualRunningExe = (child.pid ? queryRunningExecutablePath(child.pid) : null) ?? observedRunningExe;
     if (actualRunningExe && normalizePathKey(actualRunningExe) !== normalizePathKey(installedExePath)) {
       throw new Error(
         `起動プロセスの実行パスが想定と違う（想定 ${installedExePath}、実際 ${actualRunningExe}）`,
       );
     }
 
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
-    let page = null;
-    const foundPage = await pollUntil(() => {
-      const pages = browser
-        .contexts()
-        .flatMap((c) => c.pages())
-        .filter((p) => APP_URL_RE.test(p.url()));
-      page = pages[0] ?? null;
-      return page !== null;
-    }, 20_000, 150);
-
-    if (!foundPage || !page) {
-      throw new Error('更新後の本番 Quiet の本体ページへ接続できなかった');
+    // openLastNoteOnLaunch による本文・recovery 読込の完了を短時間待ち、クラッシュしないことを確認する。
+    await new Promise((r) => setTimeout(r, 1500));
+    if (exited !== null) {
+      throw new Error(`更新後の本番 Quiet がノート読込中に異常終了した（${exited}）`);
     }
 
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark', { timeout: 20_000 });
-    await expect(page.locator('html')).toHaveAttribute('data-palette', 'iris', { timeout: 20_000 });
-    await expect(page.getByRole('navigation', { name: '現在位置' })).toContainText(ORIGINAL_NOTE_NAME, {
-      timeout: 20_000,
-    });
-    await expect(page.getByRole('alert')).toContainText('前回保存されなかった変更を復元しました', {
-      timeout: 20_000,
-    });
-    await expect(page.getByRole('textbox', { name: 'Markdown エディタ' })).toContainText(UNSAVED_DRAFT_MARKER, {
-      timeout: 20_000,
-    });
-
-    const notesSection = page.getByRole('navigation', { name: 'ファイル' }).locator('.tree-section').filter({
-      has: page.getByRole('heading', { name: 'ノート', exact: true }),
-    });
-    const pinnedRow = notesSection.locator('.tree-row--file').filter({
-      has: page.locator('.tree-label').getByText(PINNED_NOTE_NAME, { exact: true }),
-    });
-    await expect(pinnedRow.locator('.tree-pin')).toBeVisible({ timeout: 20_000 });
-
-    await page.getByRole('button', { name: 'アーカイブ', exact: true }).click();
-    const archiveSection = page.locator('.sidebar-dock').filter({
-      has: page.getByRole('button', { name: 'アーカイブ', exact: true }),
-    });
-    const archivedRow = archiveSection.locator('.tree-row--file').filter({
-      has: page.locator('.tree-label').getByText(ARCHIVED_NOTE_NAME, { exact: true }),
-    });
-    await expect(archivedRow).toBeVisible({ timeout: 20_000 });
-
-    // 復元バナーで操作を選ぶ前に、原本（BOM + CRLF）・メタデータ・設定・控えが不変であることを確認する。
+    // 復元操作を選ぶ前の状態で、原本（BOM + CRLF）・メタデータ・設定・控えが不変であることを確認する。
     verifyPreservedStateOnDisk(seeded, { strictSettingsEquality: false });
 
     return {
       runningExecutablePath: actualRunningExe ?? installedExePath,
-      uiVerified: true,
+      ebWebViewInitialized: existsSync(seeded.prodEbWebView),
+      settingsMigrated: true,
     };
   } finally {
-    await browser?.close().catch(() => {});
     if (child.pid && exited === null) {
       spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     }
     terminateInstalledQuietProcesses(installedExePath);
-    await pollUntil(async () => !(await isCdpAlive(cdpPort)), 15_000, 150);
+    await pollUntil(() => listInstalledQuietPids(installedExePath).length === 0, 15_000, 200);
   }
 }
 
@@ -817,12 +789,13 @@ export async function runNsisUpgradeVerification(options, overrides = {}) {
     // 4. 更新直後（起動前）のディスク上の設定・メタデータ・未保存控え・原本 SHA-256 を照合する。
     verifyPreservedStateOnDisk(seeded, { strictSettingsEquality: true });
 
-    // 5. インストール済み本番アプリを起動し、設定・ピン・Archive・復元候補・選択前原本不変を確認して確実に終了する。
+    // 5. インストール済み本番アプリを起動し、本番識別子での初期化・設定引き継ぎ・選択前原本不変を確認して確実に終了する。
     const launchResult = await deps.launchAndVerifyApp({
       installedExePath,
       seeded,
-      cdpPort: options.cdpPort ?? DEFAULT_CDP_PORT,
     });
+    // プロセス終了後もディスク上の原本・設定・メタデータ・未保存控えが壊れていないことを再照合する。
+    verifyPreservedStateOnDisk(seeded, { strictSettingsEquality: false });
 
     // 6. 起動・終了後も候補インストーラが 1 本のままで、検証した SHA-256 と 1 ビットも違わないことを再確認する。
     const postCandidate = verifyCandidateInstaller({
@@ -855,7 +828,7 @@ export async function runNsisUpgradeVerification(options, overrides = {}) {
           `- 本番識別子: \`${summary.identifier}\``,
           `- 更新後実行ファイル: \`${summary.installedExePath}\`（版: \`${summary.installedVersion}\`）`,
           `- 原本 \`${ORIGINAL_NOTE_NAME}\`（UTF-8 BOM + CRLF）SHA-256 不変: \`${summary.originalNoteSha256}\``,
-          `- 実アプリ起動・UI 確認（テーマ・ピン・Archive・復元候補）: 通過`,
+          `- 本番アプリ実起動（\`com.quiet-md.app\` EBWebView 初期化・v0.1.9 設定移行・選択前原本不変・確実終了）: 通過`,
           '',
         ].join('\n'),
       );

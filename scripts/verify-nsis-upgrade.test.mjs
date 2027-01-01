@@ -10,9 +10,11 @@ import {
   EXPECTED_MAIN_BINARY,
   ORIGINAL_NOTE_NAME,
   PINNED_NOTE_NAME,
+  SEEDED_OPENED_AT,
   UNSAVED_DRAFT_CONTENT,
   assertSafeExecutionEnvironment,
   blake3Hex,
+  hasProductionBootCompleted,
   loadProductionTauriConfig,
   runNsisUpgradeVerification,
   seedV019UserState,
@@ -77,6 +79,40 @@ it('versionMatchesExpected は x.y.z と x.y.z.0 を許容し、異なる版を�
   expect(versionMatchesExpected('0.2.1.1', '0.2.1')).toBe(false);
   expect(versionMatchesExpected('', '0.2.1')).toBe(false);
   expect(versionMatchesExpected(undefined, '0.2.1')).toBe(false);
+});
+
+it('hasProductionBootCompleted は新版キー移行と前回 Workspace の openedAt 更新の両方が揃ったときだけ true を返す', () => {
+  const ws = 'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\ws';
+  const base = {
+    theme: 'dark',
+    workspaces: [{ path: ws, name: 'ws', openedAt: SEEDED_OPENED_AT }],
+  };
+  expect(hasProductionBootCompleted(base, ws)).toBe(false);
+  expect(hasProductionBootCompleted({ ...base, focusMode: false, typewriterMode: false, zenMode: false }, ws)).toBe(false);
+  expect(
+    hasProductionBootCompleted(
+      {
+        ...base,
+        focusMode: false,
+        typewriterMode: false,
+        zenMode: false,
+        workspaces: [{ path: 'C:\\other', name: 'other', openedAt: SEEDED_OPENED_AT + 5000 }],
+      },
+      ws,
+    ),
+  ).toBe(false);
+  expect(
+    hasProductionBootCompleted(
+      {
+        ...base,
+        focusMode: false,
+        typewriterMode: false,
+        zenMode: false,
+        workspaces: [{ path: ws.toLowerCase(), name: 'ws', openedAt: SEEDED_OPENED_AT + 5000 }],
+      },
+      ws,
+    ),
+  ).toBe(true);
 });
 
 it('ホスト PC 保護ガードは隔離 CI VM（win32 + GITHUB_ACTIONS + QUIET_ALLOW_NSIS_INSTALL）以外を拒否する', () => {
