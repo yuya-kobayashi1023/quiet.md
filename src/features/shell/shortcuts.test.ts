@@ -100,6 +100,15 @@ describe("フォーカス・タイプライター・集中表示のキー（ADR-
     expect(resolveShortcut(fkey("F9", event), context)).toBeNull();
   });
 
+  it.each([
+    ["isComposing", { isComposing: true }, {}],
+    ["keyCode 229", { keyCode: 229 }, {}],
+    ["Editor の compositionStarted", {}, { composing: true }],
+  ] as const)("IME の変換中（%s）の Enter は一切拾わない（preventDefault もしない）", (_name, event, context) => {
+    expect(resolveShortcut(fkey("Enter", event), context)).toBeNull();
+    expect(resolveShortcut(press("Enter", event), context)).toBeNull();
+  });
+
   it("キーリピートでは切り替えを連打しない", () => {
     expect(resolveShortcut(fkey("F8", { repeat: true }))).toEqual({ shortcut: "toggle-focus", run: false });
   });

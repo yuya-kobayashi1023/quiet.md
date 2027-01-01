@@ -22,6 +22,7 @@ import type { LiveOptions } from "./live-markdown";
 import type { EditorContextTarget } from "./EditorContextMenu";
 import { fullWidthInput } from "./fullwidth-input";
 import { imagePaste, type ImageSaver } from "./image-paste";
+import { isComposingEvent } from "@/ui/ime";
 import "./editor.css";
 
 interface EditorProps {
@@ -99,16 +100,7 @@ export function Editor({
 
   // 最新の callback を ref 経由で参照する。
   // これらの変化で Editor を作り直すと、そのたびにカーソルが飛ぶ（U-008）。
-  const callbacks = useRef({
-    onChange,
-    onPendingChange,
-    onCursorChange,
-    onReady,
-    onDispose,
-    onPasteImage,
-    onContextMenu,
-  });
-  callbacks.current = {
+  const latestCallbacks = {
     onChange,
     onPendingChange,
     onCursorChange,
@@ -117,16 +109,9 @@ export function Editor({
     onPasteImage,
     onContextMenu,
   };
-  const initial = useRef({
-    initialText,
-    fontSize,
-    tabWidth,
-    lineWrap,
-    spellCheck,
-    halfWidthAscii,
-    halfWidthSeparators,
-  });
-  initial.current = {
+  const callbacks = useRef(latestCallbacks);
+  callbacks.current = latestCallbacks;
+  const latestInitial = {
     initialText,
     fontSize,
     tabWidth,
@@ -135,6 +120,8 @@ export function Editor({
     halfWidthAscii,
     halfWidthSeparators,
   };
+  const initial = useRef(latestInitial);
+  initial.current = latestInitial;
 
   useEffect(() => {
     const parent = host.current;
@@ -290,10 +277,26 @@ export function Editor({
       state: EditorState.create({ doc: settings.initialText, extensions }),
       parent,
     });
+    // compositionstart 直後（view.composing が false の間）や isComposing / keyCode 229 の Enter が
+    // CodeMirror の keymap に preventDefault されないよう、伝播だけ止める（#80）。
+    const guardImeEnter = (e: KeyboardEvent) => {
+      if (
+        !instance.composing &&
+        (e.key === "Enter" || e.keyCode === 13) &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (instance.compositionStarted || isComposingEvent(e))
+      ) {
+        e.stopImmediatePropagation();
+      }
+    };
+    instance.contentDOM.addEventListener("keydown", guardImeEnter, true);
     view.current = instance;
     callbacks.current.onReady(instance);
 
     return () => {
+      instance.contentDOM.removeEventListener("keydown", guardImeEnter, true);
       clearComposeFlushTimer();
       pendingComposeChange = false;
       composing = false;
@@ -304,20 +307,21 @@ export function Editor({
     // documentKey が変わったときだけ作り直す。text や設定の変化では作り直さない。
   }, [documentKey]);
 
+  const reconfigure = (compartment: Compartment, ext: Extension) => {
+    view.current?.dispatch({ effects: compartment.reconfigure(ext) });
+  };
+
   // 設定の反映。dispatch による再構成なので、カーソルと履歴は保たれる。
   // Live の装飾は Preview と同じ描画（remark / highlight.js）を使うので遅延読み込みする。
   // 初期バンドルに描画系を含めない（vite.config.ts の chunk 分割）。
   useEffect(() => {
     if (!live) {
-      view.current?.dispatch({ effects: liveCompartment.current.reconfigure([]) });
+      reconfigure(liveCompartment.current, []);
       return;
     }
     let cancelled = false;
     void import("./live-markdown").then(({ liveMarkdown }) => {
-      if (cancelled) return;
-      view.current?.dispatch({
-        effects: liveCompartment.current.reconfigure(liveMarkdown(live)),
-      });
+      if (!cancelled) reconfigure(liveCompartment.current, liveMarkdown(live));
     });
     return () => {
       cancelled = true;
@@ -325,26 +329,18 @@ export function Editor({
   }, [documentKey, live]);
 
   useEffect(() => {
-    view.current?.dispatch({
-      effects: wrapCompartment.current.reconfigure(lineWrap ? EditorView.lineWrapping : []),
-    });
+    reconfigure(wrapCompartment.current, lineWrap ? EditorView.lineWrapping : []);
   }, [lineWrap]);
 
   useEffect(() => {
-    view.current?.dispatch({
-      effects: tabCompartment.current.reconfigure([
-        EditorState.tabSize.of(tabWidth),
-        indentUnit.of(" ".repeat(tabWidth)),
-      ]),
-    });
+    reconfigure(tabCompartment.current, [
+      EditorState.tabSize.of(tabWidth),
+      indentUnit.of(" ".repeat(tabWidth)),
+    ]);
   }, [tabWidth]);
 
   useEffect(() => {
-    view.current?.dispatch({
-      effects: fontCompartment.current.reconfigure(
-        EditorView.theme({ "&": { fontSize: `${fontSize}px` } }),
-      ),
-    });
+    reconfigure(fontCompartment.current, EditorView.theme({ "&": { fontSize: `${fontSize}px` } }));
   }, [fontSize]);
 
   useEffect(() => {
@@ -353,20 +349,18 @@ export function Editor({
   }, [spellCheck]);
 
   useEffect(() => {
-    view.current?.dispatch({
-      effects: halfWidthCompartment.current.reconfigure(
-        fullWidthInput({ ascii: halfWidthAscii, separators: halfWidthSeparators }),
-      ),
-    });
+    reconfigure(
+      halfWidthCompartment.current,
+      fullWidthInput({ ascii: halfWidthAscii, separators: halfWidthSeparators }),
+    );
   }, [halfWidthAscii, halfWidthSeparators]);
 
   // 入力の側だけでなく、コマンドからの変更も止める（readOnly は入力とコマンドへの目印、changeFilter が実際に止める）。
   useEffect(() => {
-    view.current?.dispatch({
-      effects: lockCompartment.current.reconfigure(
-        locked ? [EditorState.readOnly.of(true), EditorState.changeFilter.of(() => false)] : [],
-      ),
-    });
+    reconfigure(
+      lockCompartment.current,
+      locked ? [EditorState.readOnly.of(true), EditorState.changeFilter.of(() => false)] : [],
+    );
   }, [documentKey, locked]);
 
   // フォーカス・タイプライター（ADR-034）。既定 off なので、on にしたときだけ読み込む（初期バンドルに含めない）。
@@ -374,12 +368,12 @@ export function Editor({
   useEffect(() => {
     const compartment = focusCompartment.current;
     if (!focusMode) {
-      view.current?.dispatch({ effects: compartment.reconfigure([]) });
+      reconfigure(compartment, []);
       return;
     }
     let cancelled = false;
     void import("./focus-mode").then(({ focusMode: extension }) => {
-      if (!cancelled) view.current?.dispatch({ effects: compartment.reconfigure(extension()) });
+      if (!cancelled) reconfigure(compartment, extension());
     });
     return () => {
       cancelled = true;
@@ -389,12 +383,12 @@ export function Editor({
   useEffect(() => {
     const compartment = typewriterCompartment.current;
     if (!typewriterMode) {
-      view.current?.dispatch({ effects: compartment.reconfigure([]) });
+      reconfigure(compartment, []);
       return;
     }
     let cancelled = false;
     void import("./typewriter").then(({ typewriter }) => {
-      if (!cancelled) view.current?.dispatch({ effects: compartment.reconfigure(typewriter()) });
+      if (!cancelled) reconfigure(compartment, typewriter());
     });
     return () => {
       cancelled = true;
