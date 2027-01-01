@@ -9,6 +9,8 @@ use crate::filesystem::{epoch_millis, hash_bytes, DiskRevision};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn temp_path_for(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -20,6 +22,67 @@ fn temp_path_for(path: &Path) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     path.with_file_name(format!(".{name}.{nanos}.tmp"))
+}
+
+fn unique_temp_path_for(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "document".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()))
+}
+
+/// 一時ファイルへ書いて同期し、既存ファイルを置換せずに新しいパスへ原子的に確定する。
+///
+/// 採番の直後に別の書き手が同名ファイルを置いた場合でも上書きせず `AlreadyExists` を返す。
+/// 確定後に `metadata` を読み直さないため、確定済みなのにエラー扱いになる窓を作らない。
+pub fn write_atomic_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(|e| NativeError::from_io(&e, parent))?;
+        }
+    }
+
+    let tmp = unique_temp_path_for(path);
+    let temp = std::fs::File::create_new(&tmp);
+    let created_temp = temp.is_ok();
+    let written = temp.and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        if created_temp {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(NativeError::from_io(&e, &tmp));
+    }
+
+    match std::fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+            let _ = std::fs::remove_file(&tmp);
+            let mut file =
+                std::fs::File::create_new(path).map_err(|err| NativeError::from_io(&err, path))?;
+            if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                return Err(NativeError::from_io(&err, path));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(NativeError::from_io(&e, path))
+        }
+    }
 }
 
 /// 一時ファイルへ書いてから差し替える。
@@ -172,6 +235,21 @@ mod tests {
         let path = dir.join("a.md");
         write_atomic(&path, b"x").unwrap();
         assert_no_temp(&dir);
+    }
+
+    #[test]
+    fn write_atomic_new_refuses_to_overwrite_existing_file() {
+        let dir = temp_dir("atomic-new-no-overwrite");
+        let path = dir.join("a.json");
+        write_atomic_new(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_no_temp(&dir);
+
+        let err = write_atomic_new(&path, b"second");
+        assert!(matches!(err, Err(NativeError::AlreadyExists { .. })), "{err:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_no_temp(&dir);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn assert_no_temp(dir: &Path) {
