@@ -263,10 +263,10 @@ test("AC-O-1 AC-K-3: 古い控えから「自分の変更を残す」で原稿�
   expect(await read(file)).toBe(externalB);
   expect(await discardedSnapshots(appData)).toEqual([]);
 
-  // 「自分の変更を残す」は Tauri の backup_external_revision で外部版 B を退避してから原稿を保存する（G-029）。
+  // 「自分の変更を残す」は Tauri の backup_external_revision で外部版 B を退避してから原稿を保存する（G-029: 操作 → ディスク確認 → 表示）。
   await banner.getByRole("button", { name: "自分の変更を残す" }).click();
-  await expect(banner).toHaveCount(0);
   await expect.poll(() => read(file)).toBe(draft);
+  await expect(banner).toHaveCount(0);
   await expect(next.dirtyDot).toHaveCount(0);
   await expect(next.noteRow("note.md").getByRole("img", { name: "保存に問題があります" })).toHaveCount(0);
   await expect(next.editor).toContainText(UNSAVED);
@@ -319,49 +319,87 @@ test("AC-O-1 AC-K-3: backup_external_revision と保存は版不一致・許可�
   expect(await discardedSnapshots(appData)).toEqual([]);
   expect(await read(file)).toBe(externalB);
 
-  const conflictSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
-    input: {
-      path: file,
-      content: "stale overwrite attempt",
-      lineEnding: "lf",
-      hasBom: false,
-      expectedRevision: revA,
-      keepExternal: true,
-    },
-  });
-  expect(conflictSave).toEqual({ ok: false, code: "CONFLICT" });
+  for (const keepExternal of [true, false]) {
+    const conflictSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
+      input: {
+        path: file,
+        content: "stale overwrite attempt",
+        lineEnding: "lf",
+        hasBom: false,
+        expectedRevision: revA,
+        keepExternal,
+      },
+    });
+    expect(conflictSave).toEqual({ ok: false, code: "CONFLICT" });
+  }
+  expect(await discardedSnapshots(appData)).toEqual([]);
   expect(await read(file)).toBe(externalB);
 
-  // 2) 許可範囲外: Workspace 外のファイル（直接パス・親ディレクトリ経由の両方）は一致する版でも OUT_OF_SCOPE で拒否し、退避も上書きもしない。
+  // 2) 許可範囲外: Workspace 外のファイル（直接パス・生の ../ と ..\ 走査）は一致する版・通常保存（keepExternal: false）・新規作成でも OUT_OF_SCOPE で拒否し、退避も作成・上書きもしない。
   const outsideDir = await tempDir("quiet-e2e-outside-");
   try {
     const outsideFile = path.join(outsideDir, "outside.md");
+    const outsideName = path.basename(outsideDir);
     // ORIGINAL と同じ内容にして revA のハッシュを一致させ、ハッシュ照合ではなくスコープ検査で拒否されることを確かめる。
     await writeFile(outsideFile, ORIGINAL);
-    const traversalPath = path.join(workspace, "..", path.basename(outsideDir), "outside.md");
+    // path.join を使うと Node 側で .. が正規化されてしまうため、生の .. を含む文字列のまま IPC に渡す。
+    const traversalSlashPath = `${workspace}/../${outsideName}/outside.md`;
+    const traversalBackslashPath = `${workspace}\\..\\${outsideName}\\outside.md`;
+    expect(traversalSlashPath).toContain("/../");
+    expect(traversalBackslashPath).toContain("\\..\\");
+    expect(traversalSlashPath).not.toBe(outsideFile);
+    expect(traversalBackslashPath).not.toBe(outsideFile);
+    expect(path.resolve(traversalSlashPath)).toBe(outsideFile);
+    expect(path.resolve(traversalBackslashPath)).toBe(outsideFile);
 
-    for (const target of [outsideFile, traversalPath]) {
+    for (const target of [outsideFile, traversalSlashPath, traversalBackslashPath]) {
       const outOfScopeBackup = await invokeTauri<void>(app.page, "backup_external_revision", {
         path: target,
         expected: revA,
       });
       expect(outOfScopeBackup).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
 
-      const outOfScopeSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
+      for (const keepExternal of [true, false]) {
+        const outOfScopeSave = await invokeTauri<DiskRevision>(app.page, "save_document", {
+          input: {
+            path: target,
+            content: "outside overwrite attempt",
+            lineEnding: "lf",
+            hasBom: false,
+            expectedRevision: revA,
+            keepExternal,
+          },
+        });
+        expect(outOfScopeSave).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
+      }
+    }
+
+    const newOutsideName = "new-outside.md";
+    const outsideNewFile = path.join(outsideDir, newOutsideName);
+    const traversalNewSlashPath = `${workspace}/../${outsideName}/${newOutsideName}`;
+    const traversalNewBackslashPath = `${workspace}\\..\\${outsideName}\\${newOutsideName}`;
+    expect(traversalNewSlashPath).toContain("/../");
+    expect(traversalNewBackslashPath).toContain("\\..\\");
+    expect(path.resolve(traversalNewSlashPath)).toBe(outsideNewFile);
+    expect(path.resolve(traversalNewBackslashPath)).toBe(outsideNewFile);
+
+    for (const target of [outsideNewFile, traversalNewSlashPath, traversalNewBackslashPath]) {
+      const outOfScopeCreate = await invokeTauri<DiskRevision>(app.page, "save_document", {
         input: {
           path: target,
-          content: "outside overwrite attempt",
+          content: "outside create attempt",
           lineEnding: "lf",
           hasBom: false,
-          expectedRevision: revA,
-          keepExternal: true,
+          expectedRevision: null,
+          keepExternal: false,
         },
       });
-      expect(outOfScopeSave).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
+      expect(outOfScopeCreate).toEqual({ ok: false, code: "OUT_OF_SCOPE" });
     }
 
     expect(await discardedSnapshots(appData)).toEqual([]);
-    expect(await read(outsideFile)).toBe(ORIGINAL);
+    expect(await readFile(outsideFile)).toEqual(Buffer.from(ORIGINAL, "utf8"));
+    expect(await readdir(outsideDir)).toEqual(["outside.md"]);
   } finally {
     await rm(outsideDir, { recursive: true, force: true, maxRetries: 5 });
   }
