@@ -1199,4 +1199,80 @@ describe("Crash recovery", () => {
     ).sort();
     expect(bBodies).toEqual(["STASH_M_AT_A", "STASH_N_AT_B"]);
   });
+
+  it("AC-S-13 AC-T-7: 旧削除失敗後に旧ファイル名が別文書へ再利用され改名連鎖しても、別文書の退避 M が混入・消失せず読取不能時も保護される", async () => {
+    const C = "/notes/c.md";
+    const service = new DocumentService();
+    externalWrite(C, "# C\n");
+    vi.setSystemTime(new Date(1000));
+    await native.setAsideBody(A, "M", null);
+    vi.setSystemTime(new Date(2000));
+    await native.setAsideBody(C, "X", null);
+
+    // 1. a -> b のときだけ旧 M の削除に失敗させ、直後に解除する。
+    setFallbackDiscardedRelocateMode("delete-fail");
+    await service.open(A);
+    expect(await service.rename("b-moved.md")).toBe(true);
+    const bMoved = "/notes/b-moved.md";
+    setFallbackDiscardedRelocateMode("ok");
+
+    // 2. 掃除を挟まず c -> a。再利用した a の一覧には X のみが並ぶ（b の M は混入しない）。
+    await service.open(C);
+    expect(await service.rename("a.md")).toBe(true);
+    const aAfterReuse = await listHistory(A);
+    const aReuseBodies = await Promise.all(
+      aAfterReuse.entries.map((e) => readHistoryVersion(A, e.id).then((v) => v.content)),
+    );
+    expect(aReuseBodies).toEqual(["X"]);
+
+    // 3. a -> z -> w と改名連鎖し、b に N を退避しても b に M・N、w に X のみが残る。
+    expect(await service.rename("z.md")).toBe(true);
+    expect(await service.rename("w.md")).toBe(true);
+    const W = "/notes/w.md";
+    vi.setSystemTime(new Date(3000));
+    await native.setAsideBody(bMoved, "N", null);
+
+    const bList = await listHistory(bMoved);
+    const bBodies = (
+      await Promise.all(
+        bList.entries.map((e) => readHistoryVersion(bMoved, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(bBodies).toEqual(["M", "N"]);
+
+    const wList = await listHistory(W);
+    const wBodies = await Promise.all(
+      wList.entries.map((e) => readHistoryVersion(W, e.id).then((v) => v.content)),
+    );
+    expect(wBodies).toEqual(["X"]);
+    expect((await listHistory(A)).entries).toEqual([]);
+
+    // 4. 読取不能（read-fail）時は掃除も再移行も行わず既存退避をすべて保護する。
+    const D = "/notes/d.md";
+    externalWrite(D, "# D\n");
+    vi.setSystemTime(new Date(4000));
+    await native.setAsideBody(D, "D_STASH", null);
+    setFallbackDiscardedRelocateMode("delete-fail");
+    await service.open(D);
+    expect(await service.rename("e.md")).toBe(true);
+    const E = "/notes/e.md";
+    const countBeforeReadFail = recoveryState().discarded.length;
+
+    setFallbackDiscardedRelocateMode("read-fail");
+    vi.setSystemTime(new Date(5000));
+    await native.setAsideBody(E, "E_NEW", null);
+    // 読取不能中は重複掃除を保留するため、物理件数は減らない（+1 のみ）。
+    expect(recoveryState().discarded.length).toBe(countBeforeReadFail + 1);
+
+    setFallbackDiscardedRelocateMode("ok");
+    vi.setSystemTime(new Date(6000));
+    await native.setAsideBody(E, "E_AFTER_UNLOCK", null);
+    const eList = await listHistory(E);
+    const eBodies = (
+      await Promise.all(
+        eList.entries.map((e) => readHistoryVersion(E, e.id).then((v) => v.content)),
+      )
+    ).sort();
+    expect(eBodies).toEqual(["D_STASH", "E_AFTER_UNLOCK", "E_NEW"]);
+  });
 });

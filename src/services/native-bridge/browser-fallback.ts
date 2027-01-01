@@ -228,8 +228,20 @@ function pushDiscarded(snapshot: RecoverySnapshot): void {
   pruneFallbackDiscarded(newest);
 }
 
+function globalWinnersById(): Map<string, FallbackDiscardedRecord> {
+  const winners = new Map<string, FallbackDiscardedRecord>();
+  for (const record of discardedRecovery) {
+    const prev = winners.get(record.stashId);
+    if (!prev || record.relocationGen >= prev.relocationGen) {
+      winners.set(record.stashId, record);
+    }
+  }
+  return winners;
+}
+
 /** 同一 stashId の重複コピーを掃除前に片付け、論理件数で 50 件上限を判定する（Rust の prune_discarded と同じ不変条件）。 */
 function pruneFallbackDiscarded(newest: FallbackDiscardedRecord): void {
+  if (discardedRelocateMode === "read-fail") return;
   const groups = new Map<string, FallbackDiscardedRecord[]>();
   for (const item of discardedRecovery) {
     const list = groups.get(item.stashId) ?? [];
@@ -284,18 +296,14 @@ let restoreKeepError = false;
 
 /** 版と、破棄した本文の退避（Rust の list と同じく 1 つの一覧にする）。 */
 function historyOf(path: string): FakeVersion[] {
-  // 同一文書内に同じ stashId の重複がある場合は最新世代の 1 件だけ返す（Rust の list_discarded と同じ）。
-  const bestById = new Map<string, FallbackDiscardedRecord>();
-  for (const record of discardedRecovery) {
-    if (record.snapshot.path !== path) continue;
-    const prev = bestById.get(record.stashId);
-    if (!prev || record.relocationGen >= prev.relocationGen) {
-      bestById.set(record.stashId, record);
-    }
+  // 全文書横断で各 stashId の最新世代（グローバル勝者）を求め、この文書に属する勝者だけ返す（Rust の list_discarded と同じ）。
+  const matched: FallbackDiscardedRecord[] = [];
+  for (const record of globalWinnersById().values()) {
+    if (record.snapshot.path === path) matched.push(record);
   }
   return [
     ...(history.get(path) ?? []),
-    ...[...bestById.values()].map(
+    ...matched.map(
       (record): FakeVersion => ({
         id: `discarded-${record.stashId}`,
         at: record.snapshot.savedAt,
@@ -634,57 +642,37 @@ export async function browserFallback<T>(
         if (discardedRelocateMode === "ok" || discardedRelocateMode === "delete-fail") {
           const fromEntries = discardedRecovery.filter((item) => item.snapshot.path === from);
           if (fromEntries.length > 0) {
-            const toMaxGenById = new Map<string, number>();
-            for (const item of discardedRecovery) {
-              if (item.snapshot.path !== to) continue;
-              const prev = toMaxGenById.get(item.stashId);
-              if (prev === undefined || item.relocationGen > prev) {
-                toMaxGenById.set(item.stashId, item.relocationGen);
-              }
-            }
-
-            const fromGroups = new Map<string, FallbackDiscardedRecord[]>();
-            for (const item of fromEntries) {
-              const list = fromGroups.get(item.stashId) ?? [];
-              list.push(item);
-              fromGroups.set(item.stashId, list);
-            }
-
+            const winners = globalWinnersById();
+            const fromIds = new Set(fromEntries.map((item) => item.stashId));
             const toAdd: FallbackDiscardedRecord[] = [];
             const toRemove = new Set<FallbackDiscardedRecord>();
 
-            for (const [stashId, group] of fromGroups) {
-              const rep = group.reduce((best, cur) =>
-                cur.relocationGen >= best.relocationGen ? cur : best,
-              );
-              for (const old of group) toRemove.add(old);
-
-              const maxToGen = toMaxGenById.get(stashId);
-              if (maxToGen !== undefined && maxToGen > rep.relocationGen) {
+            for (const stashId of fromIds) {
+              const winner = winners.get(stashId)!;
+              if (winner.snapshot.path === from) {
                 for (const item of discardedRecovery) {
                   if (
-                    item.snapshot.path === to &&
                     item.stashId === stashId &&
-                    item.relocationGen < maxToGen
+                    (item.snapshot.path === from || item.snapshot.path === to)
                   ) {
                     toRemove.add(item);
                   }
                 }
-                continue;
-              }
-              if (maxToGen !== undefined) {
+                toAdd.push({
+                  stashId,
+                  relocationGen: winner.relocationGen + 1,
+                  snapshot: { ...winner.snapshot, path: to },
+                });
+              } else if (winner.snapshot.path === to) {
                 for (const item of discardedRecovery) {
-                  if (item.snapshot.path === to && item.stashId === stashId) {
+                  if (
+                    item.stashId === stashId &&
+                    (item.snapshot.path === from || (item.snapshot.path === to && item !== winner))
+                  ) {
                     toRemove.add(item);
                   }
                 }
               }
-
-              toAdd.push({
-                stashId,
-                relocationGen: Math.max(rep.relocationGen, maxToGen ?? 0) + 1,
-                snapshot: { ...rep.snapshot, path: to },
-              });
             }
 
             discardedRecovery.push(...toAdd);
