@@ -18,7 +18,7 @@ beforeEach(() => {
   for (const file of ['.nvmrc', 'README.md', 'package.json', 'package-lock.json', 'src-tauri/tauri.conf.json',
     'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.github/workflows/ci.yml', '.github/workflows/e2e.yml',
     '.github/workflows/release.yml', 'vitest.config.ts', 'playwright.config.ts', 'playwright.native.config.ts',
-    'scripts/check-drift.test.mjs', 'scripts/native-session.test.mjs', 'scripts/release-artifact.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md',
+    'scripts/check-drift.test.mjs', 'scripts/native-session.test.mjs', 'scripts/release-artifact.test.mjs', 'scripts/verify-nsis-upgrade.test.mjs', '.specs/org/issues.md', '.github/pull_request_template.md',
     '.specs/ideas/ideas.md', '.specs/org/growth.md', 'src-tauri/tauri.e2e.conf.json',
     'e2e-native/fixtures.ts', 'e2e-native/global-setup.ts', 'e2e-native/runtime.ts']) {
     copyFileSync(file, join(root, file));
@@ -26,7 +26,7 @@ beforeEach(() => {
   for (const dir of ['docs/knowledge', 'docs/playbooks']) cpSync(dir, join(root, dir), { recursive: true });
   write('.specs/quality/guards.md', '## ガードではないもの\n' +
     [...['ci.yml#frontend', 'ci.yml#rust', 'e2e.yml#web', 'e2e.yml#native', 'release.yml#release']
-      .map((job) => `.github/workflows/${job}`), 'scripts/check-drift.test.mjs', 'scripts/native-session.test.mjs', 'scripts/release-artifact.test.mjs']
+      .map((job) => `.github/workflows/${job}`), 'scripts/check-drift.test.mjs', 'scripts/native-session.test.mjs', 'scripts/release-artifact.test.mjs', 'scripts/verify-nsis-upgrade.test.mjs']
       .map((t) => `- \`${t}\` — fixture`).join('\n'));
   write('.specs/quality/acceptance-criteria.md', '## A. 例\n- [x] AC-A-1 例 — 根拠: `e2e/sample.spec.ts::AC-A-1: 保存`');
   write('e2e/sample.spec.ts', 'test("AC-A-1: 保存", async () => { await save(); });');
@@ -827,4 +827,42 @@ it('約 2 秒で消える静かな通知を、時計を止めずに・実時間�
     /sample\.spec\.ts:10 toHaveCount の timeout で/,
   );
   expect(stderr).not.toMatch(/sample\.spec\.ts:[1-6] /);
+});
+
+it('release.yml の出力先清掃・単一 exe 記録・旧版更新検証・公開直前 SHA-256 照合の欠落や改変を検出する（G-011 / G-013、#81）', () => {
+  const file = '.github/workflows/release.yml';
+  const orig = read(file);
+
+  // 1) 清掃・更新検証・公開直前 verify の削除を検出
+  write(
+    file,
+    orig
+      .replace('run: node scripts/release-artifact.mjs clean', 'run: echo clean')
+      .replace('run: node scripts/verify-nsis-upgrade.mjs', 'run: echo skip-upgrade')
+      .replace('          node scripts/release-artifact.mjs verify\n          version=', '          echo skip-verify\n          version='),
+  );
+  expectErrors(
+    /release\.yml#release: 必須ステップが無いか実行順が違う: node scripts\/release-artifact\.mjs clean/,
+    /release\.yml#release: 必須ステップが無いか実行順が違う: node scripts\/verify-nsis-upgrade\.mjs/,
+    /release\.yml#release: 出力先清掃（release-artifact\.mjs clean） ステップが 1 つではない/,
+    /release\.yml#release: 旧版更新・データ保全検証（verify-nsis-upgrade\.mjs） ステップが 1 つではない/,
+    /release\.yml#release: Release 公開ステップの先頭で node scripts\/release-artifact\.mjs verify を実行する/,
+  );
+
+  // 2) 更新検証の dry_run 除外や seed-only 緩和・INSTALLER_SHA256 付け外しを検出
+  write(
+    file,
+    orig.replace(
+      '      - name: 配布用 NSIS の更新とデータ保全を検証\n        env:\n',
+      '      - name: 配布用 NSIS の更新とデータ保全を検証\n        if: ${{ !inputs.dry_run }}\n        env:\n          QUIET_NSIS_BASELINE_FALLBACK: seed-only\n',
+    ).replace(
+      '          INSTALLER_SHA256: ${{ steps.artifact.outputs.sha256 }}\n        run: node scripts/release-artifact.mjs verify',
+      '          INSTALLER_SHA256: manual\n        run: node scripts/release-artifact.mjs verify',
+    ),
+  );
+  expectErrors(
+    /release\.yml#release: 旧版更新検証は dry_run を含め無条件で実行する/,
+    /release\.yml#release: 旧版更新検証で QUIET_NSIS_BASELINE_FALLBACK を設定して実 v0\.1\.9 検証を緩和しない/,
+    /release\.yml#release: tag 前 SHA-256 照合の env に記録した INSTALLER_PATH と INSTALLER_SHA256 が無い/,
+  );
 });
