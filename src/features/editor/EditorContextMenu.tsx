@@ -17,7 +17,7 @@ import {
 } from "@/domain/document/inline-format";
 import { toggleLinePrefix, type LinePrefix } from "@/domain/document/line-prefix";
 import { ContextMenu, ContextMenuItem, type MenuPosition } from "@/ui/components/ContextMenu";
-import { tableAt, type OpenTable } from "./table-edit";
+import { canFormatTableAt, formatTableAt, tableAt, type OpenTable } from "./table-edit";
 import type { Cell } from "@/domain/document/table";
 
 /** 右クリックの瞬間に Editor が持っていた状態（ADR-025 §3 のカーソル移動を済ませた後）。 */
@@ -178,6 +178,11 @@ export function EditorContextMenu({
           onClose();
         }}>
           {range ? "テーブルを編集…" : "テーブルを挿入…"}
+        </ContextMenuItem>
+      )}
+      {view && canFormatTableAt(view, pos) && (
+        <ContextMenuItem onClick={() => run((editor) => formatTableAt(editor, pos))}>
+          表を整形
         </ContextMenuItem>
       )}
       {hasSelection ? (

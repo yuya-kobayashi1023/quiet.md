@@ -273,4 +273,76 @@ describe("EditorContextMenu", () => {
     expect(onError).toHaveBeenCalledWith("クリップボードから貼り付けられませんでした");
     expect(view.state.doc.toString()).toBe("hello world");
   });
+
+  it("AC-C-28: 表の中を右クリックしたときだけ「表を整形」が出て、押すとその場で桁揃えする", () => {
+    const outside = viewWith("hello world", 0, 0);
+    const outsideHost = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={outside}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(outsideHost.textContent).not.toContain("表を整形");
+
+    const tableDoc = "項目 | 値\n-|-:\nりんご | 12";
+    const inside = viewWith(tableDoc, 1, 1);
+    const onClose = vi.fn();
+    const insideHost = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={inside}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={onClose}
+      />,
+    );
+    act(() => buttonWith(insideHost, "表を整形").click());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(inside.state.doc.toString()).toBe(
+      "| 項目   |  値 |\n| ------ | --: |\n| りんご |  12 |",
+    );
+  });
+
+  it("AC-C-28: IME 開始直後（compositionstart）は右クリックメニューに「表を整形」を出さない", () => {
+    const view = viewWith("項目 | 値\n-|-:\nりんご | 12", 1, 1);
+    view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(view.compositionStarted).toBe(true);
+    expect(view.composing).toBe(false);
+    const host = mount(
+      <EditorContextMenu
+        target={{ ...target, selected: "" }}
+        view={view}
+        onSearch={() => {}}
+        onError={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(host.textContent).not.toContain("表を整形");
+  });
+
+  it("AC-C-28: 表外のインデントコード・脚注定義・4 字下げ区切り行では右クリックメニューに「表を整形」を出さない", () => {
+    const cases: Array<[string, number]> = [
+      ["a|b\n-|-\n    x|y", "a|b\n-|-\n    ".length],
+      ["a|b\n-|-\n\tx|y", "a|b\n-|-\n\t".length],
+      ["a|b\n-|-\n[^1]: footnote\n\ntext[^1]", "a|b\n-|-\n".length + 2],
+      ["a|b\n    -|-\nx|y", 0],
+    ];
+    for (const [doc, pos] of cases) {
+      const view = viewWith(doc, pos, pos);
+      const host = mount(
+        <EditorContextMenu
+          target={{ ...target, selected: "", tablePos: pos }}
+          view={view}
+          onSearch={() => {}}
+          onError={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(host.textContent).not.toContain("表を整形");
+      view.destroy();
+    }
+  });
 });

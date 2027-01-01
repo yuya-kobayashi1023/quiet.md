@@ -4,6 +4,12 @@ import { StateEffect, type EditorState, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Span } from "@/domain/document/live-markdown";
 import { formatTable, insertTable, type TableData, type Cell } from "@/domain/document/table";
+import {
+  canFormatTableSource,
+  findTopLevelGfmTableRangeInReader,
+  formatTableSource,
+  type DocumentLineReader,
+} from "@/domain/document/table-format";
 
 export interface TableTarget {
   view: EditorView;
@@ -44,6 +50,72 @@ export function applyTable(target: TableTarget, data: TableData): boolean {
     scrollIntoView: true,
     annotations: isolateHistory.of("full"),
     userEvent: "input.table",
+  });
+  return true;
+}
+
+/** IME 開始直後（compositionStarted のみ true）を含め、変換中かを判定する。 */
+export function isEditorComposing(view: EditorView): boolean {
+  return view.composing || view.compositionStarted;
+}
+
+/** CodeMirror の Text ロープを全体文字列化せずに行単位で読むアダプタ。 */
+function docLineReader(doc: Text): DocumentLineReader {
+  return {
+    lineCount: doc.lines,
+    length: doc.length,
+    lineNumberAt(pos) {
+      return doc.lineAt(pos).number;
+    },
+    lineInfo(lineNumber) {
+      const line = doc.line(lineNumber);
+      return { from: line.from, to: line.to, text: line.text };
+    },
+  };
+}
+
+/** 指定位置が安全に桁揃え整形できるトップレベルの GFM 表の中にあるか判定する（IDEA-019）。 */
+export function canFormatTableAt(view: EditorView, pos?: number): boolean {
+  if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
+  const targetPos = pos ?? view.state.selection.main.head;
+  const range = findTopLevelGfmTableRangeInReader(docLineReader(view.state.doc), targetPos);
+  if (!range) return false;
+  return canFormatTableSource(view.state.doc.sliceString(range.from, range.to));
+}
+
+/**
+ * カーソル位置（または指定位置）の GFM 表だけを桁揃え整形する（IDEA-019）。
+ * すでに揃っている場合や readOnly / IME 変換中 / 非対応の表では変更せず false を返す。
+ */
+export function formatTableAt(view: EditorView, pos?: number): boolean {
+  if (view.state.readOnly || isEditorComposing(view) || !view.dom.isConnected) return false;
+  const targetPos = pos ?? view.state.selection.main.head;
+  const range = findTopLevelGfmTableRangeInReader(docLineReader(view.state.doc), targetPos);
+  if (!range) return false;
+  const original = view.state.doc.sliceString(range.from, range.to);
+  const formatted = formatTableSource(original);
+  if (formatted === null || formatted === original) return false;
+
+  // 整形前と同じ行番号・近い列へカーソルを保ち、表の末尾へ飛ばないようにする。
+  const startLine = view.state.doc.lineAt(range.from);
+  const clampedPos = Math.min(range.to, Math.max(range.from, targetPos));
+  const curLine = view.state.doc.lineAt(clampedPos);
+  const relLine = curLine.number - startLine.number;
+  const relCol = clampedPos - curLine.from;
+  const nextLines = formatted.split("\n");
+  const targetLineIndex = Math.min(relLine, nextLines.length - 1);
+  let nextOffset = 0;
+  for (let i = 0; i < targetLineIndex; i++) {
+    nextOffset += nextLines[i]!.length + 1;
+  }
+  nextOffset += Math.min(relCol, nextLines[targetLineIndex]!.length);
+
+  view.dispatch({
+    changes: { from: range.from, to: range.to, insert: formatted },
+    selection: { anchor: range.from + nextOffset },
+    scrollIntoView: true,
+    annotations: isolateHistory.of("full"),
+    userEvent: "input.format",
   });
   return true;
 }
